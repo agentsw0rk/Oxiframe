@@ -64,6 +64,8 @@ enum IndexCommand {
         #[arg(long, default_value_t = MatchConfig::default().min_quality)]
         min_quality: u8,
     },
+    /// Den gesamten Inhalt einer Indexdatei prüfen (liest die ganze Datei)
+    Verify { index: PathBuf },
     /// Ein Video gegen den Index suchen
     Query {
         index: PathBuf,
@@ -143,6 +145,15 @@ fn main() -> Result<()> {
             if failed > 0 {
                 bail!("{failed} Video(s) übersprungen");
             }
+        }
+        Command::Index(IndexCommand::Verify { index }) => {
+            let loaded = Index::load(index)?;
+            loaded.verify()?;
+            println!(
+                "in Ordnung: {} Videos, {} Frames",
+                loaded.video_count(),
+                loaded.len()
+            );
         }
         Command::Index(IndexCommand::Query {
             index,
