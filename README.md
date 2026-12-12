@@ -33,18 +33,27 @@ Optionen: `--seconds-per-hash <s>` (Standard 1, 0 = jeder Frame), `--downsample 
 ## Stand
 
 Grundgerüst (Phase 0) und großer Teil von Phase 1. Die Frame-Auswahl folgt Metas vPDQ
-(jeder N-te native Frame, Skalierung mit `SWS_AREA`).
+(jeder N-te native Frame, ein einziger `swscale`-Schritt nach RGB24).
 
-**Abgleich mit Metas Referenz-Hashes** (alle Beispielvideos, jeder Frame, Originalgröße und 128×128):
+**Bit-Kompatibilität mit Metas Referenz-Hashes** (alle Beispielvideos aus ThreatExchange, jeder Frame,
+Originalgröße und 128×128, geprüft mit `tests/reference.rs`):
 
-- Frame-Anzahl und -Nummern stimmen überein.
-- Die Hashes sind **nicht bit-identisch** (je nach Video etwa 15–60 % der Frames exakt gleich).
-- Bei Frames mit Referenzqualität ≥ 50 beträgt die Abweichung höchstens 22 Bit, unter der Matching-Schwelle von 31.
-- Bei nahezu flachen Frames (Qualität < 50) sind die Abweichungen größer (bis 76 Bit). vPDQ verwirft solche Frames beim Matching.
-- Ursache der Abweichungen nicht abschließend geklärt (vermutlich Unterschiede in Skalierung bzw. Farbumrechnung zwischen `ffmpeg`-Filter und `sws_scale` sowie in der Luma-Berechnung). Für direkten Hash-Austausch mit Meta ist das nicht ausreichend, für Matching im eigenen System schon.
+- Originalgröße: **bit-identisch** bei allen Videos außer `test-padded-dimensions` (höchstens 4 Bit Abweichung).
+- 128×128: bit-identisch bis auf vereinzelte Frames mit 2 Bit Abweichung.
+- Die PDQ-Berechnung selbst (`pdqhash`) liefert auf denselben RGB-Frames exakt dieselben Hashes wie Metas C++-Code.
+  Abweichungen können also nur aus Dekodierung und Skalierung stammen.
+
+Was dafür nötig war (alles in `src/ingest.rs`):
+
+- `ffmpeg -cpuflags 0`: `swscale` im reinen C-Pfad. Die SIMD-Pfade runden anders (nur ca. 40 % der Frames identisch).
+  Nebeneffekt: Hashes hängen nicht vom Prozessor ab, dafür dekodiert `ffmpeg` langsamer.
+- `scale=…:flags=lanczos` statt `area`: Die 128×128-Referenzen wurden offenbar mit Lanczos erzeugt
+  (`area` wich bis zu 28 Bit ab). Ohne Skalierung ist das Ergebnis dasselbe.
+- Die Referenz von `test-padded-dimensions` stimmt dagegen nur mit den SIMD-Pfaden bit-genau überein, vermutlich
+  wurde sie auf anderer Hardware oder mit anderer `ffmpeg`-Version erzeugt. Mit dem C-Pfad bleibt sie 4 Bit entfernt.
+- Getestet mit `ffmpeg` 8.1.2 (`libswscale` 9.5). Andere Versionen können anders runden.
 
 Noch offen:
 
-- Bit-Genauigkeit (Ursachenforschung, ggf. eigener Port der PDQ-Luma-Berechnung)
 - Zusammenfassen aufeinanderfolgender, nahezu gleicher Frames
-- Parallelisierung
+- Parallelisierung (Dekodieren im C-Pfad ist der Engpass)

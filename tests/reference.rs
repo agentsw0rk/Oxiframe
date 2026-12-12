@@ -36,7 +36,6 @@ fn matches_meta_reference_hashes() {
         return;
     };
     let only = std::env::var("REF_ONLY").ok();
-    let mut worst = 0;
     for entry in std::fs::read_dir(root.join("tmk/sample-videos")).unwrap() {
         let video = entry.unwrap().path();
         if video.extension().is_none_or(|e| e != "mp4") {
@@ -62,29 +61,30 @@ fn matches_meta_reference_hashes() {
             )
             .unwrap();
             let mut dist = Vec::new();
-            let mut usable_max = 0;
             let mut quality_off = 0;
             for (o, r) in ours.iter().zip(&reference) {
                 assert_eq!(o.frame, r.frame);
                 let d = o.hash.distance(&r.hash);
                 dist.push(d);
-                if r.quality >= 50 {
-                    usable_max = usable_max.max(d);
-                }
                 quality_off = quality_off.max(o.quality.abs_diff(r.quality));
             }
             let exact = dist.iter().filter(|&&d| d == 0).count();
             let max = dist.iter().copied().max().unwrap_or(0);
-            worst = worst.max(usable_max);
             println!(
-                "{name}{suffix}: Frames {}/{}, identisch {exact}, max. Distanz {max} (Frames mit Qualität >= 50: {usable_max}), max. Qualitätsabw. {quality_off}",
+                "{name}{suffix}: Frames {}/{}, identisch {exact}, max. Distanz {max}, max. Qualitätsabw. {quality_off}",
                 ours.len(),
                 reference.len()
             );
+            // Erlaubte Abweichung in Bit. Sonst sind die Hashes bit-genau:
+            // - `test-padded-dimensions`: die Referenz stimmt nur mit den SIMD-Pfaden von swscale
+            //   überein, wir nutzen bewusst den C-Pfad (plattformunabhängig).
+            // - skalierte Varianten: vereinzelte Frames weichen um 2 Bit ab.
+            let allowed = match (name.as_str(), downsample) {
+                ("test-padded-dimensions", _) => 4,
+                (_, Some(_)) => 2,
+                _ => 0,
+            };
+            assert!(max <= allowed, "{name}{suffix}: Distanz {max} > {allowed}");
         }
     }
-    assert!(
-        worst <= 31,
-        "Distanz über Matching-Schwelle bei verwertbaren Frames: {worst}"
-    );
 }

@@ -72,6 +72,7 @@ pub fn frame_rate(path: &Path) -> Result<f64> {
 ///
 /// Wie in Metas vPDQ wird jeder `N`-te native Frame genommen,
 /// `N = trunc(seconds_per_hash * Bildrate)`, mindestens 1. Es gibt keine Bildratenumrechnung.
+/// Die Hashes sind plattformunabhängig (swscale im C-Pfad), dafür ist das Dekodieren langsamer.
 pub fn for_each_frame(
     path: &Path,
     frame_rate: f64,
@@ -87,15 +88,19 @@ pub fn for_each_frame(
         Some((w, h)) => (w.to_string(), h.to_string()),
         None => ("iw".to_owned(), "ih".to_owned()),
     };
-    // `scale` mit `area` immer anwenden: Meta wandelt ebenfalls per `sws_scale` + SWS_AREA nach RGB24.
-    let filter = format!("select='not(mod(n,{every}))',scale={w}:{h}:flags=area,format=rgb24");
+    // Ein einziger `scale`-Schritt wandelt (und skaliert ggf.) nach RGB24, wie Metas `sws_scale`.
+    // Gegen Metas Referenz-Hashes gemessen: `lanczos` trifft die skalierten Referenzen bit-genau
+    // (`area` weicht dort bis zu 28 Bit ab); ohne Skalierung ist das Ergebnis dasselbe wie mit `area`.
+    let filter = format!("select='not(mod(n,{every}))',scale={w}:{h}:flags=lanczos,format=rgb24");
 
     // `file:` verhindert, dass ffmpeg den Pfad als Protokoll oder URL deutet.
     let mut input = OsString::from("file:");
     input.push(path);
 
     let mut child = Command::new("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-i"])
+        // `-cpuflags 0`: reiner C-Pfad in swscale. Die SIMD-Pfade runden anders, die Hashes wären
+        // dann vom Prozessor abhängig und stimmen nicht mit Metas Referenz überein.
+        .args(["-v", "error", "-nostdin", "-cpuflags", "0", "-i"])
         .arg(input)
         .args(["-map", "0:v:0", "-fps_mode", "passthrough", "-vf"])
         .arg(filter)
