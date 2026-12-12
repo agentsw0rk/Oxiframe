@@ -14,6 +14,10 @@ cargo run --release -- hash video.mp4 > video.json
 cargo run --release -- compare clip.mp4 film.mp4
 cargo test
 
+# Binärindex über viele Videos bauen und ein Video dagegen suchen
+cargo run --release -- index build db.idx videos/*.mp4
+cargo run --release -- index query db.idx clip.mp4 --min-share 0.1
+
 # optional: Abgleich mit Metas Referenz-Hashes (Checkout von facebook/ThreatExchange mit vpdq und tmk)
 THREATEXCHANGE_DIR=/pfad/zu/ThreatExchange cargo test --release --test reference -- --nocapture
 ```
@@ -30,7 +34,8 @@ Optionen:
 |---|---|
 | `src/ingest.rs` | Frames über `ffmpeg`-Unterprozess |
 | `src/hash.rs` | PDQ pro Frame (Crate `pdqhash`) |
-| `src/matching.rs` | vPDQ-Matching in beide Richtungen |
+| `src/matching.rs` | vPDQ-Matching in beide Richtungen, Zusammenfassen gleicher Frames |
+| `src/index.rs` | Binärindex (Multi-Index-Hashing), Videosuche, Speichern/Laden |
 | `src/main.rs` | CLI |
 | `testdata/` | lokale Testvideos (nicht versioniert) |
 
@@ -61,6 +66,21 @@ Zusammenfassen gleicher Frames (`matching::merge_similar`): aufeinanderfolgende 
 **ersten** Frame der Gruppe abweichen, werden zu einem Frame mit Zähler `run`. Beim Vergleich zählt eine Gruppe einmal,
 Standbilder und Folien dominieren das Ergebnis dann nicht mehr (Beispiel: Standbild-Clip in 35 s Video: „Target in Query“
 45,7 % → 5,0 %). Standardmäßig aus, weil Metas vPDQ alle Frames zählt; der Wert `d` ist noch nicht an echten Daten kalibriert.
+
+**Binärindex (Phase 2, `src/index.rs`):** Multi-Index-Hashing in reinem Rust. Der 256-Bit-Hash wird in 16 Blöcke zu
+16 Bit geteilt, je Block eine Tabelle. Nach dem Schubfachprinzip liefert die Suche **alle** Treffer bis Radius 47
+exakt (kein Recall-Verlust), darüber scannt sie linear. `Index::query_video` zählt Stimmen pro Video und liefert dieselben
+Anteile wie `compare`. Der Index wird mit dem Format `OXIIDX01` gespeichert.
+
+- Messung mit 1 Mio. zufälligen Hashes (`cargo test --release -- --ignored --nocapture bench`): Aufbau 0,34 s,
+  Anfrage Radius 31 etwa 0,4 ms (linearer Scan: etwa 11 ms). Zufallsdaten sind günstig, bei echten Daten mit vielen
+  ähnlichen Frames gibt es mehr Kandidaten.
+- Der Index liegt im Arbeitsspeicher (rund 80 Byte je Frame: Hash, Metadaten, 16 Tabelleneinträge) und ist nach dem
+  Aufbau unveränderlich. Neue Videos bedeuten Neuaufbau. Für sehr große Bestände (Milliarden Frames) wäre eine
+  Aufteilung auf mehrere Index-Dateien nötig.
+- Frames mit Qualität unter `--min-quality` werden nicht indexiert. Wer beim Aufbau `--merge-distance` nutzt,
+  sollte es auch bei der Suche setzen.
+- Er liefert Kandidaten und Anteile; Zeitversatz und Trefferlänge folgen in Phase 3 (Alignment).
 
 Noch offen:
 
