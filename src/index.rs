@@ -31,6 +31,7 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use memmap2::Mmap;
 
+use crate::align::{AlignConfig, Segment, align_pairs};
 use crate::hash::{FrameHash, PdqHash};
 use crate::matching::{MatchConfig, merge_similar};
 
@@ -185,6 +186,16 @@ pub struct VideoMatch {
     pub target_in_query: f64,
 }
 
+/// Treffer-Video der Suche mit den Frame-Paaren `(Anfrage-Zeit, Ziel-Zeit)`.
+type FoundVideo = (VideoMatch, Vec<(f64, f64)>);
+
+/// Videotreffer mit den gemeinsamen Abschnitten (siehe [`crate::align`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlignedMatch {
+    pub video: VideoMatch,
+    pub segments: Vec<Segment>,
+}
+
 impl Index {
     fn from_parts(videos: Vec<String>, owner: Vec<u32>, frames: Vec<FrameHash>) -> Result<Self> {
         ensure!(owner.len() == frames.len(), "Index inkonsistent");
@@ -313,6 +324,10 @@ impl Index {
         PdqHash(h)
     }
 
+    fn seconds(&self, id: usize) -> f64 {
+        f64::from_bits(u64_at(self.bytes(), self.layout.meta + id * RECORD + 8))
+    }
+
     fn owner(&self, id: usize) -> u32 {
         u32_at(self.bytes(), self.layout.meta + id * RECORD + 16)
     }
@@ -398,6 +413,40 @@ impl Index {
         config: MatchConfig,
         min_share: f64,
     ) -> Vec<VideoMatch> {
+        let (_, found) = self.run_query(frames, config, min_share, false);
+        found.into_iter().map(|(m, _)| m).collect()
+    }
+
+    /// Wie [`Index::query_video`], dazu je Video die gemeinsamen Abschnitte mit Zeitversatz
+    /// (Phase 3). Die Treffer der Suche sind schon die Frame-Paare für das Alignment.
+    pub fn query_video_aligned(
+        &self,
+        frames: &[FrameHash],
+        config: MatchConfig,
+        min_share: f64,
+        align: AlignConfig,
+    ) -> Result<Vec<AlignedMatch>> {
+        let (mut times, found) = self.run_query(frames, config, min_share, true);
+        times.sort_by(f64::total_cmp);
+        found
+            .into_iter()
+            .map(|(video, pairs)| {
+                let segments = align_pairs(&pairs, &times, align)
+                    .with_context(|| format!("Alignment mit {}", video.video))?;
+                Ok(AlignedMatch { video, segments })
+            })
+            .collect()
+    }
+
+    /// Gemeinsamer Teil der Videosuche. Liefert die Zeiten der verwertbaren Anfrage-Frames und je
+    /// Treffer-Video die Anteile samt Frame-Paaren (nur mit `collect_pairs`, sonst leer).
+    fn run_query(
+        &self,
+        frames: &[FrameHash],
+        config: MatchConfig,
+        min_share: f64,
+        collect_pairs: bool,
+    ) -> (Vec<f64>, Vec<FoundVideo>) {
         let merged;
         let frames = match config.merge_distance {
             Some(d) => {
@@ -410,14 +459,16 @@ impl Index {
             .iter()
             .filter(|f| f.quality >= config.min_quality)
             .collect();
+        let times: Vec<f64> = usable.iter().map(|f| f.seconds).collect();
         if usable.is_empty() {
-            return Vec::new();
+            return (times, Vec::new());
         }
 
         struct Votes {
             query_hits: usize,
             last_query: usize,
             targets: HashSet<u32>,
+            pairs: Vec<(f64, f64)>,
         }
         let mut votes: HashMap<u32, Votes> = HashMap::new();
         for (qi, f) in usable.iter().enumerate() {
@@ -430,34 +481,39 @@ impl Index {
                     query_hits: 0,
                     last_query: usize::MAX,
                     targets: HashSet::new(),
+                    pairs: Vec::new(),
                 });
                 if v.last_query != qi {
                     v.last_query = qi;
                     v.query_hits += 1;
                 }
                 v.targets.insert(hit.id);
+                if collect_pairs {
+                    v.pairs.push((f.seconds, self.seconds(hit.id as usize)));
+                }
             }
         }
 
-        let mut matches: Vec<VideoMatch> = votes
+        let best = |m: &VideoMatch| m.query_in_target.max(m.target_in_query);
+        let mut found: Vec<FoundVideo> = votes
             .into_iter()
             .map(|(video, v)| {
                 let info = &self.videos[video as usize];
-                VideoMatch {
+                let m = VideoMatch {
                     video: info.name.clone(),
                     query_in_target: v.query_hits as f64 / usable.len() as f64,
                     target_in_query: v.targets.len() as f64 / info.count.max(1) as f64,
-                }
+                };
+                (m, v.pairs)
             })
-            .filter(|m| m.query_in_target.max(m.target_in_query) >= min_share)
+            .filter(|(m, _)| best(m) >= min_share)
             .collect();
-        let best = |m: &VideoMatch| m.query_in_target.max(m.target_in_query);
-        matches.sort_by(|a, b| {
+        found.sort_by(|(a, _), (b, _)| {
             best(b)
                 .total_cmp(&best(a))
                 .then_with(|| a.video.cmp(&b.video))
         });
-        matches
+        (times, found)
     }
 
     /// Prüft den gesamten Inhalt (liest die ganze Datei): Videozuordnung, Frame-Zähler und dass
@@ -693,6 +749,57 @@ mod tests {
         // Das fremde Video taucht nicht auf, und `long` steht vorn.
         assert!(matches.iter().all(|m| m.video != "other"));
         assert_eq!(matches[0].video, "long");
+    }
+
+    fn timed(hash: PdqHash, seconds: f64) -> FrameHash {
+        FrameHash {
+            seconds,
+            ..frame(hash, 100)
+        }
+    }
+
+    #[test]
+    fn aligned_query_finds_offset_and_range() {
+        let mut rng = Rng(21);
+        let long: Vec<_> = (0..60).map(|_| rng.hash()).collect();
+        let other: Vec<_> = (0..60).map(|_| rng.hash()).collect();
+        let mut builder = IndexBuilder::default();
+        for (name, hashes) in [("long", &long), ("other", &other)] {
+            let frames: Vec<_> = hashes
+                .iter()
+                .enumerate()
+                .map(|(i, &h)| timed(h, i as f64))
+                .collect();
+            builder.add_video(name, &frames, 50);
+        }
+        let index = builder.build().unwrap();
+
+        // Anfrage: Sekunden 20..30 von `long`, leicht verändert, als eigenes Video ab Sekunde 0.
+        let mut query: Vec<_> = (20..30)
+            .map(|i| timed(rng.flipped(&long[i], 8), (i - 20) as f64))
+            .collect();
+        // Dazu ein fremder Frame mitten drin (Lücke von einer Sekunde).
+        query[4] = timed(rng.hash(), 4.0);
+
+        let found = index
+            .query_video_aligned(&query, MatchConfig::default(), 0.1, AlignConfig::default())
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].video.video, "long");
+        let segments = &found[0].segments;
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].offset, 20.0);
+        assert_eq!((segments[0].query_start, segments[0].query_end), (0.0, 9.0));
+        assert_eq!(
+            (segments[0].target_start, segments[0].target_end),
+            (20.0, 29.0)
+        );
+        assert_eq!(segments[0].matches, 9);
+        assert!((segments[0].density - 0.9).abs() < 1e-9);
+
+        // Ohne Alignment dieselben Anteile.
+        let plain = index.query_video(&query, MatchConfig::default(), 0.1);
+        assert_eq!(plain, vec![found[0].video.clone()]);
     }
 
     #[test]

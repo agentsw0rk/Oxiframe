@@ -12,11 +12,12 @@ Inhaltsbasiertes Video-Fingerprinting in Rust. Konzept und Roadmap: [Work.md](Wo
 ```sh
 cargo run --release -- hash video.mp4 > video.json
 cargo run --release -- compare clip.mp4 film.mp4
+cargo run --release -- compare clip.mp4 film.mp4 --align   # dazu Abschnitte mit Zeitversatz
 cargo test
 
 # Binärindex über viele Videos bauen und ein Video dagegen suchen
 cargo run --release -- index build db.idx videos/*.mp4
-cargo run --release -- index query db.idx clip.mp4 --min-share 0.1
+cargo run --release -- index query db.idx clip.mp4 --min-share 0.1 --align
 cargo run --release -- index verify db.idx
 
 # optional: Abgleich mit Metas Referenz-Hashes (Checkout von facebook/ThreatExchange mit vpdq und tmk)
@@ -36,6 +37,7 @@ Optionen:
 | `src/ingest.rs` | Frames über `ffmpeg`-Unterprozess |
 | `src/hash.rs` | PDQ pro Frame (Crate `pdqhash`) |
 | `src/matching.rs` | vPDQ-Matching in beide Richtungen, Zusammenfassen gleicher Frames |
+| `src/align.rs` | Alignment: gemeinsame Abschnitte, Zeitversatz, Länge |
 | `src/index.rs` | Binärindex (Multi-Index-Hashing), Videosuche, Speichern/Laden |
 | `src/main.rs` | CLI |
 | `testdata/` | lokale Testvideos (nicht versioniert) |
@@ -91,7 +93,26 @@ Anteile wie `compare`.
 - Das Format wurde gegenüber der ersten Fassung (`OXIIDX01`) geändert, alte Dateien müssen neu gebaut werden.
 - Frames mit Qualität unter `--min-quality` werden nicht indexiert. Wer beim Aufbau `--merge-distance` nutzt,
   sollte es auch bei der Suche setzen.
-- Er liefert Kandidaten und Anteile; Zeitversatz und Trefferlänge folgen in Phase 3 (Alignment).
+- Er liefert Kandidaten und Anteile; Zeitversatz und Trefferlänge liefert das Alignment (Phase 3, `--align`).
+
+**Alignment (Phase 3, `src/align.rs`):** Wo und mit welchem Zeitversatz hängen zwei Videos zusammen? Ein echter
+gemeinsamer Abschnitt ist in der Ähnlichkeitsmatrix eine Diagonale mit Steigung 1. Statt die Matrix aufzubauen, werden
+nur die Treffer-Paare `(Anfrage-Zeit, Ziel-Zeit)` betrachtet, und jedes stimmt für einen Zeitversatz. Das Fenster mit den
+meisten Paaren ist eine Hypothese, deren Paare an Lücken getrennt werden. Ergebnis je Abschnitt: Anfrage- und Zielbereich,
+Versatz, Zahl der Frames und Dichte (Anteil der Anfrage-Frames im Bereich mit Treffer). Eine Dichte unter 100 % zeigt
+Stellen, die eingefügt, entfernt oder verändert wurden.
+
+- Gerechnet wird in echten Sekunden, nicht in Frame-Indizes. Unterschiedliche Bildraten und Abtastphasen stören nicht
+  (geprüft: 25 fps gegen 30 fps gibt Versatz 0).
+- Parameter: `--offset-tolerance` (Standard 2 s, sollte mindestens der Abstand gehashter Frames sein), `--max-gap`
+  (Standard 3 s) und `--min-matches` (Standard 3). Die Standardwerte sind für 1 Frame pro Sekunde gedacht und nicht
+  an echten Daten kalibriert.
+- Ein Anfrage-Frame gehört höchstens zu einem Abschnitt (der mit den meisten Treffern gewinnt). Mehrfach vorkommende
+  Kopien derselben Stelle im Ziel werden deshalb nicht einzeln aufgeführt.
+- Nicht erkannt werden Geschwindigkeitsänderungen (Steigung ungleich 1). Bei vielen gleichen Frames (Standbilder)
+  entstehen quadratisch viele Paare. Über 50 Mio. Paare bricht das Alignment mit einem Hinweis auf `--merge-distance` ab.
+- `compare --align` bildet alle Paare per Brute Force (O(n·m)). `index query --align` nutzt die Treffer der Indexsuche
+  und braucht diese Matrix nicht.
 
 Noch offen:
 

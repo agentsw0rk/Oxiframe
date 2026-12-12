@@ -2,8 +2,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use oxiframe::align::{AlignConfig, Segment, align};
 use oxiframe::hash::hash_video;
-use oxiframe::index::{Index, IndexBuilder};
+use oxiframe::index::{AlignedMatch, Index, IndexBuilder};
 use oxiframe::ingest::Sampling;
 use oxiframe::matching::{MatchConfig, compare, merge_similar};
 
@@ -36,10 +37,28 @@ enum Command {
         target: PathBuf,
         #[command(flatten)]
         matching: MatchArgs,
+        #[command(flatten)]
+        align: AlignArgs,
     },
     /// Binärindex über viele Videos
     #[command(subcommand)]
     Index(IndexCommand),
+}
+
+#[derive(clap::Args)]
+struct AlignArgs {
+    /// Gemeinsame Abschnitte mit Zeitversatz ausgeben
+    #[arg(long)]
+    align: bool,
+    /// Streuung des Zeitversatzes innerhalb eines Abschnitts in Sekunden
+    #[arg(long, default_value_t = AlignConfig::default().offset_tolerance)]
+    offset_tolerance: f64,
+    /// Größte Lücke in Sekunden, die ein Abschnitt überbrückt
+    #[arg(long, default_value_t = AlignConfig::default().max_gap)]
+    max_gap: f64,
+    /// Mindestzahl verschiedener Frames je Abschnitt
+    #[arg(long, default_value_t = AlignConfig::default().min_matches)]
+    min_matches: usize,
 }
 
 #[derive(clap::Args)]
@@ -75,6 +94,8 @@ enum IndexCommand {
         /// Nur Videos ausgeben, bei denen mindestens ein Anteil diesen Wert erreicht (0..=1)
         #[arg(long, default_value_t = 0.1)]
         min_share: f64,
+        #[command(flatten)]
+        align: AlignArgs,
     },
 }
 
@@ -97,6 +118,12 @@ fn main() -> Result<()> {
         merge_distance: cli.merge_distance,
     };
 
+    let align_config = |a: &AlignArgs| AlignConfig {
+        offset_tolerance: a.offset_tolerance,
+        max_gap: a.max_gap,
+        min_matches: a.min_matches,
+    };
+
     match &cli.command {
         Command::Hash { video } => {
             println!("{}", serde_json::to_string(&hash(video)?)?);
@@ -105,11 +132,22 @@ fn main() -> Result<()> {
             query,
             target,
             matching,
+            align: align_args,
         } => {
-            let result = compare(&hash(query)?, &hash(target)?, config(matching))
+            let (query_frames, target_frames) = (hash(query)?, hash(target)?);
+            let result = compare(&query_frames, &target_frames, config(matching))
                 .context("keine Frames mit ausreichender Qualität")?;
             println!("Query in Target: {:.1} %", result.query_in_target * 100.0);
             println!("Target in Query: {:.1} %", result.target_in_query * 100.0);
+            if align_args.align {
+                let segments = align(
+                    &query_frames,
+                    &target_frames,
+                    config(matching),
+                    align_config(align_args),
+                )?;
+                print_segments("", &segments);
+            }
         }
         Command::Index(IndexCommand::Build {
             output,
@@ -160,9 +198,27 @@ fn main() -> Result<()> {
             video,
             matching,
             min_share,
+            align: align_args,
         }) => {
             let index = Index::load(index)?;
-            let matches = index.query_video(&hash(video)?, config(matching), *min_share);
+            let frames = hash(video)?;
+            let matches = if align_args.align {
+                index.query_video_aligned(
+                    &frames,
+                    config(matching),
+                    *min_share,
+                    align_config(align_args),
+                )?
+            } else {
+                index
+                    .query_video(&frames, config(matching), *min_share)
+                    .into_iter()
+                    .map(|video| AlignedMatch {
+                        video,
+                        segments: Vec::new(),
+                    })
+                    .collect()
+            };
             if matches.is_empty() {
                 println!("keine Treffer");
                 return Ok(());
@@ -171,12 +227,28 @@ fn main() -> Result<()> {
             for m in matches {
                 println!(
                     "{:>14.1} % | {:>13.1} % | {}",
-                    m.query_in_target * 100.0,
-                    m.target_in_query * 100.0,
-                    m.video
+                    m.video.query_in_target * 100.0,
+                    m.video.target_in_query * 100.0,
+                    m.video.video
                 );
+                print_segments("    ", &m.segments);
             }
         }
     }
     Ok(())
+}
+
+fn print_segments(indent: &str, segments: &[Segment]) {
+    for s in segments {
+        println!(
+            "{indent}Query {:.1}–{:.1} s ↔ Target {:.1}–{:.1} s (Versatz {:+.1} s, {} Frames, Dichte {:.0} %)",
+            s.query_start,
+            s.query_end,
+            s.target_start,
+            s.target_end,
+            s.offset,
+            s.matches,
+            s.density * 100.0
+        );
+    }
 }
