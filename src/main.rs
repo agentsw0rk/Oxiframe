@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use oxiframe::hash::hash_video;
 use oxiframe::ingest::Sampling;
-use oxiframe::matching::{MatchConfig, compare};
+use oxiframe::matching::{MatchConfig, compare, merge_similar};
 
 #[derive(Parser)]
 #[command(version, about = "Inhaltsbasiertes Video-Fingerprinting")]
@@ -16,6 +16,10 @@ struct Cli {
     /// Vor dem Hashen auf N x N Pixel skalieren (Standard: Originalgröße)
     #[arg(long, global = true)]
     downsample: Option<u32>,
+
+    /// Aufeinanderfolgende Frames mit höchstens dieser Hamming-Distanz zusammenfassen
+    #[arg(long, global = true)]
+    merge_distance: Option<u32>,
 
     #[command(subcommand)]
     command: Command,
@@ -46,7 +50,10 @@ fn main() -> Result<()> {
     };
     match cli.command {
         Command::Hash { video } => {
-            let frames = hash_video(&video, sampling)?;
+            let mut frames = hash_video(&video, sampling)?;
+            if let Some(d) = cli.merge_distance {
+                frames = merge_similar(&frames, d);
+            }
             println!("{}", serde_json::to_string(&frames)?);
         }
         Command::Compare {
@@ -58,6 +65,7 @@ fn main() -> Result<()> {
             let config = MatchConfig {
                 max_distance,
                 min_quality,
+                merge_distance: cli.merge_distance,
             };
             let result = compare(
                 &hash_video(&query, sampling)?,

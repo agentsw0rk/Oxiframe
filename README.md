@@ -18,7 +18,11 @@ cargo test
 THREATEXCHANGE_DIR=/pfad/zu/ThreatExchange cargo test --release --test reference -- --nocapture
 ```
 
-Optionen: `--seconds-per-hash <s>` (Standard 1, 0 = jeder Frame), `--downsample <N>` (auf N×N skalieren).
+Optionen:
+
+- `--seconds-per-hash <s>`: Standard 1, 0 = jeder Frame
+- `--downsample <N>`: auf N×N skalieren
+- `--merge-distance <d>`: aufeinanderfolgende Frames mit höchstens `d` Bit Abstand zusammenfassen (Standard: aus)
 
 ## Aufbau
 
@@ -53,7 +57,11 @@ Was dafür nötig war (alles in `src/ingest.rs`):
   wurde sie auf anderer Hardware oder mit anderer `ffmpeg`-Version erzeugt. Mit dem C-Pfad bleibt sie 4 Bit entfernt.
 - Getestet mit `ffmpeg` 8.1.2 (`libswscale` 9.5). Andere Versionen können anders runden.
 
+Zusammenfassen gleicher Frames (`matching::merge_similar`): aufeinanderfolgende Frames, die höchstens `d` Bit vom
+**ersten** Frame der Gruppe abweichen, werden zu einem Frame mit Zähler `run`. Beim Vergleich zählt eine Gruppe einmal,
+Standbilder und Folien dominieren das Ergebnis dann nicht mehr (Beispiel: Standbild-Clip in 35 s Video: „Target in Query“
+45,7 % → 5,0 %). Standardmäßig aus, weil Metas vPDQ alle Frames zählt; der Wert `d` ist noch nicht an echten Daten kalibriert.
+
 Noch offen:
 
-- Zusammenfassen aufeinanderfolgender, nahezu gleicher Frames
 - Parallelisierung (Dekodieren im C-Pfad ist der Engpass)

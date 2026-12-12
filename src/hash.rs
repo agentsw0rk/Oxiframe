@@ -62,6 +62,14 @@ pub struct FrameHash {
     /// PDQ-Qualität 0..=100 (Skala wie bei Meta).
     pub quality: u8,
     pub hash: PdqHash,
+    /// Anzahl aufeinanderfolgender gehashter Frames, die hier zusammengefasst sind (siehe
+    /// [`crate::matching::merge_similar`]). Einzelne Frames haben 1.
+    #[serde(default = "one")]
+    pub run: u32,
+}
+
+fn one() -> u32 {
+    1
 }
 
 pub fn hash_image(image: RgbImage) -> (PdqHash, u8) {
@@ -80,6 +88,7 @@ pub fn hash_video(path: &Path, sampling: Sampling) -> Result<Vec<FrameHash>> {
             seconds: frame.number as f64 / rate,
             quality,
             hash,
+            run: 1,
         });
     })?;
     ensure!(!frames.is_empty(), "keine Frames in {}", path.display());
