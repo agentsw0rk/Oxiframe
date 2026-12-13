@@ -1,7 +1,8 @@
 //! Zeitbasis-Tests (F5/F6/F7): Wie verhalten sich Hashing und Alignment, wenn die Zeitachse eines
 //! Videos nicht der einfachen Annahme "Frame-Nummer / mittlere Bildrate" entspricht?
 //!
-//! `hash_video` rechnet `seconds = Frame-Nummer / avg_frame_rate` und ignoriert die Zeitstempel (PTS).
+//! `hash_video` nimmt die Zeit aus den Zeitstempeln (PTS, von `ffmpeg` im selben Lauf geliefert,
+//! Frame 0 = 0 s); nur wenn sie unbrauchbar sind, gilt `Frame-Nummer / Bildrate`.
 //! Die Tests erzeugen mit `ffmpeg` ein Basisvideo (6 verschiedene Szenen zu je 20 s, 320x240, 25 fps)
 //! und Varianten davon, hashen beide (1 Frame/s) und prüfen `align` (Anfrage = Variante, Ziel =
 //! Basis): erwartet ein durchgehendes Segment mit Versatz ca. 0 und Grenzen auf 2 s genau.
@@ -46,6 +47,8 @@ fn ffmpeg(args: &[&str]) {
 struct Setup {
     dir: PathBuf,
     base: Vec<FrameHash>,
+    /// Basisvideo dicht gehasht (alle 0,2 s), als Ziel für Anfragen mit Abtastphase.
+    dense: Vec<FrameHash>,
 }
 
 /// Erzeugt (einmal je Prozess) die Videos und hasht das Basisvideo. `None` ohne ffmpeg.
@@ -62,7 +65,15 @@ fn setup() -> Option<&'static Setup> {
             make_videos(&dir);
             let base = hash_video(&dir.join("base.mp4"), Sampling::default()).expect("hash base");
             check_scenes_distinguishable(&base);
-            Some(Setup { dir, base })
+            let dense = hash_video(
+                &dir.join("base.mp4"),
+                Sampling {
+                    seconds_per_hash: 0.2,
+                    downsample: None,
+                },
+            )
+            .expect("hash base dense");
+            Some(Setup { dir, base, dense })
         })
         .as_ref()
 }
@@ -158,6 +169,78 @@ fn make_videos(dir: &Path) {
         a.push(&out);
         ffmpeg(&a);
     }
+    // Zwei Hälften (neu kodiert, gleicher Inhalt wie base.mp4), in mpegts mit verschiedenen
+    // Zeitstempel-Versätzen aneinandergehängt. ffmpeg glättet Sprünge in mpegts beim Lesen selbst.
+    let (half_a, half_b) = (p("half_a.mp4"), p("half_b.mp4"));
+    if !ready("half_a.mp4") || !ready("half_b.mp4") {
+        let mut a = vec!["-i", &base, "-t", "60"];
+        a.extend(x264);
+        a.push(&half_a);
+        ffmpeg(&a);
+        let mut a = vec!["-i", &base, "-ss", "60", "-t", "60"];
+        a.extend(x264);
+        a.push(&half_b);
+        ffmpeg(&a);
+    }
+    for (name, offset_a, offset_b) in [
+        ("wrap.ts", "95420", "95420"),
+        ("fwd.ts", "10", "5000"),
+        ("back.ts", "5000", "10"),
+    ] {
+        if ready(name) {
+            continue;
+        }
+        let (pa, pb) = (p(&format!("a_{name}")), p(&format!("b_{name}")));
+        ffmpeg(&[
+            "-i",
+            &half_a,
+            "-c",
+            "copy",
+            "-output_ts_offset",
+            offset_a,
+            &pa,
+        ]);
+        ffmpeg(&[
+            "-i",
+            &half_b,
+            "-c",
+            "copy",
+            "-output_ts_offset",
+            offset_b,
+            &pb,
+        ]);
+        ffmpeg(&["-i", &format!("concat:{pa}|{pb}"), "-c", "copy", &p(name)]);
+    }
+    // Sprung der Zeitstempel um +3600 s mitten im Video (mkv, ffmpeg glättet das nicht).
+    if !ready("jump.mkv") {
+        let mut a = vec![
+            "-i",
+            &base,
+            "-vf",
+            "setpts='if(gte(N,1500),PTS+3600/TB,PTS)'",
+            "-fps_mode",
+            "passthrough",
+        ];
+        a.extend(x264);
+        let out = p("jump.mkv");
+        a.push(&out);
+        ffmpeg(&a);
+    }
+    // Rohes H.264 ohne Container-Zeitstempel und AVI mit B-Frames.
+    if !ready("raw.h264") {
+        let mut a = vec!["-i", &base];
+        a.extend(x264);
+        let out = p("raw.h264");
+        a.extend(["-f", "h264", &out]);
+        ffmpeg(&a);
+    }
+    if !ready("bf.avi") {
+        let mut a = vec!["-i", &base];
+        a.extend(x264);
+        let out = p("bf.avi");
+        a.extend(["-bf", "2", &out]);
+        ffmpeg(&a);
+    }
     if !ready("offset.mkv") {
         let out = p("offset.mkv");
         ffmpeg(&[
@@ -216,11 +299,15 @@ struct Outcome {
 }
 
 fn run(name: &str) -> Option<Outcome> {
+    run_against(name, |s| &s.base)
+}
+
+fn run_against(name: &str, target: impl Fn(&Setup) -> &[FrameHash]) -> Option<Outcome> {
     let s = setup()?;
     let variant = hash_video(&s.dir.join(name), Sampling::default()).expect("hash variant");
     let segments = align(
         &variant,
-        &s.base,
+        target(s),
         MatchConfig::default(),
         AlignConfig::default(),
     )
@@ -286,42 +373,93 @@ fn control_base_against_itself() {
     assert_eq!(seg[0].matches, s.base.len());
 }
 
-/// F5: 1 % der Frames fehlen (Zeitstempel mit Lücken, `-fps_mode vfr`).
-/// Ursache (gemessen): `ffprobe` meldet für die mp4-Datei `avg_frame_rate` = 25/1, obwohl nur 24,75
-/// Frames/s vorliegen (2970 Frames in 119,96 s). `hash_video` teilt durch 25 und ignoriert die PTS;
-/// die Hash-Zeit läuft dem echten Zeitstempel 1 % hinterher (1,2 s nach 2 min, 72 s nach 2 h).
+/// Kontrolle: konstante Bildrate. Frame-Nummern und Zeiten sind exakt k·N/Rate (N = 25), Frame 0 = 0 s.
 #[test]
-#[ignore = "bekannte Lücke: Zeit = Frame-Nummer / avg_frame_rate statt PTS (Drift 1 %, 1,2 s in 2 min), gemessen: 2 statt 1 Segment (Anfrage 0..37 s Versatz 0, 41..118 s Versatz +1)"]
-fn f5_one_percent_frames_dropped() {
-    let Some(o) = run("drop1.mp4") else { return };
-    assert_one_segment(&o, o.last_variant_seconds, BASE_SECONDS - 1.0, 1.0);
+fn constant_rate_times_are_exact() {
+    let Some(s) = setup() else { return };
+    assert_eq!(s.base.len(), BASE_SECONDS as usize);
+    for (k, f) in s.base.iter().enumerate() {
+        assert_eq!(f.frame, 25 * k as u64);
+        assert!(
+            (f.seconds - k as f64).abs() < 1e-9,
+            "Frame {k}: {} s",
+            f.seconds
+        );
+    }
+    // Dichte Abtastung: N = 5, Zeit k·0,2 s.
+    for (k, f) in s.dense.iter().enumerate() {
+        assert_eq!(f.frame, 5 * k as u64);
+        assert!((f.seconds - 0.2 * k as f64).abs() < 1e-9);
+    }
 }
 
-/// F6: 25p-Teil und 50p-Teil hintereinander (gemischte Bildrate). `ffprobe` meldet `avg_frame_rate`
-/// = 25/1 (r_frame_rate 75/2); der 50p-Teil läuft in der Hash-Zeit doppelt so lang
-/// (letzter Hash bei 179 s statt 119 s).
+/// F5: 1 % der Frames fehlen (Zeitstempel mit Lücken, `-fps_mode vfr`). `ffprobe` meldet
+/// `r_frame_rate` = 25/1, aber `avg_frame_rate` = 74250/2999 (24,76); mit der Zeit aus den PTS
+/// gibt es keine Drift mehr. Das Ziel wird dicht gehasht (0,2 s): Die Anfrage nimmt jeden 24. Frame
+/// der Variante, die Ziel-Frames liegen anders, sodass bei 1 Hash/s die Abtastphase (bis 0,5 s)
+/// einzelne Treffer kostet; das ist kein Zeitbasis-Problem.
 #[test]
-#[ignore = "bekannte Lücke: Zeit = Frame-Nummer / avg_frame_rate statt PTS, gemessen: 17 statt 1 Segment (nur 0..65 s stimmen, danach Versatz -5 bis -56 s, Hash-Zeit des letzten Frames 179 s statt 119 s)"]
+fn f5_one_percent_frames_dropped() {
+    let Some(o) = run_against("drop1.mp4", |s| &s.dense) else {
+        return;
+    };
+    assert_one_segment(&o, o.last_variant_seconds, BASE_SECONDS - 1.0, 0.3);
+}
+
+/// F6: 25p-Teil und 50p-Teil hintereinander (gemischte Bildrate). `ffprobe`: `r_frame_rate` = 25/1,
+/// `avg_frame_rate` = 75/2 (37,5, nur die Mittelung). Mit der Zeit aus den PTS liegt der letzte
+/// Hash bei ca. 119,5 s (früher 179 s). N = 37 (avg 37,5): 1,48 s Abstand im 25p-Teil; wie bei F5
+/// ist das Ziel dicht gehasht, sonst kostet die Abtastphase Treffer (Lücke 37..41 s, 2 Segmente).
+#[test]
 fn f6_mixed_frame_rate_25p_50p() {
-    let Some(o) = run("mixed.mp4") else { return };
-    assert_one_segment(&o, BASE_SECONDS - 1.0, BASE_SECONDS - 1.0, 1.0);
+    let Some(o) = run_against("mixed.mp4", |s| &s.dense) else {
+        return;
+    };
+    assert!(
+        (o.last_variant_seconds - 119.5).abs() < 1.0,
+        "letzte Hash-Zeit {}",
+        o.last_variant_seconds
+    );
+    assert_one_segment(&o, BASE_SECONDS - 1.0, BASE_SECONDS - 1.0, 0.1);
 }
 
 /// F7: PAL-Speedup +4,27 % (Zeitachse um den Faktor 1,0427 gestaucht). Die Hash-Zeit stimmt hier
 /// (2878 Frames bei 25 fps = 115,1 s), aber die Steigung ist 1,0427 und der Versatz wächst auf 5 s.
 #[test]
-#[ignore = "bekannte Lücke: Steigung != 1 wird nicht erkannt, gemessen: 4 statt 1 Segment (Versatz 0, +1, +3, +5 s über 115 s)"]
+#[ignore = "bekannte Lücke (Phase 2): Steigung != 1 wird nicht erkannt, gemessen: 4 statt 1 Segment (Versatz 0, +1, +3, +5 s über 115 s)"]
 fn f7_pal_speedup() {
     let Some(o) = run("speed.mp4") else { return };
     let q_end = (BASE_SECONDS / SPEEDUP).floor() - 1.0;
     assert_one_segment(&o, q_end, SPEEDUP * q_end, 6.0);
 }
 
-/// Zeitstempel mit großem Anfangsversatz (`-output_ts_offset 95400`, 26,5 h): `hash_video` ignoriert
-/// die PTS, deshalb darf das nichts ändern.
+/// Zeitstempel mit großem Anfangsversatz (`-output_ts_offset 95400`, 26,5 h): Frame 0 zählt als 0 s,
+/// der Versatz darf nichts ändern.
 #[test]
 fn large_timestamp_offset_is_harmless() {
     let Some(o) = run("offset.mkv") else { return };
     assert_eq!(o.variant_frames as f64, BASE_SECONDS);
     assert_one_segment(&o, BASE_SECONDS - 1.0, BASE_SECONDS - 1.0, 0.01);
+}
+
+/// Zeitstempel-Probleme, die genau ein Segment mit Versatz < 0,1 s ergeben müssen.
+#[test]
+fn timestamp_oddities_give_one_segment() {
+    for name in [
+        "wrap.ts",  // 33-Bit-Überlauf der mpegts-Zeitstempel (Offset 95420 s)
+        "fwd.ts",   // Sprung vorwärts zwischen den Hälften
+        "back.ts",  // Sprung rückwärts zwischen den Hälften
+        "jump.mkv", // Sprung +3600 s im mkv (von ffmpeg nicht geglättet, wird repariert)
+        "raw.h264", // ohne Container-Zeitstempel
+        "bf.avi",   // B-Frames, Zeitstempel in Dekodierreihenfolge verschoben
+    ] {
+        let Some(o) = run(name) else { return };
+        assert_eq!(o.variant_frames as f64, BASE_SECONDS, "{name}");
+        assert!(
+            o.last_variant_seconds > 118.0 && o.last_variant_seconds < 121.0,
+            "{name}: letzte Hash-Zeit {}",
+            o.last_variant_seconds
+        );
+        assert_one_segment(&o, BASE_SECONDS - 1.0, BASE_SECONDS - 1.0, 0.1);
+    }
 }

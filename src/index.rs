@@ -16,7 +16,7 @@
 //! passen. Er ist nach dem Aufbau unveränderlich.
 //!
 //! ```text
-//! Kopf        32 Byte   "OXIIDX02", Frames u64, Videos u64, 0 u64
+//! Kopf        32 Byte   "OXIIDX02", Frames u64, Videos u64, Flags u64 (Bit 0: Zeit aus PTS)
 //! Hashes      32 * n    PDQ-Hash je Frame
 //! Metadaten   32 * n    Frame-Nr u64, Sekunden f64, Video u32, run u32, Qualität u8, 7 Byte Füllung
 //! Tabellen    16 mal    Offsets (65537 * u32, auf 8 Byte aufgefüllt), danach IDs (n * u32, aufgefüllt)
@@ -43,6 +43,8 @@ pub const MAX_INDEXED_RADIUS: u32 = (MAX_BLOCK_RADIUS + 1) * BLOCKS as u32 - 1;
 
 const MAGIC: &[u8; 8] = b"OXIIDX02";
 const HEADER: usize = 32;
+/// Flag im Kopf (Byte 24..32): Sekunden stammen aus den Zeitstempeln (PTS), nicht aus Frame/Bildrate.
+const FLAG_PTS_TIME: u64 = 1;
 const RECORD: usize = 32;
 /// Offsets einer Tabelle: 65537 * u32, auf ein Vielfaches von 8 aufgefüllt.
 const OFFSETS_BYTES: usize = (BLOCK_VALUES + 1) * 4 + 4;
@@ -221,7 +223,7 @@ impl Index {
         buf.extend_from_slice(MAGIC);
         buf.extend_from_slice(&(n as u64).to_le_bytes());
         buf.extend_from_slice(&(videos.len() as u64).to_le_bytes());
-        buf.extend_from_slice(&0u64.to_le_bytes());
+        buf.extend_from_slice(&FLAG_PTS_TIME.to_le_bytes());
         for f in &frames {
             buf.extend_from_slice(&f.hash.0);
         }
@@ -557,6 +559,12 @@ impl Index {
             }
         }
         Ok(())
+    }
+
+    /// Stammen die Sekunden im Index aus den Zeitstempeln (PTS)? Ältere Dateien (Flag 0) rechneten
+    /// mit Frame-Nummer / Bildrate; bei Material mit wechselnder Bildrate ist ihre Zeit ungenau.
+    pub fn has_pts_time_base(&self) -> bool {
+        u64_at(self.bytes(), 24) & FLAG_PTS_TIME != 0
     }
 
     /// Der Index im Dateiformat.
@@ -902,6 +910,18 @@ mod tests {
         other.save(&file.0).unwrap();
         assert_eq!(mapped.search(&query, 31), index.search(&query, 31));
         assert_eq!(Index::load(&file.0).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn time_base_flag_is_set_and_old_files_still_load() {
+        let (index, _, _) = sample_index(13);
+        assert!(index.has_pts_time_base());
+        let mut old = index.to_bytes().to_vec();
+        old[24..32].fill(0);
+        let loaded = Index::from_bytes(old).unwrap();
+        assert!(!loaded.has_pts_time_base());
+        loaded.verify().unwrap();
+        assert_eq!(loaded.len(), index.len());
     }
 
     #[test]

@@ -136,6 +136,22 @@ Anteile wie `compare`.
   sollte es auch bei der Suche setzen.
 - Er liefert Kandidaten und Anteile; Zeitversatz und Trefferlänge liefert das Alignment (Phase 3, `--align`).
 
+**Zeitbasis (PTS, `src/ingest.rs`):** `seconds` eines Hashes ist der Zeitstempel des Frames (Frame 0 = 0 s, wie bei
+Meta), nicht mehr `Frame-Nummer / Bildrate`. `ffmpeg` liefert die Zeiten im selben Lauf (`-enc_time_base -1
+-stats_enc_pre`, Datei erst nach dem Lauf gelesen); der Bildstrom und damit die Hashes sind unverändert (md5 des
+PPM-Stroms identisch). Die Frame-Auswahl (jeder N-te Frame) bleibt wie bei Meta. Defekte Zeitstempel werden
+repariert (Stillstand, Rücksprung oder Sprung > max(60 s, 20 Schritte) wird durch den Sollabstand ersetzt). Müssen
+mehr als 10 % der Schritte repariert werden, fehlt die Zeitstempeldatei oder passt sie nicht, gilt
+`Frame/Bildrate` mit einer Warnung auf stderr. Die Bildrate (und damit N) ist wie bei Meta `avg_frame_rate`,
+ersatzweise `r_frame_rate` (bei `avg > 2·r`, z. B. AVI mit B-Frames, gilt `r`); bei VFR-Dateien ändert das N
+gegenüber früher (`ffprobe` gibt immer erst `r_frame_rate`, dann `avg_frame_rate` aus, der alte Code las sie vertauscht).
+Gemessen (1 Hash/s, Ziel dicht gehasht): 1 % gelöschte Frames 1 Segment, Versatz +0,0 (früher +1,0 s Drift nach
+2 min); 25p+50p gemischt 1 Segment, Versatz 0,00, letzter Hash bei 119,5 s (früher 17 Segmente, 179 s); mpegts mit
+33-Bit-Überlauf, Vor- und Rücksprung, mkv mit +3600-s-Sprung, rohes `.h264` und AVI mit B-Frames je 1 Segment.
+Die Indexdatei trägt im Kopf (Byte 24, Bit 0) die Kennzeichnung „Zeit aus PTS“; ältere Indizes bleiben ladbar, `index
+query` warnt dann, dass bei VFR-Material neu gebaut werden sollte. Der Rest-Zerfall bei dünner Abtastung (Abtastphase bis zu N/2 Frames, F5/F6 mit 1 Hash/s gegen 1 Hash/s)
+ist kein Zeitbasisfehler; die Tests hashen das Ziel deshalb dicht (0,2 s).
+
 **Alignment (Phase 3, `src/align.rs`):** Wo und mit welchem Zeitversatz hängen zwei Videos zusammen? Ein echter
 gemeinsamer Abschnitt ist in der Ähnlichkeitsmatrix eine Diagonale mit Steigung 1. Statt die Matrix aufzubauen, werden
 nur die Treffer-Paare `(Anfrage-Zeit, Ziel-Zeit)` betrachtet, und jedes stimmt für einen Zeitversatz. Das Fenster mit den
@@ -161,12 +177,7 @@ Crop und Spiegelung werden damit gefunden, die PDQ erkennt sie nicht.
 
 Noch offen:
 
-- Bestätigte Lücken des Alignments und der Zeitbasis (gemessen mit `tests/align_long.rs` und `tests/time_base.rs`):
-  - **Zeitdrift:** `hash_video` rechnet `Frame-Nummer / avg_frame_rate` und ignoriert die PTS. `ffprobe` meldet bei
-    mp4 oft 25/1, obwohl die Datei weniger oder gemischte Frames enthält. Gemessen: 1 % gelöschte Frames gibt 1,2 s
-    Drift in 2 min (2 statt 1 Segment, Versatz 0 dann +1 s; hochgerechnet 72 s nach 2 h); 25p+50p gemischt gibt
-    17 statt 1 Segment (nur die ersten 66 s stimmen, letzter Frame bei 179 s statt 119 s). Große Anfangs-Zeitstempel
-    (`-output_ts_offset 95400`) schaden nicht.
+- Bestätigte Lücken des Alignments (gemessen mit `tests/align_long.rs` und `tests/time_base.rs`):
   - **Steigung ungleich 1:** PAL-Speedup +4,27 % gibt 4 statt 1 Segment (Versatz 0, +1, +3, +5 s über 115 s);
     synthetisch (Gerade, 30 min) 39 statt 1 Segment.
   - **Höchstens 100 Hypothesen:** 150 Clips mit 150 Versätzen liefern 100 statt 150 Segmente.

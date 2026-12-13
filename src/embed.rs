@@ -96,27 +96,22 @@ pub fn embed_video(
         seconds_per_hash: seconds_per_frame,
         downsample: Some((INPUT_SIZE, INPUT_SIZE)),
     };
-    let mut out = Vec::new();
-    let mut pending: Vec<(f64, RgbImage)> = Vec::new();
-    let flush = |pending: &mut Vec<(f64, RgbImage)>, out: &mut Vec<FrameEmbedding>| {
-        let (seconds, images): (Vec<f64>, Vec<RgbImage>) = pending.drain(..).unzip();
-        let vectors = embedder.embed(&images)?;
-        out.extend(
-            seconds
-                .into_iter()
-                .zip(vectors)
-                .map(|(seconds, vector)| FrameEmbedding { seconds, vector }),
-        );
+    let mut vectors: Vec<Vec<f32>> = Vec::new();
+    let mut pending: Vec<RgbImage> = Vec::new();
+    let flush = |pending: &mut Vec<RgbImage>, vectors: &mut Vec<Vec<f32>>| {
+        vectors.extend(embedder.embed(pending)?);
+        pending.clear();
         Ok::<(), anyhow::Error>(())
     };
     let mut error = None;
-    crate::ingest::for_each_frame(path, rate, sampling, |frame| {
+    // Die Zeiten liegen erst nach dem Dekodieren vor und werden danach zugeordnet.
+    let times = crate::ingest::for_each_frame(path, rate, sampling, |frame| {
         if error.is_some() {
             return;
         }
-        pending.push((frame.number as f64 / rate, frame.image));
+        pending.push(frame.image);
         if pending.len() >= BATCH
-            && let Err(e) = flush(&mut pending, &mut out)
+            && let Err(e) = flush(&mut pending, &mut vectors)
         {
             error = Some(e);
         }
@@ -124,8 +119,16 @@ pub fn embed_video(
     if let Some(e) = error {
         return Err(e);
     }
-    flush(&mut pending, &mut out)?;
-    Ok(out)
+    flush(&mut pending, &mut vectors)?;
+    ensure!(
+        times.len() == vectors.len(),
+        "Zeitstempel passen nicht zu den Frames"
+    );
+    Ok(times
+        .into_iter()
+        .zip(vectors)
+        .map(|(seconds, vector)| FrameEmbedding { seconds, vector })
+        .collect())
 }
 
 /// Ergebnis eines Embedding-Vergleichs.

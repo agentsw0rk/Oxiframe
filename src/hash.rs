@@ -77,21 +77,30 @@ pub fn hash_image(image: RgbImage) -> (PdqHash, u8) {
     (PdqHash(hash), (quality * 100.0) as u8)
 }
 
-/// Hasht ein Video. Siehe [`Sampling`] für die Frame-Auswahl.
+/// Hasht ein Video. Siehe [`Sampling`] für die Frame-Auswahl; `seconds` stammt aus den Zeitstempeln
+/// (siehe [`ingest::for_each_frame`]), `frame` ist die Nummer des dekodierten Frames.
 pub fn hash_video(path: &Path, sampling: Sampling) -> Result<Vec<FrameHash>> {
     let rate = ingest::frame_rate(path)?;
     let mut frames = Vec::new();
-    ingest::for_each_frame(path, rate, sampling, |frame| {
+    // Die Zeiten liegen erst nach dem Dekodieren vor und werden dann eingetragen.
+    let times = ingest::for_each_frame(path, rate, sampling, |frame| {
         let (hash, quality) = hash_image(frame.image);
         frames.push(FrameHash {
             frame: frame.number,
-            seconds: frame.number as f64 / rate,
+            seconds: 0.0,
             quality,
             hash,
             run: 1,
         });
     })?;
     ensure!(!frames.is_empty(), "keine Frames in {}", path.display());
+    ensure!(
+        times.len() == frames.len(),
+        "Zeitstempel passen nicht zu den Frames"
+    );
+    for (frame, seconds) in frames.iter_mut().zip(times) {
+        frame.seconds = seconds;
+    }
     Ok(frames)
 }
 

@@ -238,6 +238,9 @@ fn main() -> Result<()> {
             align: align_args,
         }) => {
             let index = Index::load(index)?;
+            if !index.has_pts_time_base() {
+                eprintln!("Warnung: Index mit Zeitbasis Frame/Rate; bei VFR-Material neu bauen");
+            }
             let frames = hash(video)?;
             let matches = if align_args.align {
                 index.query_video_aligned(
