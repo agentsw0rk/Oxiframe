@@ -1028,4 +1028,116 @@ mod tests {
         println!("verify: {:?}", started.elapsed());
         assert!(hits >= 1000);
     }
+
+    /// Spitzenwert des Speichers (VmHWM) in MB.
+    fn peak_rss_mb() -> f64 {
+        fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                let line = s.lines().find(|l| l.starts_with("VmHWM:"))?.to_owned();
+                line.split_whitespace().nth(1)?.parse::<f64>().ok()
+            })
+            .map_or(f64::NAN, |kb| kb / 1024.0)
+    }
+
+    /// Skalierung: Standard 36 Mio. Zufalls-Hashes (ca. 10 000 h bei 1 Frame/s), per
+    /// `OXIFRAME_BENCH_FRAMES` änderbar. Die Indexdatei liegt in `OXIFRAME_BENCH_DIR` (Standard:
+    /// Temp-Ordner; bei tmpfs belegt sie Arbeitsspeicher). Ausführen:
+    /// `cargo test --release -- --ignored --nocapture --test-threads=1 bench_large_index`
+    #[test]
+    #[ignore = "Langläufer"]
+    fn bench_large_index() {
+        use std::time::Instant;
+        let total: usize = std::env::var("OXIFRAME_BENCH_FRAMES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(36_000_000);
+        let dir = std::env::var_os("OXIFRAME_BENCH_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let path = dir.join(format!("oxiframe-bench-large-{}.idx", std::process::id()));
+        let _cleanup = TempFile(path.clone());
+        println!("Frames: {total}, Datei: {}", path.display());
+
+        // Videos zu 3600 Frames (1 h bei 1 Frame/s). Jede 360 000ste Anfrage-Vorlage wird gemerkt.
+        let mut rng = Rng(7);
+        let started = Instant::now();
+        let mut builder = IndexBuilder::default();
+        let mut samples = Vec::new();
+        let mut made = 0;
+        let mut v = 0;
+        while made < total {
+            let n = 3600.min(total - made);
+            let frames: Vec<_> = (0..n)
+                .map(|i| {
+                    let h = rng.hash();
+                    if (made + i) % (total / 100).max(1) == 0 {
+                        samples.push(h);
+                    }
+                    FrameHash {
+                        frame: i as u64,
+                        seconds: i as f64,
+                        quality: 100,
+                        hash: h,
+                        run: 1,
+                    }
+                })
+                .collect();
+            builder.add_video(format!("video-{v}"), &frames, 50);
+            made += n;
+            v += 1;
+        }
+        println!(
+            "Erzeugen der Frames: {:?}, {v} Videos, Max-RSS {:.0} MB",
+            started.elapsed(),
+            peak_rss_mb()
+        );
+        let started = Instant::now();
+        let index = builder.build().unwrap();
+        println!(
+            "Aufbau: {:?}, Max-RSS {:.0} MB",
+            started.elapsed(),
+            peak_rss_mb()
+        );
+        let size = index.to_bytes().len();
+        let started = Instant::now();
+        index.save(&path).unwrap();
+        println!(
+            "Speichern: {:?}, Dateigröße {} MB ({:.1} Byte je Frame)",
+            started.elapsed(),
+            size >> 20,
+            size as f64 / total as f64
+        );
+        drop(index);
+
+        let started = Instant::now();
+        let index = Index::load(&path).unwrap();
+        println!(
+            "Laden (mmap): {:?}, Max-RSS {:.0} MB",
+            started.elapsed(),
+            peak_rss_mb()
+        );
+        assert_eq!(index.len(), total);
+
+        let queries: Vec<_> = samples
+            .iter()
+            .take(100)
+            .map(|h| rng.flipped(h, 20))
+            .collect();
+        assert_eq!(queries.len(), 100);
+        let started = Instant::now();
+        let hits: usize = queries.iter().map(|q| index.search(q, 31).len()).sum();
+        let elapsed = started.elapsed();
+        println!(
+            "100 Anfragen Radius 31: {elapsed:?} ({:?} je Anfrage), {hits} Treffer, Max-RSS {:.0} MB",
+            elapsed / 100,
+            peak_rss_mb()
+        );
+        // Zweiter Durchlauf (Seiten im Cache)
+        let started = Instant::now();
+        let again: usize = queries.iter().map(|q| index.search(q, 31).len()).sum();
+        println!("100 Anfragen, zweiter Durchlauf: {:?}", started.elapsed());
+        assert_eq!(hits, again);
+        assert!(hits >= 100, "jede Anfrage muss ihre Vorlage finden");
+    }
 }

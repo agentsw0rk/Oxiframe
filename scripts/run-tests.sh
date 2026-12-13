@@ -19,16 +19,24 @@ Stufen (kombinierbar, Standard: quick):
   video       Smoke-Tests mit echten Videos (erzeugt fehlende Testvideos per ffmpeg)
   model       SigLIP-Tests (nur mit Modell, sonst übersprungen)
   reference   Abgleich mit Metas Referenz-Hashes (nur mit THREATEXCHANGE_DIR)
-  all         quick + video + model + reference
+  long        Langläufer und bekannte Lücken (ignorierte Tests): Alignment-Skalierung und
+              bekannte Lücken (tests/align_long.rs), Zeitbasis (tests/time_base.rs, braucht
+              ffmpeg), Index mit 36 Mio. Hashes (bis zu mehreren GB RAM und Platte; Größe per
+              OXIFRAME_BENCH_FRAMES). Bekannte Lücken schlagen absichtlich fehl, solange sie
+              offen sind; die Stufe ist dann FEHLER und zeigt die gemessenen Abweichungen.
+  all         quick + video + model + reference (long nur zusätzlich mit --long)
 
 Optionen:
   --bench            zusätzlich den ignorierten Index-Benchmark (1 Mio. Hashes) ausführen
+  --long             wie die Stufe long (in Verbindung mit all)
   --model-dir DIR    Ordner mit model.safetensors (statt OXIFRAME_SIGLIP_DIR)
   -h, --help         diese Hilfe
 
 Umgebungsvariablen:
   OXIFRAME_TEST_LOG_DIR   Ordner für die Logs je Stufe (Standard: /tmp/oxiframe-tests)
   OXIFRAME_TESTDATA_DIR   Ordner für Testvideos (Standard: testdata)
+  OXIFRAME_BENCH_FRAMES   Zahl der Hashes im Index-Skalierungstest der Stufe long (Standard: 36000000)
+  OXIFRAME_BENCH_DIR      Ordner für dessen Indexdatei (Standard: <Target-Ordner>/bench, nicht tmpfs)
   OXIFRAME_SIGLIP_DIR     Modellordner für die Stufe model; ohne Angabe wird
                           models/siglip/model.safetensors gesucht
   THREATEXCHANGE_DIR      Checkout von facebook/ThreatExchange für die Stufe reference
@@ -47,7 +55,7 @@ EOF
 }
 
 # ---------------------------------------------------------------- Argumente
-WANT_QUICK=0 WANT_VIDEO=0 WANT_MODEL=0 WANT_REFERENCE=0 WANT_BENCH=0
+WANT_QUICK=0 WANT_VIDEO=0 WANT_MODEL=0 WANT_REFERENCE=0 WANT_BENCH=0 WANT_LONG=0
 MODEL_DIR_ARG=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -57,6 +65,8 @@ while [ $# -gt 0 ]; do
         model) WANT_MODEL=1 ;;
         reference) WANT_REFERENCE=1 ;;
         all) WANT_QUICK=1 WANT_VIDEO=1 WANT_MODEL=1 WANT_REFERENCE=1 ;;
+        long) WANT_LONG=1 ;;
+        --long) WANT_LONG=1 ;;
         --bench) WANT_BENCH=1 ;;
         --model-dir)
             if [ $# -lt 2 ]; then echo "--model-dir braucht ein Argument" >&2; exit 2; fi
@@ -66,7 +76,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-if [ $((WANT_QUICK + WANT_VIDEO + WANT_MODEL + WANT_REFERENCE + WANT_BENCH)) -eq 0 ]; then
+if [ $((WANT_QUICK + WANT_VIDEO + WANT_MODEL + WANT_REFERENCE + WANT_BENCH + WANT_LONG)) -eq 0 ]; then
     WANT_QUICK=1
 fi
 
@@ -330,6 +340,20 @@ stage_model() {
 }
 
 stage_reference() { cargo test --release --test reference -- --nocapture; }
+stage_long() {
+    # Einzelner Test-Thread: Max-RSS (VmHWM) der Messungen soll nicht von parallelen Tests stammen.
+    CHECK_FAILS=0
+    # Die 4,4 GB große Indexdatei nicht nach /tmp legen (oft tmpfs, belegt dann RAM).
+    export OXIFRAME_BENCH_DIR=${OXIFRAME_BENCH_DIR:-${CARGO_TARGET_DIR:-$ROOT/target}/bench}
+    mkdir -p "$OXIFRAME_BENCH_DIR" || return 1
+    echo "cargo test --release --no-fail-fast --test align_long --test time_base -- --ignored --nocapture --test-threads=1"
+    cargo test --release --no-fail-fast --test align_long --test time_base -- --ignored --nocapture --test-threads=1 \
+        || CHECK_FAILS=$((CHECK_FAILS + 1))
+    echo "cargo test --release --lib -- --ignored --nocapture --test-threads=1 bench_large_index"
+    cargo test --release --lib -- --ignored --nocapture --test-threads=1 bench_large_index \
+        || CHECK_FAILS=$((CHECK_FAILS + 1))
+    [ "$CHECK_FAILS" -eq 0 ]
+}
 stage_bench() { cargo test --release -- --ignored bench_one_million --nocapture; }
 
 # ---------------------------------------------------------------- Ablauf
@@ -385,6 +409,11 @@ fi
 if [ $WANT_BENCH = 1 ]; then
     if [ $CARGO_OK = 1 ]; then run_stage "bench (Index, 1 Mio.)" bench stage_bench
     else skip_stage "bench (Index, 1 Mio.)" "$NO_CARGO"; fi
+fi
+
+if [ $WANT_LONG = 1 ]; then
+    if [ $CARGO_OK = 1 ]; then run_stage "long (Langläufer, Lücken)" long stage_long
+    else skip_stage "long (Langläufer, Lücken)" "$NO_CARGO"; fi
 fi
 
 # ---------------------------------------------------------------- Zusammenfassung

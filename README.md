@@ -57,8 +57,18 @@ scripts/run-tests.sh video           # Smoke-Tests mit Videos (fehlende Testvide
 OXIFRAME_SIGLIP_DIR=models/siglip scripts/run-tests.sh model        # SigLIP-Tests
 THREATEXCHANGE_DIR=/pfad/zu/ThreatExchange scripts/run-tests.sh reference
 scripts/run-tests.sh all --bench     # alles, dazu der Index-Benchmark
+scripts/run-tests.sh long             # Langläufer und bekannte Lücken (ignorierte Tests, siehe unten)
+scripts/run-tests.sh all --long      # alles inklusive long
 scripts/run-tests.sh --help
 ```
+
+`quick` führt auch die schnellen Tests für lange Videos aus (`tests/align_long.rs`: Schnittliste 2 h, 30-s-Clip in
+3-h-Ziel, Standbild-Block; `tests/time_base.rs`: Zeitbasis mit `ffmpeg`, übersprungen ohne `ffmpeg`).
+Die Stufe `long` führt die ignorierten Tests aus: Skalierung des Alignments (bis 5·10^7 Paare), Index mit 36 Mio.
+Hashes (ca. 6,6 GB RAM, 4,4 GB Datei; `OXIFRAME_BENCH_FRAMES` ändert die Zahl) und die **bekannten Lücken**. Diese
+prüfen die gewünschte Eigenschaft und schlagen heute absichtlich fehl; ihr `#[ignore = "..."]`-Text nennt die
+gemessene Abweichung. `long` ist deshalb solange FEHLER, bis die Lücken geschlossen sind. Einzeln:
+`cargo test --release --test align_long -- --ignored --nocapture --test-threads=1`.
 
 ## Aufbau
 
@@ -151,6 +161,21 @@ Crop und Spiegelung werden damit gefunden, die PDQ erkennt sie nicht.
 
 Noch offen:
 
+- Bestätigte Lücken des Alignments und der Zeitbasis (gemessen mit `tests/align_long.rs` und `tests/time_base.rs`):
+  - **Zeitdrift:** `hash_video` rechnet `Frame-Nummer / avg_frame_rate` und ignoriert die PTS. `ffprobe` meldet bei
+    mp4 oft 25/1, obwohl die Datei weniger oder gemischte Frames enthält. Gemessen: 1 % gelöschte Frames gibt 1,2 s
+    Drift in 2 min (2 statt 1 Segment, Versatz 0 dann +1 s; hochgerechnet 72 s nach 2 h); 25p+50p gemischt gibt
+    17 statt 1 Segment (nur die ersten 66 s stimmen, letzter Frame bei 179 s statt 119 s). Große Anfangs-Zeitstempel
+    (`-output_ts_offset 95400`) schaden nicht.
+  - **Steigung ungleich 1:** PAL-Speedup +4,27 % gibt 4 statt 1 Segment (Versatz 0, +1, +3, +5 s über 115 s);
+    synthetisch (Gerade, 30 min) 39 statt 1 Segment.
+  - **Höchstens 100 Hypothesen:** 150 Clips mit 150 Versätzen liefern 100 statt 150 Segmente.
+  - **Ein Segment je Anfrage-Frame:** dieselbe Stelle 3x im Ziel gibt 1 statt 3 Segmente.
+  - **Große Standbild-Blöcke verdrängen echte Segmente:** ein Block 1500×1500 (2,25 Mio. Paare) belegt alle
+    100 Hypothesen, 0 von 100 echten Segmenten bleiben (nur der Block). Bei 600×600 bleibt alles erhalten.
+- Skalierung (Release, 6 Kerne, Messung mit `long`): Alignment 10^6 Paare 0,6–1,2 s (64 MB), 10^7 10–12 s (0,5 GB),
+  5·10^7 52–57 s (2,5 GB), etwa 1 µs je Paar. Index mit 36 Mio. Hashes: Aufbau 17 s (Spitze 6,6 GB RAM), Speichern 11–64 s (Platte),
+  Datei 4,4 GB (128 Byte je Frame), Laden per mmap 19 ms, Anfrage Radius 31 im Mittel 14–41 ms (warm) bis 118–149 ms (kalt).
 - Parallelisierung (Dekodieren im C-Pfad ist der Engpass)
 - Die Schwelle 0,90 ist nicht kalibriert. Bei sehr selbstähnlichem Material (Zoom-Testvideo) entstehen bei niedriger
   Schwelle mehrdeutige Paare, und das Alignment liefert falsche Versätze (bei 0,97 stimmt es: Clip +5 s). Geplant: nur
