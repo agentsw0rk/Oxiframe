@@ -46,6 +46,20 @@ OXIFRAME_MODEL_DIR=models/siglip cargo run --release -- embed-compare <query> <t
 OXIFRAME_SIGLIP_DIR=models/siglip cargo test --release --test embed
 ```
 
+## Tests ausführen
+
+`scripts/run-tests.sh` führt die Prüfungen stufenweise aus, schreibt je Stufe ein Log nach `/tmp/oxiframe-tests`
+(änderbar mit `OXIFRAME_TEST_LOG_DIR`) und zeigt am Ende eine Tabelle. Der Exit-Code ist ≠ 0, wenn eine Stufe fehlschlägt.
+
+```sh
+scripts/run-tests.sh                 # quick: fmt, clippy, cargo test --release
+scripts/run-tests.sh video           # Smoke-Tests mit Videos (fehlende Testvideos in testdata/ werden per ffmpeg erzeugt)
+OXIFRAME_SIGLIP_DIR=models/siglip scripts/run-tests.sh model        # SigLIP-Tests
+THREATEXCHANGE_DIR=/pfad/zu/ThreatExchange scripts/run-tests.sh reference
+scripts/run-tests.sh all --bench     # alles, dazu der Index-Benchmark
+scripts/run-tests.sh --help
+```
+
 ## Aufbau
 
 | Datei | Inhalt |
