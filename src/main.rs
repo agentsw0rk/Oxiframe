@@ -280,8 +280,14 @@ fn main() -> Result<()> {
 
 fn print_segments(indent: &str, segments: &[Segment]) {
     for s in segments {
+        // Tempo nur bei geänderter Geschwindigkeit; dann ist der Versatz der bei query_start.
+        let speed = if s.speed == 1.0 {
+            String::new()
+        } else {
+            format!(", Tempo ×{:.3}", s.speed).replace('.', ",")
+        };
         println!(
-            "{indent}Query {:.1}–{:.1} s ↔ Target {:.1}–{:.1} s (Versatz {:+.1} s, {} Frames, Dichte {:.0} %)",
+            "{indent}Query {:.1}–{:.1} s ↔ Target {:.1}–{:.1} s (Versatz {:+.1} s{speed}, {} Frames, Dichte {:.0} %)",
             s.query_start,
             s.query_end,
             s.target_start,

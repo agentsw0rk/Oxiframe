@@ -266,6 +266,10 @@ fn f8_edit_list_two_hours() {
         assert_eq!(r.phantoms, 0, "Seed {seed}: {r:?}");
         assert!(r.max_boundary_error <= 2.0, "Seed {seed}: {r:?}");
         assert_eq!(r.found, r.expected, "Seed {seed}: {r:?}");
+        assert!(
+            found.iter().all(|s| s.speed == 1.0),
+            "Seed {seed}: Scheinsteigung"
+        );
     }
 }
 
@@ -287,6 +291,7 @@ fn f9_thirty_second_clip_in_three_hour_target() {
         assert_eq!(r.phantoms, 0, "Seed {seed}: {r:?} {found:?}");
         assert!(r.max_boundary_error <= 2.0, "Seed {seed}: {r:?}");
         assert!((found[0].offset - offset).abs() <= 0.5, "Seed {seed}");
+        assert_eq!(found[0].speed, 1.0, "Seed {seed}");
     }
 }
 
@@ -328,11 +333,10 @@ fn f3_still_block_600_by_600() {
 
 // ---------------------------------------------------------------- Bekannte Lücken
 
-/// F3b: Ein sehr großer Standbild-Block verbraucht alle Hypothesen (je ein 2-s-Fenster des Blocks),
-/// echte Segmente mit weniger Paaren kommen nicht mehr dran. Gewünscht: die 100 echten Segmente
-/// bleiben erhalten (Block höchstens als ein Segment).
+/// F3b: Ein sehr großer Standbild-Block (2,25 Mio. Paare) darf die echten Segmente nicht verdrängen
+/// (früher: je Runde das Fenster mit den meisten Paaren, der Block belegte alle 100 Hypothesen).
+/// Die Gewichtung `1/sqrt(deg_q*deg_t)` macht den Block gleichwertig mit einem kurzen Abschnitt.
 #[test]
-#[ignore = "bekannte Lücke: Standbild-Block verdrängt echte Segmente (MAX_HYPOTHESES), gemessen: 1 Segment (nur der Block) statt 100 echter, 0 von 100 zugeordnet (Block 1500x1500 = 2,25 Mio. Paare gegen 30 000 echte)"]
 fn f3b_big_still_block_starves_real_segments() {
     let mut rng = Rng::new(33);
     let mut pairs = Vec::new();
@@ -354,12 +358,13 @@ fn f3b_big_still_block_starves_real_segments() {
     let r = evaluate(&found, &expected);
     println!("F3b: {r:?}");
     assert_eq!(r.matched, 100, "{r:?}");
+    assert!(r.max_boundary_error <= 2.0, "{r:?}");
+    assert!(found.len() <= 101, "höchstens ein Block-Segment: {r:?}");
 }
 
-/// F11: 150 Clips mit 150 verschiedenen Versätzen in einer Anfrage. Gewünscht: 150 Segmente.
-/// Der Code begrenzt die Hypothesen (`MAX_HYPOTHESES` = 100).
+/// F11: 150 Clips mit 150 verschiedenen Versätzen in einer Anfrage: 150 Segmente (früher durch
+/// eine Obergrenze von 100 Hypothesen auf 100 beschränkt).
 #[test]
-#[ignore = "bekannte Lücke: nur 100 Hypothesen (MAX_HYPOTHESES), gemessen: 100 statt 150 Segmente (100 von 150 zugeordnet, 0 Phantome; die übrigen 50 Clips fehlen)"]
 fn f11_150_clips_with_150_offsets() {
     let mut rng = Rng::new(11);
     let mut pairs = Vec::new();
@@ -386,7 +391,7 @@ fn f11_150_clips_with_150_offsets() {
 
 /// F1: Dieselbe Anfrage-Stelle kommt 3x im Ziel vor. Gewünscht: 3 Segmente (je Kopie eins).
 #[test]
-#[ignore = "bekannte Lücke: ein Anfrage-Frame gehört nur einem Segment, gemessen: 1 statt 3 Segmente (2 Kopien fehlen)"]
+#[ignore = "bekannte Lücke (F1): ein Anfrage-Frame gehört nur einem Segment, gemessen: 1 statt 3 Segmente (2 Kopien fehlen); nicht Teil der Steigungs-/Gewichtungsarbeit"]
 fn f1_same_query_passage_three_times_in_target() {
     let mut rng = Rng::new(1);
     let mut pairs = Vec::new();
@@ -402,9 +407,8 @@ fn f1_same_query_passage_three_times_in_target() {
 }
 
 /// F7: Geschwindigkeitsänderung (PAL-Speedup +4,27 %): die Paare liegen auf einer Geraden mit
-/// Steigung 1,0427 statt 1. Gewünscht: 1 Segment über die ganze Länge.
+/// Steigung 1,0427 statt 1. Erwartet: 1 Segment über die ganze Länge mit Tempo 1,0427.
 #[test]
-#[ignore = "bekannte Lücke: Steigung != 1 wird nicht erkannt, gemessen: 39 statt 1 Segment (je ca. 46 s lang, 0 von 1 zugeordnet; Zeitdrift 77 s über 30 min)"]
 fn f7_pal_speedup_slope() {
     let mut pairs = Vec::new();
     let (slope, n) = (1.0427, 1800usize);
@@ -423,6 +427,8 @@ fn f7_pal_speedup_slope() {
     println!("F7: {r:?}");
     assert_eq!(found.len(), 1, "{r:?}");
     assert_eq!(r.matched, 1, "{r:?}");
+    assert!((found[0].speed - slope).abs() < 1e-3, "{:?}", found[0]);
+    assert!(r.max_boundary_error <= 2.0, "{r:?}");
 }
 
 // ---------------------------------------------------------------- Skalierung (Langläufer)
@@ -442,14 +448,15 @@ fn reset_peak_rss() -> bool {
 
 /// Synthetische Paare: 300 Diagonalen (je 600 s, verschiedene Versätze) plus Füllung bis `n`
 /// Paare, entweder als Zufallsrauschen oder als Standbild-Block (k x k).
-fn scaling_pairs(n: usize, still: bool) -> Vec<(f64, f64)> {
+fn scaling_pairs(n: usize, still: bool) -> (Vec<(f64, f64)>, Vec<Expected>) {
     let mut rng = Rng::new(99);
     let mut pairs = Vec::with_capacity(n);
+    let mut expected = Vec::new();
     // Anfrage- und Zielzeit bis 3e5 s; Segmente in der Anfrage nebeneinander (300 x 1000 s Raster).
     for k in 0..300 {
         let q0 = k as f64 * 1000.0;
         let offset = rng.range(-q0, 300_000.0 - q0 - 600.0).floor();
-        diagonal(&mut rng, &mut pairs, q0, 600, offset, 0.02, 0.5);
+        expected.push(diagonal(&mut rng, &mut pairs, q0, 600, offset, 0.02, 0.5));
     }
     let rest = n.saturating_sub(pairs.len());
     if still {
@@ -458,7 +465,7 @@ fn scaling_pairs(n: usize, still: bool) -> Vec<(f64, f64)> {
     }
     let rest = n.saturating_sub(pairs.len());
     noise(&mut rng, &mut pairs, rest, 300_000.0, 300_000.0);
-    pairs
+    (pairs, expected)
 }
 
 #[test]
@@ -474,14 +481,23 @@ fn scaling_align_pairs() {
     ] {
         for still in [false, true] {
             reset_peak_rss();
-            let pairs = scaling_pairs(n, still);
+            let (pairs, expected) = scaling_pairs(n, still);
             let rss_input = max_rss_mb();
             let started = Instant::now();
             let found = align_pairs(&pairs, &times, cfg());
             let secs = started.elapsed().as_secs_f64();
             let rss = max_rss_mb();
             let desc = match &found {
-                Ok(f) => format!("{} Segmente", f.len()),
+                Ok(f) => {
+                    let r = evaluate(f, &expected);
+                    format!(
+                        "{} Segmente ({} von {} zugeordnet, {} ohne Zuordnung)",
+                        f.len(),
+                        r.matched,
+                        r.expected,
+                        r.phantoms
+                    )
+                }
                 Err(e) => format!("Fehler: {e}"),
             };
             println!(

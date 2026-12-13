@@ -19,11 +19,11 @@ Stufen (kombinierbar, Standard: quick):
   video       Smoke-Tests mit echten Videos (erzeugt fehlende Testvideos per ffmpeg)
   model       SigLIP-Tests (nur mit Modell, sonst übersprungen)
   reference   Abgleich mit Metas Referenz-Hashes (nur mit THREATEXCHANGE_DIR)
-  long        Langläufer und bekannte Lücken (ignorierte Tests): Alignment-Skalierung und
-              bekannte Lücken (tests/align_long.rs), Zeitbasis (tests/time_base.rs, braucht
-              ffmpeg), Index mit 36 Mio. Hashes (bis zu mehreren GB RAM und Platte; Größe per
-              OXIFRAME_BENCH_FRAMES). Bekannte Lücken schlagen absichtlich fehl, solange sie
-              offen sind; die Stufe ist dann FEHLER und zeigt die gemessenen Abweichungen.
+  long        Langläufer und bekannte Lücken (ignorierte Tests): Alignment-Skalierung
+              (tests/align_long.rs), Index mit 36 Mio. Hashes (bis zu mehreren GB RAM und Platte;
+              Größe per OXIFRAME_BENCH_FRAMES). Bekannte Lücken (heute nur F1: dieselbe Stelle
+              mehrfach im Ziel) schlagen absichtlich fehl; sie werden gesondert ausgeführt und
+              gemeldet, zählen aber nicht als FEHLER.
   all         quick + video + model + reference (long nur zusätzlich mit --long)
 
 Optionen:
@@ -346,9 +346,16 @@ stage_long() {
     # Die 4,4 GB große Indexdatei nicht nach /tmp legen (oft tmpfs, belegt dann RAM).
     export OXIFRAME_BENCH_DIR=${OXIFRAME_BENCH_DIR:-${CARGO_TARGET_DIR:-$ROOT/target}/bench}
     mkdir -p "$OXIFRAME_BENCH_DIR" || return 1
-    echo "cargo test --release --no-fail-fast --test align_long --test time_base -- --ignored --nocapture --test-threads=1"
-    cargo test --release --no-fail-fast --test align_long --test time_base -- --ignored --nocapture --test-threads=1 \
+    echo "cargo test --release --no-fail-fast --test align_long --test time_base -- --ignored --nocapture --test-threads=1 --skip f1_"
+    cargo test --release --no-fail-fast --test align_long --test time_base -- --ignored --nocapture --test-threads=1 --skip f1_ \
         || CHECK_FAILS=$((CHECK_FAILS + 1))
+    # Bekannte Lücken (F1): schlagen heute absichtlich fehl. Das Ergebnis wird gezeigt, ist aber kein FEHLER.
+    echo "cargo test --release --test align_long -- --ignored --nocapture f1_  (bekannte Lücke)"
+    if cargo test --release --test align_long -- --ignored --nocapture f1_; then
+        echo "HINWEIS: die bekannte Lücke F1 ist geschlossen; #[ignore] in tests/align_long.rs entfernen"
+    else
+        echo "bekannte Lücke F1 weiterhin offen (erwartet, kein Fehler)"
+    fi
     echo "cargo test --release --lib -- --ignored --nocapture --test-threads=1 bench_large_index"
     cargo test --release --lib -- --ignored --nocapture --test-threads=1 bench_large_index \
         || CHECK_FAILS=$((CHECK_FAILS + 1))

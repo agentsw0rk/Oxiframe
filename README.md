@@ -67,7 +67,8 @@ scripts/run-tests.sh --help
 Die Stufe `long` führt die ignorierten Tests aus: Skalierung des Alignments (bis 5·10^7 Paare), Index mit 36 Mio.
 Hashes (ca. 6,6 GB RAM, 4,4 GB Datei; `OXIFRAME_BENCH_FRAMES` ändert die Zahl) und die **bekannten Lücken**. Diese
 prüfen die gewünschte Eigenschaft und schlagen heute absichtlich fehl; ihr `#[ignore = "..."]`-Text nennt die
-gemessene Abweichung. `long` ist deshalb solange FEHLER, bis die Lücken geschlossen sind. Einzeln:
+gemessene Abweichung. Heute ist nur noch F1 offen (siehe unten); die Stufe führt ihn gesondert aus, zeigt das
+Ergebnis und zählt ihn nicht als FEHLER. Einzeln:
 `cargo test --release --test align_long -- --ignored --nocapture --test-threads=1`.
 
 ## Aufbau
@@ -153,23 +154,48 @@ query` warnt dann, dass bei VFR-Material neu gebaut werden sollte. Der Rest-Zerf
 ist kein Zeitbasisfehler; die Tests hashen das Ziel deshalb dicht (0,2 s).
 
 **Alignment (Phase 3, `src/align.rs`):** Wo und mit welchem Zeitversatz hängen zwei Videos zusammen? Ein echter
-gemeinsamer Abschnitt ist in der Ähnlichkeitsmatrix eine Diagonale mit Steigung 1. Statt die Matrix aufzubauen, werden
-nur die Treffer-Paare `(Anfrage-Zeit, Ziel-Zeit)` betrachtet, und jedes stimmt für einen Zeitversatz. Das Fenster mit den
-meisten Paaren ist eine Hypothese, deren Paare an Lücken getrennt werden. Ergebnis je Abschnitt: Anfrage- und Zielbereich,
-Versatz, Zahl der Frames und Dichte (Anteil der Anfrage-Frames im Bereich mit Treffer). Eine Dichte unter 100 % zeigt
-Stellen, die eingefügt, entfernt oder verändert wurden.
+gemeinsamer Abschnitt ist in der Ähnlichkeitsmatrix eine Diagonale (Steigung 1, bei geänderter Geschwindigkeit eine
+andere Steigung). Statt die Matrix aufzubauen, werden nur die Treffer-Paare `(Anfrage-Zeit, Ziel-Zeit)` betrachtet, und
+jedes stimmt für einen Zeitversatz. Das Versatzfenster mit der größten Gewichtssumme ist eine Hypothese, deren Paare an
+Lücken getrennt werden. Ergebnis je Abschnitt: Anfrage- und Zielbereich, Versatz, Tempo, Zahl der Frames und Dichte
+(Anteil der Anfrage-Frames im Bereich mit Treffer). Eine Dichte unter 100 % zeigt Stellen, die eingefügt, entfernt oder
+verändert wurden.
 
 - Gerechnet wird in echten Sekunden, nicht in Frame-Indizes. Unterschiedliche Bildraten und Abtastphasen stören nicht
   (geprüft: 25 fps gegen 30 fps gibt Versatz 0).
 - Parameter: `--offset-tolerance` (Standard 2 s, sollte mindestens der Abstand gehashter Frames sein), `--max-gap`
   (Standard 3 s) und `--min-matches` (Standard 3). Die Standardwerte sind für 1 Frame pro Sekunde gedacht und nicht
-  an echten Daten kalibriert.
-- Ein Anfrage-Frame gehört höchstens zu einem Abschnitt (der mit den meisten Treffern gewinnt). Mehrfach vorkommende
-  Kopien derselben Stelle im Ziel werden deshalb nicht einzeln aufgeführt.
-- Nicht erkannt werden Geschwindigkeitsänderungen (Steigung ungleich 1). Bei vielen gleichen Frames (Standbilder)
-  entstehen quadratisch viele Paare. Über 50 Mio. Paare bricht das Alignment mit einem Hinweis auf `--merge-distance` ab.
+  an echten Daten kalibriert. Es gibt keine Option für das Tempo; erkannt wird 0,8 bis 1,25.
+- **Gewichtete Stimmen:** Jedes Paar zählt `1/sqrt(deg_q·deg_t)` (`deg` = Zahl der Paare des Anfrage- bzw. Ziel-Frames).
+  Eine Diagonale aus eindeutigen Frames bringt etwa 1 je Frame, ein Standbild-Block (k×k gleiche Frames, k² Paare)
+  nur etwa 2 bis 3 je Fenster, egal wie groß er ist. Große Standbild-Blöcke verdrängen so echte Abschnitte nicht mehr.
+  Die Hypothesensuche läuft ab Gewichtssumme `0,5·min_matches`; ein Segment braucht weiterhin `min_matches`
+  verschiedene Anfrage-Frames. Ein reines Standbild-Video liefert wie bisher genau ein Segment (Zielbereich nicht
+  gedehnt); gibt die gewichtete Suche gar nichts her, wird aus den ungewichteten Paaren höchstens ein Segment gebildet.
+- **Keine Obergrenze für Hypothesen** (früher 100): Die Versätze werden einmal sortiert, in Klassen der Breite
+  `offset_tolerance/4` mit Gewichtssummen zusammengefasst, und ein Max-Heap mit verzögerten Aktualisierungen liefert
+  die Fenster (vier Klassen, Breite höchstens `offset_tolerance`) nach Gewicht, Aufwand etwa O(P log P). Erst ab
+  10 000 Segmenten bricht das Alignment mit einem Fehler ab (nie stilles Kürzen).
+- **Tempo (Steigung ≠ 1):** `Segment::speed` (Zielsekunden je Anfragesekunde, genau 1,0 bei gewöhnlichen Segmenten).
+  `offset` ist der Versatz `Ziel − Anfrage` bei `query_start`; die Zuordnung ist
+  `Ziel(q) = query_start + offset + speed·(q − query_start)`. Zwei Wege: (1) Abstimmung in gescherten Koordinaten
+  `Ziel − s·Anfrage` für die Standardsteigungen 25/23,976 (PAL-Speedup), 25/24, 30/25, 1001/1000 und deren Kehrwerte;
+  dort gilt die doppelte Lückentoleranz (`2·max_gap`, bei echtem Material fehlen an Szenenwechseln 4–5 s Treffer),
+  und ein Segment mit Tempo ≠ 1 wird nur angenommen, wenn es mindestens 6 Frames hat und die Gerade mindestens
+  1,5-mal so viele Paare erklärt wie das beste Fenster mit Steigung 1. (2) Verkettung aufeinanderfolgender Segmente
+  (Lücke höchstens `2·max_gap`), wenn eine Ausgleichsgerade (Steigung 0,8 bis 1,25, 95 % der Paare innerhalb
+  `offset_tolerance/2`) die Streuung auf höchstens das 0,6-Fache der Stücke mit Steigung 1 senkt; ein Schnitt (Stufe im
+  Versatz) bleibt so getrennt. Steigungen 0,5 oder 2 werden nicht erzwungen. Das Tempo ist die Ausgleichsgerade
+  (z. B. 1,0432 statt 1,0427 bei 1 Hash/s); `index query --align` und `compare --align` zeigen es als „Tempo ×1,043“.
+- Ein Anfrage-Frame gehört höchstens zu einem Abschnitt (der mit dem höheren Gewicht gewinnt; Teile, die nur im
+  Fenster eines viel gewichtigeren Abschnitts mitgekommen sind, kommen erst zuletzt dran). Mehrfach vorkommende Kopien
+  derselben Stelle im Ziel werden deshalb nicht einzeln aufgeführt (F1, offen).
+- Bei vielen gleichen Frames (Standbilder) entstehen quadratisch viele Paare. Über 50 Mio. Paare bricht das Alignment
+  mit einem Hinweis auf `--merge-distance` ab.
 - `compare --align` bildet alle Paare per Brute Force (O(n·m)). `index query --align` nutzt die Treffer der Indexsuche
-  und braucht diese Matrix nicht.
+  und braucht diese Matrix nicht. Eine Begrenzung auf die 64 nächsten Partner je Anfrage-Frame wurde geprüft und
+  verworfen (Überlegung, nicht gemessen): Die 50-Mio.-Grenze bremst den Speicher schon, und die Begrenzung würde bei
+  Standbildern den Zielbereich auf die ersten Partner beschränken.
 
 **Embeddings (SigLIP, `src/embed.rs`):** Gemessen auf CPU, etwa 0,45 s pro Frame, mit synthetischen Testvideos.
 Ähnlichkeit zum Original: Re-Encode 0,92–0,97, Crop 0,94–0,97, Spiegelung 0,98–0,99, fremdes Video 0,65–0,69.
@@ -177,15 +203,18 @@ Crop und Spiegelung werden damit gefunden, die PDQ erkennt sie nicht.
 
 Noch offen:
 
-- Bestätigte Lücken des Alignments (gemessen mit `tests/align_long.rs` und `tests/time_base.rs`):
-  - **Steigung ungleich 1:** PAL-Speedup +4,27 % gibt 4 statt 1 Segment (Versatz 0, +1, +3, +5 s über 115 s);
-    synthetisch (Gerade, 30 min) 39 statt 1 Segment.
-  - **Höchstens 100 Hypothesen:** 150 Clips mit 150 Versätzen liefern 100 statt 150 Segmente.
-  - **Ein Segment je Anfrage-Frame:** dieselbe Stelle 3x im Ziel gibt 1 statt 3 Segmente.
-  - **Große Standbild-Blöcke verdrängen echte Segmente:** ein Block 1500×1500 (2,25 Mio. Paare) belegt alle
-    100 Hypothesen, 0 von 100 echten Segmenten bleiben (nur der Block). Bei 600×600 bleibt alles erhalten.
-- Skalierung (Release, 6 Kerne, Messung mit `long`): Alignment 10^6 Paare 0,6–1,2 s (64 MB), 10^7 10–12 s (0,5 GB),
-  5·10^7 52–57 s (2,5 GB), etwa 1 µs je Paar. Index mit 36 Mio. Hashes: Aufbau 17 s (Spitze 6,6 GB RAM), Speichern 11–64 s (Platte),
+- Bestätigte Lücke des Alignments (gemessen mit `tests/align_long.rs`):
+  - **Ein Segment je Anfrage-Frame:** dieselbe Stelle 3x im Ziel gibt 1 statt 3 Segmente (F1, Test bleibt `#[ignore]`).
+  - Geschlossen (Phase 2 des Alignments): Steigung ≠ 1 (PAL-Speedup per `ffmpeg`: 1 statt 4 Segmenten, Tempo 1,0432;
+    synthetisch, 30 min: 1 statt 39), mehr als 100 Versätze (150 von 150 statt 100), große Standbild-Blöcke (100 von 100
+    echten Segmenten neben einem Block 1500×1500 statt 0).
+  - Grenzen: Gewichtung und Steigung können in seltenen Fällen echte Segmente verschlucken. Bei extremem Rauschen
+    (hunderte Partner je Frame) sinkt das Gewicht echter Paare, bis es der Schwelle nahekommt; Geraden mit Tempo ≠ 1
+    unter 6 Frames oder mit zu wenig Vorsprung vor Steigung 1 bleiben bei Steigung 1; eine Stufe im Versatz, die zufällig
+    wie eine Gerade aussieht (z. B. regelmäßig entfernte Frames), kann als Tempo gelten.
+- Skalierung (Release, 6 Kerne, Messung mit `long`; 300 Versätze + Rauschen/Standbild-Block, alle 300 Segmente gefunden):
+  Alignment 10^6 Paare 0,7 s (65 MB), 10^7 4,3 s (0,45 GB), 5·10^7 18,8 s (2,0 GB); vor der Phase 2 (100 Segmente
+  Obergrenze, nur 100 von 300 gefunden) 1,2 s, 10,9 s und 47 s (2,5 GB). Index mit 36 Mio. Hashes: Aufbau 17 s (Spitze 6,6 GB RAM), Speichern 11–64 s (Platte),
   Datei 4,4 GB (128 Byte je Frame), Laden per mmap 19 ms, Anfrage Radius 31 im Mittel 14–41 ms (warm) bis 118–149 ms (kalt).
 - Parallelisierung (Dekodieren im C-Pfad ist der Engpass)
 - Die Schwelle 0,90 ist nicht kalibriert. Bei sehr selbstähnlichem Material (Zoom-Testvideo) entstehen bei niedriger

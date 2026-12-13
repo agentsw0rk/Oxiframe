@@ -321,12 +321,13 @@ fn run_against(name: &str, target: impl Fn(&Setup) -> &[FrameHash]) -> Option<Ou
     );
     for g in &segments {
         println!(
-            "  Anfrage {:.1}..{:.1}, Ziel {:.1}..{:.1}, Versatz {:+.2}, {} Frames, Dichte {:.2}",
+            "  Anfrage {:.1}..{:.1}, Ziel {:.1}..{:.1}, Versatz {:+.2}, Tempo {:.4}, {} Frames, Dichte {:.2}",
             g.query_start,
             g.query_end,
             g.target_start,
             g.target_end,
             g.offset,
+            g.speed,
             g.matches,
             g.density
         );
@@ -425,12 +426,14 @@ fn f6_mixed_frame_rate_25p_50p() {
 
 /// F7: PAL-Speedup +4,27 % (Zeitachse um den Faktor 1,0427 gestaucht). Die Hash-Zeit stimmt hier
 /// (2878 Frames bei 25 fps = 115,1 s), aber die Steigung ist 1,0427 und der Versatz wächst auf 5 s.
+/// Erwartet: ein Segment mit Tempo 1,0427 (früher 4 Segmente mit Versatz 0, +1, +3, +5 s).
 #[test]
-#[ignore = "bekannte Lücke (Phase 2): Steigung != 1 wird nicht erkannt, gemessen: 4 statt 1 Segment (Versatz 0, +1, +3, +5 s über 115 s)"]
 fn f7_pal_speedup() {
     let Some(o) = run("speed.mp4") else { return };
     let q_end = (BASE_SECONDS / SPEEDUP).floor() - 1.0;
     assert_one_segment(&o, q_end, SPEEDUP * q_end, 6.0);
+    let speed = o.segments[0].speed;
+    assert!((speed - SPEEDUP).abs() < 0.01, "Tempo {speed:.4}");
 }
 
 /// Zeitstempel mit großem Anfangsversatz (`-output_ts_offset 95400`, 26,5 h): Frame 0 zählt als 0 s,
