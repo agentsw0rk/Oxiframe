@@ -30,6 +30,22 @@ Optionen:
 - `--downsample <N>`: auf N×N skalieren
 - `--merge-distance <d>`: aufeinanderfolgende Frames mit höchstens `d` Bit Abstand zusammenfassen (Standard: aus)
 
+### Embeddings (SigLIP)
+
+Das Modell `google/siglip-base-patch16-224` (Apache-2.0) wird einmalig geladen (ca. 813 MB, liegt nicht im Git):
+
+```sh
+mkdir -p models/siglip && curl -L -o models/siglip/model.safetensors https://huggingface.co/google/siglip-base-patch16-224/resolve/main/model.safetensors
+
+cargo run --release -- embed-compare <query> <target> --model models/siglip [--threshold 0.90] [--align]
+
+# alternativ den Modellordner per Umgebungsvariable setzen
+OXIFRAME_MODEL_DIR=models/siglip cargo run --release -- embed-compare <query> <target>
+
+# Tests mit Modell
+OXIFRAME_SIGLIP_DIR=models/siglip cargo test --release --test embed
+```
+
 ## Aufbau
 
 | Datei | Inhalt |
@@ -38,6 +54,7 @@ Optionen:
 | `src/hash.rs` | PDQ pro Frame (Crate `pdqhash`) |
 | `src/matching.rs` | vPDQ-Matching in beide Richtungen, Zusammenfassen gleicher Frames |
 | `src/align.rs` | Alignment: gemeinsame Abschnitte, Zeitversatz, Länge |
+| `src/embed.rs` | SigLIP-Bild-Embeddings (candle, rein Rust), Vergleich per Kosinus-Ähnlichkeit |
 | `src/index.rs` | Binärindex (Multi-Index-Hashing), Videosuche, Speichern/Laden |
 | `src/main.rs` | CLI |
 | `testdata/` | lokale Testvideos (nicht versioniert) |
@@ -114,6 +131,14 @@ Stellen, die eingefügt, entfernt oder verändert wurden.
 - `compare --align` bildet alle Paare per Brute Force (O(n·m)). `index query --align` nutzt die Treffer der Indexsuche
   und braucht diese Matrix nicht.
 
+**Embeddings (SigLIP, `src/embed.rs`):** Gemessen auf CPU, etwa 0,45 s pro Frame, mit synthetischen Testvideos.
+Ähnlichkeit zum Original: Re-Encode 0,92–0,97, Crop 0,94–0,97, Spiegelung 0,98–0,99, fremdes Video 0,65–0,69.
+Crop und Spiegelung werden damit gefunden, die PDQ erkennt sie nicht.
+
 Noch offen:
 
 - Parallelisierung (Dekodieren im C-Pfad ist der Engpass)
+- Die Schwelle 0,90 ist nicht kalibriert. Bei sehr selbstähnlichem Material (Zoom-Testvideo) entstehen bei niedriger
+  Schwelle mehrdeutige Paare, und das Alignment liefert falsche Versätze (bei 0,97 stimmt es: Clip +5 s). Geplant: nur
+  der beste Treffer je Anfrage-Frame.
+- Noch kein Embedding-Index, nur Brute-Force-Vergleich zweier Videos. Nur CPU, Audio-Embeddings und Whisper fehlen noch.

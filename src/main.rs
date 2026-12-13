@@ -40,6 +40,19 @@ enum Command {
         #[command(flatten)]
         align: AlignArgs,
     },
+    /// Zwei Videos über SigLIP-Embeddings vergleichen (findet auch Crop und Spiegelung)
+    EmbedCompare {
+        query: PathBuf,
+        target: PathBuf,
+        /// Ordner mit model.safetensors (siglip-base-patch16-224)
+        #[arg(long, env = "OXIFRAME_MODEL_DIR")]
+        model: PathBuf,
+        /// Mindest-Kosinus-Ähnlichkeit für einen Treffer
+        #[arg(long, default_value_t = 0.90)]
+        threshold: f32,
+        #[command(flatten)]
+        align: AlignArgs,
+    },
     /// Binärindex über viele Videos
     #[command(subcommand)]
     Index(IndexCommand),
@@ -146,6 +159,30 @@ fn main() -> Result<()> {
                     config(matching),
                     align_config(align_args),
                 )?;
+                print_segments("", &segments);
+            }
+        }
+        Command::EmbedCompare {
+            query,
+            target,
+            model,
+            threshold,
+            align: align_args,
+        } => {
+            use oxiframe::align::align_pairs;
+            use oxiframe::embed::{Embedder, compare_embeddings, embed_video};
+            let embedder = Embedder::load(model)?;
+            let step = cli.seconds_per_hash;
+            let (q, t) = (
+                embed_video(&embedder, query, step)?,
+                embed_video(&embedder, target, step)?,
+            );
+            let result = compare_embeddings(&q, &t, *threshold).context("keine Frames gefunden")?;
+            println!("Query in Target: {:.1} %", result.query_in_target * 100.0);
+            println!("Target in Query: {:.1} %", result.target_in_query * 100.0);
+            if align_args.align {
+                let times: Vec<f64> = q.iter().map(|f| f.seconds).collect();
+                let segments = align_pairs(&result.pairs, &times, align_config(align_args))?;
                 print_segments("", &segments);
             }
         }

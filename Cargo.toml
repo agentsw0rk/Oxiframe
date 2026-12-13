@@ -5,7 +5,10 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
-clap = { version = "4.6.10", features = ["derive"] }
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+candle-transformers = "0.11.1"
+clap = { version = "4.6.10", features = ["derive", "env"] }
 memmap2 = "0.9.12"
 pdqhash = "0.1.1"
 serde = { version = "1.0.230", features = ["derive"] }
