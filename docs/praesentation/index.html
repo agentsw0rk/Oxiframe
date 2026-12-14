@@ -264,29 +264,46 @@ footer{max-width:1040px;margin:0 auto;padding:8px 16px 40px;color:var(--muted);f
     <tr><td>Vorher (alle Paare über der Schwelle)</td><td>364 von 380 mehrdeutige Paare abseits der Diagonale</td></tr>
     <tr><td>Jetzt (bester Zielframe je Anfrage-Frame)</td><td>1 sauberes Segment (0 bis 19 s, Versatz 0)</td></tr>
   </tbody></table></div>
-  <p class="warn"><b>Ehrlich gesagt:</b> Die Schwelle 0,90 ist weiter nicht kalibriert; das steht auf echten Daten noch aus. Die Wertebereiche der Testvideos überlappen: Re-Encode 0,88 bis 0,97, Crop 0,94 bis 0,98, Spiegelung 0,97 bis 0,99, fremdes Video 0,65 bis 0,70. Hebt man die Schwelle auf 0,97, fällt das Re-Encode auf 1 von 20 gefundenen Frames. Der beste Treffer je Frame entschärft die Mehrdeutigkeit, ersetzt die Kalibrierung aber nicht. Ein Embedding-Index ist in Arbeit (nächster Abschnitt).</p>
+  <p class="warn"><b>Ehrlich gesagt:</b> Die Schwelle 0,90 ist weiter nicht kalibriert; das steht auf echten Daten noch aus. Die Wertebereiche der Testvideos überlappen: Re-Encode 0,88 bis 0,97, Crop 0,94 bis 0,98, Spiegelung 0,97 bis 0,99, fremdes Video 0,65 bis 0,70. Hebt man die Schwelle auf 0,97, fällt das Re-Encode auf 1 von 20 gefundenen Frames. Der beste Treffer je Frame entschärft die Mehrdeutigkeit, ersetzt die Kalibrierung aber nicht. Der Embedding-Index (nächster Abschnitt) ist umgesetzt, nutzt aber dieselbe unkalibrierte Schwelle.</p>
   <p class="see"><b>Was siehst du hier?</b> Es gibt keine Schwelle, die zugleich alle Re-Encode-Frames findet und wenige ungewollte Paare liefert. Probiere 0,90 und 0,97 aus. Wähle „Original gegen Original“: In der vollen Matrix stehen bei 0,90 viele Kreuze, mit dem besten Zielframe je Zeile bleibt nur die Diagonale.</p>
 </section>
 
 <section id="embindex" aria-labelledby="h-emi">
-  <span class="num">8 · Embedding-Index (in Arbeit)</span>
-  <h2 id="h-emi">Embedding-Index für viele Videos <span class="tag no">Plan, noch nicht fertig</span></h2>
-  <p>Heute vergleicht Oxiframe SigLIP-Embeddings nur zweier Videos per Brute Force. Ein Index über viele Videos ist in Entwicklung und noch nicht Teil des Werkzeugs. Das ist der Plan:</p>
+  <span class="num">8 · Embedding-Index (umgesetzt)</span>
+  <h2 id="h-emi">Embedding-Index für viele Videos <span class="tag ok">umgesetzt</span></h2>
+  <p>Oxiframe durchsucht SigLIP-Embeddings vieler Videos in einer Index-Datei, nicht nur zweier Videos per Brute Force. So ist der Index gebaut:</p>
   <ul class="l">
-    <li><b>Format mit int8-Quantisierung:</b> Ein Vektor (768 Werte) belegt dann 768 Byte je Frame.</li>
-    <li><b>Exakter Scan</b> über alle Vektoren, keine Näherungssuche.</li>
+    <li><b>Format OXIEMB01:</b> Je Vektor int8 mit Skala (784 Byte je Frame inklusive Metadaten, der Vektor selbst belegt 768 Byte) oder f32. Die Datei wird per mmap geöffnet, die Frames eines Videos liegen zusammenhängend.</li>
+    <li><b>Exakter, blockweiser Scan</b> über alle Vektoren, keine Näherungssuche. Er läuft parallel über die Videos; ein einzelnes sehr langes Video läuft nur in einem Thread.</li>
     <li><b>Der Aufbau dominiert den Aufwand:</b> Das Embedding kostet etwa 0,45 s je Frame auf der CPU, die Suche im Index ist dagegen nicht der Engpass.</li>
-    <li><b>Embedding-Cache:</b> Einmal berechnete Embeddings werden wiederverwendet, damit sich der Aufbau nicht wiederholt.</li>
+    <li><b>Embedding-Cache je Video</b> (f32) unter <code>~/.cache/oxiframe/emb</code>: Einmal berechnete Embeddings werden wiederverwendet. Die Modell-ID (FNV-1a-128 der Gewichte) wird geprüft, damit eine Anfrage nicht mit einem anderen Modell läuft.</li>
+    <li><b>Befehle:</b> <code>embed-index build</code>, <code>merge</code>, <code>query</code> (mit <code>--threshold 0.90 --min-share --align</code>) und <code>verify</code>.</li>
   </ul>
+  <h3 style="margin-top:6px">Messung (synthetisch)</h3>
+  <div class="scroll"><table><thead><tr><th>1 Mio. Frames, int8, 6 Kerne</th><th>Ergebnis</th></tr></thead><tbody>
+    <tr><td>Dateigröße</td><td>747 MB</td></tr>
+    <tr><td>Schreiben im Streaming</td><td>9,1 s bei 24 MB Peak-RSS</td></tr>
+    <tr><td>Laden</td><td>0,14 ms</td></tr>
+    <tr><td>Anfrage mit 100 Frames</td><td>1,3 bis 1,8 s</td></tr>
+    <tr><td>verify</td><td>0,97 s</td></tr>
+    <tr><td>int8-Fehler gegenüber f32</td><td>höchstens 0,0016</td></tr>
+  </tbody></table></div>
+  <p class="note">Diese Messung nutzt synthetische Vektoren, keine echten SigLIP-Embeddings.</p>
+  <h3 style="margin-top:6px">Echter Lauf mit SigLIP</h3>
+  <ul class="l">
+    <li>Index aus <i>orig</i> und <i>other</i>, Anfrage mit dem gespiegelten Video (flip): findet <i>orig</i> mit 100 % und Segment 0 bis 19 s, Versatz 0. Das fremde Video bleibt unter <code>min_share</code>.</li>
+    <li>Anfrage mit einem 5-s-Clip: findet <i>orig</i> mit Versatz +5,0 s und 100 % Dichte.</li>
+  </ul>
+  <p class="warn"><b>Grenzen:</b> Der Aufbau kostet 0,45 s je Frame auf der CPU, bei 10 Mio. Frames etwa 52 CPU-Tage (Rechnung). Der Scan ist linear; ein Binär-Vorfilter wäre eine mögliche Phase 2, ist aber nicht gebaut. Die Schwelle 0,90 ist unkalibriert.</p>
   <div class="row">
     <div class="col"><label for="ef">Frames im Index (Millionen)</label><input id="ef" type="range" min="0.1" max="10" step="0.1" value="10"><output id="efo" for="ef">10 Mio.</output></div>
   </div>
   <div class="grid2">
-    <div class="card"><h3>Speicher (Rechnung)</h3><div class="big" id="esz"></div><div class="note">Frames × 768 Byte</div></div>
+    <div class="card"><h3>Speicher (Rechnung)</h3><div class="big" id="esz"></div><div class="note">Frames × 784 Byte (int8)</div></div>
     <div class="card"><h3>Aufbau (Rechnung)</h3><div class="big" id="ecpu"></div><div class="note">Frames × 0,45 s, auf einer CPU</div></div>
   </div>
-  <p class="note">Beides ist reine Rechnung aus 768 Byte je Frame und 0,45 s je Frame, keine Messung am Index; der Index existiert noch nicht. Mit mehreren Kernen verteilt sich die CPU-Zeit, die Summe bleibt.</p>
-  <p class="see"><b>Was siehst du hier?</b> Bei 10 Mio. Frames sind es etwa 7,7 GB Index, aber etwa 52 CPU-Tage fürs Berechnen der Embeddings. Deshalb ist der Cache wichtiger als die Suche.</p>
+  <p class="note">Der Regler ist reine Rechnung aus 784 Byte je Frame und 0,45 s je Frame, keine Messung. Mit mehreren Kernen verteilt sich die CPU-Zeit, die Summe bleibt.</p>
+  <p class="see"><b>Was siehst du hier?</b> Bei 10 Mio. Frames sind es rechnerisch etwa 7,8 GB Index, aber etwa 52 CPU-Tage fürs Berechnen der Embeddings. Deshalb ist der Cache wichtiger als die Suche.</p>
 </section>
 
 <section id="vergleich" aria-labelledby="h-vgl">
@@ -309,7 +326,7 @@ footer{max-width:1040px;margin:0 auto;padding:8px 16px 40px;color:var(--muted);f
     <li><b>Kurze Geraden mit Tempo ≠ 1:</b> Unter 6 Frames (oder bei zu wenig Vorsprung vor Steigung 1) bleibt es bei Tempo 1.</li>
     <li><b>Schwellen unkalibriert:</b> Die Alignment-Standardwerte, der Zusammenfass-Abstand und die SigLIP-Schwelle 0,90 sind nicht an echten Daten kalibriert.</li>
     <li><b>Geschwindigkeit:</b> Das Dekodieren (im C-Pfad von swscale, für bit-gleiche Hashes) ist der Engpass; die Parallelisierung steht aus.</li>
-    <li>Der Embedding-Index ist in Entwicklung (siehe Abschnitt 8); Audio und Whisper fehlen, SigLIP läuft nur auf der CPU.</li>
+    <li>Der Embedding-Index (Abschnitt 8) ist umgesetzt, sein Scan ist aber linear; Audio und Whisper fehlen, SigLIP läuft nur auf der CPU.</li>
     <li>Getestet wurde vor allem mit synthetischen Videos; auf dieser Seite sind es 20 s lange.</li>
   </ul>
   <h3 style="margin-top:6px">Seit Alignment Phase 2 gelöst</h3>
@@ -321,7 +338,7 @@ footer{max-width:1040px;margin:0 auto;padding:8px 16px 40px;color:var(--muted);f
   <p class="note">Bekannte Grenze der Gewichtung: In seltenen Fällen, etwa bei extremem Rauschen mit hunderten Partnern je Frame, können echte Segmente verschluckt werden.</p>
   <h2 id="selbst" style="margin-top:12px">Selbst ausprobieren</h2>
   <div id="cmds" style="display:flex;flex-direction:column;gap:8px"></div>
-  <p class="see"><b>Was siehst du hier?</b> Fünf Befehle decken Vergleich, Index, Suche, Embeddings und Tests ab. Die Kopierfläche markiert den Text, falls der Browser das Kopieren blockiert.</p>
+  <p class="see"><b>Was siehst du hier?</b> Sechs Befehle decken Vergleich, Index, Suche, Embeddings, Embedding-Index und Tests ab. Die Kopierfläche markiert den Text, falls der Browser das Kopieren blockiert.</p>
 </section>
 </main>
 <footer>Datenquelle: PDQ-Hashes und SigLIP-Matrizen aus den Testvideos in testdata (Mandelbrot-Zoom, Game of Life), 1 Hash pro Sekunde. Seite ohne Netzwerkzugriff. Stand: Dezember 2026.</footer>
@@ -597,10 +614,10 @@ $('s90').addEventListener('click',()=>{$('st').value=.9;renderG()});$('s97').add
 matrixNav($('sc'),20,20,()=>gG,()=>gS.sel,(i,j)=>{gS.sel=[i,j];renderG()});
 redraws.push(renderG);
 
-/* ---------- 8 Embedding-Index (nur Rechnung, Plan) ---------- */
+/* ---------- 8 Embedding-Index (Regler nur Rechnung) ---------- */
 function renderE(){
   const m=+$('ef').value,n=m*1e6;$('efo').textContent=fmt(m,1)+' Mio.';
-  $('esz').textContent=fmt(n*768/1e9,2)+' GB';
+  $('esz').textContent=fmt(n*784/1e9,2)+' GB';
   const s=n*0.45,d=s/86400;
   $('ecpu').textContent=d>=1?fmt(d,1)+' CPU-Tage':fmt(s/3600,1)+' CPU-Stunden';
 }
@@ -613,7 +630,7 @@ $('ef').addEventListener('input',renderE);renderE();
   $('vt').innerHTML='<thead><tr><th>Variante</th><th class="n">PDQ-Distanz je Frame (von 256)</th><th>PDQ-Urteil (Schwelle 31)</th><th class="n">SigLIP-Ähnlichkeit je Frame</th></tr></thead><tbody>'+rows.join('')+'</tbody>'}
 
 /* ---------- 10 Befehle ---------- */
-const CMDS=['oxiframe compare orig.mp4 clip.mp4 --align','oxiframe index build videos.idx *.mp4','oxiframe index query videos.idx clip.mp4 --align','oxiframe embed-compare a.mp4 b.mp4 --model models/siglip --align','scripts/run-tests.sh'];
+const CMDS=['oxiframe compare orig.mp4 clip.mp4 --align','oxiframe index build videos.idx *.mp4','oxiframe index query videos.idx clip.mp4 --align','oxiframe embed-compare a.mp4 b.mp4 --model models/siglip --align','oxiframe embed-index query x.emb clip.mp4 --model models/siglip --threshold 0.90 --min-share 0.1 --align','scripts/run-tests.sh'];
 CMDS.forEach((c,i)=>{const d=document.createElement('div');d.className='cmd';d.innerHTML='<code id="cmd'+i+'" tabindex="0"></code>';d.firstChild.textContent=c;const b=document.createElement('button');b.type='button';b.className='alt';b.textContent='Kopieren';b.setAttribute('aria-label','Befehl kopieren: '+c);
   b.addEventListener('click',async()=>{const el=d.firstChild;const r=document.createRange();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);try{await navigator.clipboard.writeText(c);b.textContent='Kopiert'}catch(e){b.textContent='Markiert, Strg+C'}setTimeout(()=>b.textContent='Kopieren',1800)});d.appendChild(b);$('cmds').appendChild(d)});
 
