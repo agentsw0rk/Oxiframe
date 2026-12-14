@@ -75,13 +75,13 @@ struct EvalArgs {
     /// Dichter PDQ-Filmindex (mit --min-quality 0 gebaut)
     #[arg(long)]
     pdq_index: Option<PathBuf>,
-    /// Embedding-Index (mehrfach; noch nicht implementiert)
+    /// Embedding-Index (mehrfach, je Elementtyp einer: i8, f32), Abtastabstand = --seconds-per-hash
     #[arg(long)]
     emb_index: Vec<PathBuf>,
-    /// Modellordner für die Embeddings (noch nicht implementiert)
+    /// Modellordner für die Embeddings (nur mit --emb-index)
     #[arg(long, env = "OXIFRAME_MODEL_DIR")]
     model: Option<PathBuf>,
-    /// Embedding-Cache (noch nicht implementiert)
+    /// Embedding-Cache (Standard: $XDG_CACHE_HOME/oxiframe/emb)
     #[arg(long)]
     cache_dir: Option<PathBuf>,
     /// Ausgabeordner für CSVs und report.md
@@ -90,7 +90,7 @@ struct EvalArgs {
     /// Ziel-FPR für die Empfehlung
     #[arg(long, default_value_t = 1e-3)]
     max_fpr: f64,
-    /// Nur die Embedding-Teilmenge (emb=1) auswerten (noch nicht implementiert)
+    /// Auch den PDQ-Teil nur auf die Embedding-Teilmenge (emb=1) beschränken (Embeddings nutzen immer nur diese)
     #[arg(long)]
     emb_only_subset: bool,
     /// Alignment-Raster offset_tolerance x max_gap x min_matches auswerten

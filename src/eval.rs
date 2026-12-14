@@ -27,6 +27,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::align::{AlignConfig, align_pairs};
+use crate::embed::{Embedder, FrameEmbedding, cached_embed_video};
+use crate::embindex::EmbIndex;
 use crate::hash::{FrameHash, hash_video};
 use crate::index::Index;
 use crate::ingest::Sampling;
@@ -613,7 +615,8 @@ pub fn sweep_pairs(
 }
 
 /// Je `min_share` der kleinste Schwellenwert der [`TOTAL`]-Zeilen mit FPR <= `max_fpr` und oberer
-/// Wilson-Grenze <= 3 `max_fpr`. `None`, wenn es keinen gibt.
+/// Wilson-Grenze <= 3 `max_fpr`; gibt es keinen, ersatzweise der kleinste mit FPR <= `max_fpr` (die
+/// Obergrenze zeigt dann den Mangel an Negativen). `None`, wenn auch das fehlt.
 pub fn recommend_pairs(rows: &[PairRow], max_fpr: f64) -> Vec<(f64, Option<PairRow>)> {
     let mut shares: Vec<f64> = rows.iter().map(|r| r.min_share).collect();
     shares.sort_by(f64::total_cmp);
@@ -626,11 +629,15 @@ pub fn recommend_pairs(rows: &[PairRow], max_fpr: f64) -> Vec<(f64, Option<PairR
                 .filter(|r| r.category == TOTAL && r.min_share == share)
                 .collect();
             v.sort_by(|a, b| a.thr.total_cmp(&b.thr));
-            let pick = v.into_iter().find(|r| {
-                let neg = r.c.fp + r.c.tn;
-                r.c.fpr().is_some_and(|f| f <= max_fpr)
-                    && wilson(r.c.fp, neg, 1.96).1 <= 3.0 * max_fpr
-            });
+            let fpr_ok = |r: &&PairRow| r.c.fpr().is_some_and(|f| f <= max_fpr);
+            let wilson_ok = |r: &&PairRow| wilson(r.c.fp, r.c.fp + r.c.tn, 1.96).1 <= 3.0 * max_fpr;
+            // Ohne ausreichend viele Negative gilt ersatzweise die FPR allein (die Obergrenze
+            // steht dann im Bericht über 3 x Ziel).
+            let pick = v
+                .iter()
+                .find(|r| fpr_ok(r) && wilson_ok(r))
+                .or_else(|| v.iter().find(|r| fpr_ok(r)))
+                .copied();
             (share, pick.cloned())
         })
         .collect()
@@ -897,6 +904,10 @@ fn num(x: f64) -> String {
     format!("{x}")
 }
 
+fn rate_full(x: Option<f64>) -> String {
+    x.map_or(String::new(), |v| format!("{v:.6}"))
+}
+
 fn rate(x: Option<f64>) -> String {
     match x {
         None => "-".into(),
@@ -945,6 +956,46 @@ impl TargetMeta {
             quality,
             count,
         }
+    }
+
+    /// Liest alle Frames eines Embedding-Index (Qualität aus `quality`, sonst 0). Film-ID = Dateistamm des
+    /// Videonamens.
+    pub fn from_emb(index: &EmbIndex, quality: Option<&EmbQuality>) -> Result<Self> {
+        let mut films: Vec<String> = Vec::new();
+        let mut names: HashMap<String, u16> = HashMap::new();
+        let (mut film_of, mut time) = (Vec::new(), Vec::new());
+        for id in 0..index.len() as u32 {
+            let name = index.video_of(id).context("Frame ohne Video")?;
+            let film = match names.get(name) {
+                Some(&f) => f,
+                None => {
+                    let stem = Path::new(name)
+                        .file_stem()
+                        .map_or_else(|| name.to_owned(), |s| s.to_string_lossy().into_owned());
+                    ensure!(
+                        !films.contains(&stem),
+                        "zwei Videos im Index mit dem Namensstamm {stem}"
+                    );
+                    films.push(stem);
+                    let f = u16::try_from(films.len() - 1).context("zu viele Filme")?;
+                    names.insert(name.to_owned(), f);
+                    f
+                }
+            };
+            film_of.push(film);
+            time.push(index.seconds(id));
+        }
+        let quality = film_of
+            .iter()
+            .zip(&time)
+            .map(|(&f, &t)| {
+                quality
+                    .and_then(|q| q.films.get(&films[f as usize]))
+                    .and_then(|v| nearest_quality(v, t, QUALITY_TOLERANCE))
+                    .unwrap_or(0)
+            })
+            .collect();
+        Ok(Self::from_parts(films, film_of, time, quality))
     }
 
     /// Liest alle Frames des PDQ-Index. Film-ID = Dateistamm des Videonamens.
@@ -1316,8 +1367,8 @@ pub struct PdqEvalOptions<'a> {
     pub align_quality: u8,
 }
 
-/// Größter Radius der PDQ-Suche (Schwelle d <= 47).
-pub const PDQ_MAX_D: u32 = 47;
+/// Größter Radius der PDQ-Suche (Schwelle d <= 80; über 47 sucht der Index linear, siehe `Index::search`).
+pub const PDQ_MAX_D: u32 = 80;
 
 /// PDQ-Lieferant: hasht die Clips (mit Cache), sucht je Frame im Filmindex und wertet aus.
 pub fn eval_pdq(opts: &PdqEvalOptions) -> Result<SourceData> {
@@ -1411,11 +1462,228 @@ pub fn eval_pdq(opts: &PdqEvalOptions) -> Result<SourceData> {
         scale: Scale::Pdq,
         thrs: (0..=PDQ_MAX_D).rev().map(|d| (256 - d) as f32).collect(),
         levels,
-        report_thrs: [10, 15, 20, 25, 28, 31, 34, 37, 40, 47]
+        report_thrs: [10, 15, 20, 25, 28, 31, 34, 37, 40, 47, 56, 64, 80]
             .iter()
             .map(|d| (256 - d) as f32)
             .collect(),
         default_thr: 225.0,
+        frames,
+        pairs,
+        notes,
+    })
+}
+
+// ------------------------------------------------------------------------------------------------
+// Embedding-Lieferant
+
+/// Kleinste Schwelle des Embedding-Rasters (Kosinus).
+pub const EMB_MIN_THR: f32 = 0.80;
+/// Zahl der Rasterpunkte 0,800, 0,805, ..., 0,995.
+pub const EMB_GRID: usize = 40;
+/// Heutige Standardschwelle der Embedding-Suche (CLI `--threshold`).
+pub const EMB_DEFAULT_THR: f32 = 0.90;
+
+/// Schwelle des Rasterpunkts `i` (ganzzahlig gerechnet, damit Vergleiche exakt sind).
+pub fn emb_thr(i: usize) -> f32 {
+    (800 + 5 * i) as f32 / 1000.0
+}
+
+/// Größter Zeitabstand, mit dem ein Embedding-Frame einem PDQ-Frame zugeordnet wird (Sekunden).
+const QUALITY_TOLERANCE: f64 = 0.11;
+
+/// PDQ-Qualität zu den Embedding-Frames: Embeddings haben keine eigene Qualität, aber flache
+/// Frames (Schwarzbild, Abspann) sind für beide Verfahren Problemfälle. Die Qualität kommt vom
+/// PDQ-Hash des Frames zur selben Zeit (Clips: Hash-Cache mit gleichem Abstand; Filme: dichter
+/// PDQ-Index, Zuordnung zum nächsten Frame bis [`QUALITY_TOLERANCE`]).
+#[derive(Debug, Default, Clone)]
+pub struct EmbQuality {
+    /// Clip-Name -> (Sekunden, Qualität), aufsteigend nach Zeit.
+    pub clips: HashMap<String, Vec<(f64, u8)>>,
+    /// Film-ID -> (Sekunden, Qualität), aufsteigend nach Zeit.
+    pub films: HashMap<String, Vec<(f64, u8)>>,
+}
+
+/// Qualität des zeitlich nächsten Eintrags in `v` (aufsteigend nach Zeit), falls höchstens `tol`
+/// Sekunden entfernt.
+pub fn nearest_quality(v: &[(f64, u8)], t: f64, tol: f64) -> Option<u8> {
+    let i = v.partition_point(|e| e.0 < t);
+    [i.checked_sub(1), Some(i)]
+        .into_iter()
+        .flatten()
+        .filter_map(|k| v.get(k))
+        .map(|e| ((e.0 - t).abs(), e.1))
+        .filter(|(d, _)| *d <= tol)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, q)| q)
+}
+
+/// Liest die Qualitäten für [`eval_emb`]: Filme aus dem PDQ-Index, Clips der Embedding-Teilmenge
+/// aus dem Hash-Cache (wird bei Bedarf gefüllt; `sampling` muss dem der Embeddings entsprechen).
+pub fn pdq_quality(
+    corpus: &Corpus,
+    pdq_index: &Path,
+    sampling: Sampling,
+    jobs: usize,
+) -> Result<EmbQuality> {
+    let index = Index::load(pdq_index)?;
+    let meta = TargetMeta::from_pdq(&index)?;
+    let mut films: HashMap<String, Vec<(f64, u8)>> = HashMap::new();
+    for id in 0..index.len() {
+        let f = &meta.films[meta.film_of[id] as usize];
+        films
+            .entry(f.clone())
+            .or_default()
+            .push((meta.time[id], meta.quality[id]));
+    }
+    for v in films.values_mut() {
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    let rows: Vec<&ManifestRow> = corpus.manifest.iter().filter(|r| r.emb).collect();
+    let hashed = parallel_map(&rows, jobs, |_, row| {
+        let cache = corpus.dir.join("pdq").join(format!("{}.json", row.clip));
+        cached_hash(&corpus.clip_path(&row.clip), &cache, sampling)
+            .map(|f| f.iter().map(|h| (h.seconds, h.quality)).collect::<Vec<_>>())
+            .with_context(|| format!("Clip {}", row.clip))
+    });
+    let mut clips = HashMap::new();
+    for (row, h) in rows.iter().zip(hashed) {
+        let mut v = h?;
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        clips.insert(row.clip.clone(), v);
+    }
+    Ok(EmbQuality { clips, films })
+}
+
+/// Clips der Embedding-Teilmenge (`emb = 1`) mit ihren Embeddings.
+pub struct ClipEmbeddings {
+    /// Zeilen des Manifests (Index in `Corpus::manifest`) und ihr Ergebnis.
+    pub rows: Vec<(usize, Result<Vec<FrameEmbedding>>)>,
+    /// Sekunden für das Einbetten (bei reinem Cache-Lauf nahezu 0).
+    pub seconds: f64,
+}
+
+/// Bettet die Clips mit `emb = 1` ein (über den Cache). Nacheinander, weil das Modell selbst
+/// mehrere Kerne nutzt und der Speicher knapp ist.
+pub fn embed_clips(
+    corpus: &Corpus,
+    embedder: &Embedder,
+    step: f64,
+    cache_dir: &Path,
+) -> ClipEmbeddings {
+    let t0 = Instant::now();
+    let todo: Vec<usize> = corpus
+        .manifest
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.emb)
+        .map(|(i, _)| i)
+        .collect();
+    let mut rows = Vec::new();
+    for (n, &i) in todo.iter().enumerate() {
+        let row = &corpus.manifest[i];
+        let r = cached_embed_video(embedder, &corpus.clip_path(&row.clip), step, cache_dir)
+            .with_context(|| format!("Clip {}", row.clip));
+        rows.push((i, r));
+        let n = n + 1;
+        if n.is_multiple_of(25) || n == todo.len() {
+            eprintln!(
+                "Embeddings: {n}/{} ({:.0} s)",
+                todo.len(),
+                t0.elapsed().as_secs_f64()
+            );
+        }
+    }
+    ClipEmbeddings {
+        rows,
+        seconds: t0.elapsed().as_secs_f64(),
+    }
+}
+
+/// Wertet vorhandene Clip-Embeddings gegen einen Embedding-Index aus. `name` ist der Kurzname
+/// (`emb_i8`, `emb_f32`). Je Anfrage-Frame wird der ganze Index durchsucht; Scores unter
+/// [`EMB_MIN_THR`] zählen nicht. Mit `quality = Some((q, m))` gelten die Stufen 0 und `m`
+/// (Qualität aus PDQ, siehe [`EmbQuality`]), sonst nur Stufe 0.
+pub fn eval_emb(
+    corpus: &Corpus,
+    clips: &ClipEmbeddings,
+    index: &EmbIndex,
+    name: &str,
+    jobs: usize,
+    quality: Option<(&EmbQuality, u8)>,
+) -> Result<SourceData> {
+    ensure!(
+        index.len() <= u32::MAX as usize,
+        "Index zu groß für Frame-IDs"
+    );
+    let meta = TargetMeta::from_emb(index, quality.map(|q| q.0))?;
+    eprintln!(
+        "Embedding-Index {name}: {} Filme ({}), {} Frames",
+        meta.films.len(),
+        meta.films.join(", "),
+        index.len()
+    );
+    let min_q = quality.map_or(0, |q| q.1);
+    let mut levels = vec![0u8];
+    if min_q > 0 {
+        levels.push(min_q);
+    }
+    let ctx = EvalCtx::new(&meta, &corpus.holdouts, &levels, min_q, EMB_MIN_THR);
+    let t1 = Instant::now();
+    let results = parallel_map(&clips.rows, jobs, |_, (i, emb)| {
+        let row = &corpus.manifest[*i];
+        let emb = match emb {
+            Ok(e) => e,
+            Err(e) => bail!("{e:#}"),
+        };
+        ctx.evaluate_clip(
+            row,
+            emb.iter().map(|f| QueryFrame {
+                time: f.seconds,
+                quality: quality
+                    .and_then(|q| q.0.clips.get(&row.clip))
+                    .and_then(|v| nearest_quality(v, f.seconds, QUALITY_TOLERANCE))
+                    .unwrap_or(0),
+                hits: index
+                    .search(&f.vector, EMB_MIN_THR)
+                    .into_iter()
+                    .map(|h| ScoredHit {
+                        id: h.id,
+                        score: h.score,
+                    })
+                    .collect(),
+            }),
+        )
+    });
+    eprintln!(
+        "Suche und Auswertung ({name}): {:.1} s",
+        t1.elapsed().as_secs_f64()
+    );
+    let (mut frames, mut pairs, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+    for ((i, _), r) in clips.rows.iter().zip(results) {
+        match r {
+            Ok((f, p)) => {
+                frames.extend(f);
+                pairs.extend(p);
+            }
+            Err(e) => {
+                let clip = &corpus.manifest[*i].clip;
+                eprintln!("Warnung: Clip {clip} übersprungen: {e:#}");
+                notes.push(format!("Clip {clip} übersprungen: {e:#}"));
+            }
+        }
+    }
+    ensure!(!frames.is_empty(), "keine auswertbaren Clips ({name})");
+    let report_thrs: Vec<f32> = [0, 10, 16, 20, 24, 28, 32, 36, 39]
+        .into_iter()
+        .map(emb_thr)
+        .collect();
+    Ok(SourceData {
+        name: name.into(),
+        scale: Scale::Cosine,
+        thrs: (0..EMB_GRID).map(emb_thr).collect(),
+        levels,
+        report_thrs,
+        default_thr: EMB_DEFAULT_THR,
         frames,
         pairs,
         notes,
@@ -1435,6 +1703,17 @@ pub struct AnalysisOptions {
     /// Raster `offset_tolerance` x `max_gap` x `min_matches` statt nur der Standardkonfiguration.
     pub align_grid: bool,
     pub jobs: usize,
+    /// Quellfilm je Clip (für Leave-one-film-out); leer = ohne diese Auswertung. Clips ohne
+    /// Eintrag (synthetisch) bleiben in jeder Runde.
+    pub clip_film: HashMap<String, String>,
+}
+
+/// Erlaubte Verschiebung einer Empfehlung bei Leave-one-film-out: 2 Bit bzw. 0,01 Kosinus.
+pub fn loo_tolerance(scale: Scale) -> f32 {
+    match scale {
+        Scale::Pdq => 2.0,
+        Scale::Cosine => 0.0101,
+    }
 }
 
 fn roc_table(src: &SourceData, rows: &[(u8, Vec<RocRow>)]) -> Table {
@@ -1591,6 +1870,158 @@ fn point_row(src: &SourceData, name: &str, r: &RocRow) -> Vec<String> {
     ]
 }
 
+/// Schwelle eines Punkts oder "-".
+fn thr_str(src: &SourceData, r: Option<&RocRow>) -> String {
+    r.map_or("-".into(), |r| src.scale.label(r.thr))
+}
+
+/// Leave-one-film-out-Tabelle (CSV-Fassung und Markdown-Fassung samt Urteil). `None` ohne
+/// Zuordnung Clip -> Film.
+fn loo_table(
+    src: &SourceData,
+    opts: &AnalysisOptions,
+    q: u8,
+    rec: &Recommendation,
+    pair_rec: &[(f64, Option<PairRow>)],
+) -> Result<Option<(Table, String)>> {
+    let mut films: Vec<&String> = opts.clip_film.values().collect();
+    films.sort();
+    films.dedup();
+    if films.len() < 2 {
+        return Ok(None);
+    }
+    let tol = loo_tolerance(src.scale);
+    let mut header = vec![
+        "ohne Film".to_owned(),
+        "Schwelle FPR-Punkt".to_owned(),
+        "Schwelle max-F1".to_owned(),
+    ];
+    header.extend(
+        opts.shares
+            .iter()
+            .map(|s| format!("Clip-Schwelle min_share {s}")),
+    );
+    header.extend([
+        "max Verschiebung".to_owned(),
+        "innerhalb Toleranz".to_owned(),
+    ]);
+    let mut csv = Table {
+        header: header.clone(),
+        rows: Vec::new(),
+    };
+    let mut md = Table {
+        header,
+        rows: Vec::new(),
+    };
+    let base_thr = |r: &Option<RocRow>| r.as_ref().map(|r| r.thr);
+    let mut base_row = vec![
+        "(alle Filme)".to_owned(),
+        thr_str(src, rec.fpr_point.as_ref()),
+        thr_str(src, rec.f1_point.as_ref()),
+    ];
+    for (_, p) in pair_rec {
+        base_row.push(thr_str_pair(src, p.as_ref()));
+    }
+    base_row.extend(["-".into(), "-".into()]);
+    md.push(base_row);
+    let mut worst = 0.0f32;
+    let mut missing = false;
+    for film in films {
+        let keep = |clip: &str| opts.clip_film.get(clip) != Some(film);
+        let frames: Vec<FrameObs> = src
+            .frames
+            .iter()
+            .filter(|o| o.quality == q && keep(&o.clip))
+            .cloned()
+            .collect();
+        let r = recommend(&sweep_frames(&frames, &src.thrs, q), opts.max_fpr);
+        drop(frames);
+        let recs: Vec<PairRec> = src
+            .pairs
+            .iter()
+            .filter(|r| r.quality == q && keep(&r.clip))
+            .map(|r| PairRec {
+                pairs: Vec::new(),
+                ..r.clone()
+            })
+            .collect();
+        let pr = recommend_pairs(
+            &sweep_pairs(&recs, &src.thrs, &opts.shares, q),
+            opts.max_fpr,
+        );
+        let mut row = vec![
+            film.clone(),
+            thr_str(src, r.fpr_point.as_ref()),
+            thr_str(src, r.f1_point.as_ref()),
+        ];
+        let mut shift = 0.0f32;
+        let mut gone = false;
+        let mut cmp = |a: Option<f32>, b: Option<f32>| match (a, b) {
+            (Some(a), Some(b)) => shift = shift.max((a - b).abs()),
+            (None, None) => {}
+            _ => gone = true,
+        };
+        cmp(base_thr(&rec.fpr_point), base_thr(&r.fpr_point));
+        cmp(base_thr(&rec.f1_point), base_thr(&r.f1_point));
+        for ((_, base), (_, now)) in pair_rec.iter().zip(&pr) {
+            row.push(thr_str_pair(src, now.as_ref()));
+            cmp(base.as_ref().map(|p| p.thr), now.as_ref().map(|p| p.thr));
+        }
+        // Spalten: erst FPR/F1, dann die Clip-Schwellen.
+        worst = worst.max(shift);
+        missing |= gone;
+        let ok = !gone && shift <= tol;
+        let unit = |x: f32| match src.scale {
+            Scale::Pdq => format!("{x:.0} Bit"),
+            Scale::Cosine => format!("{x:.3}"),
+        };
+        row.push(if gone {
+            "Punkt fehlt".into()
+        } else {
+            unit(shift)
+        });
+        row.push(if ok { "ja".into() } else { "nein".into() });
+        csv.push(row.clone());
+        md.push(row);
+    }
+    let verdict = format!(
+        "Größte Verschiebung einer Empfehlung: {}{} (Toleranz {}). Stabilitätsbedingung {}.",
+        match src.scale {
+            Scale::Pdq => format!("{worst:.0} Bit"),
+            Scale::Cosine => format!("{worst:.3}"),
+        },
+        if missing {
+            ", mindestens ein Punkt fehlt"
+        } else {
+            ""
+        },
+        match src.scale {
+            Scale::Pdq => "2 Bit".to_owned(),
+            Scale::Cosine => "0,01".to_owned(),
+        },
+        if !missing && worst <= tol {
+            "erfüllt"
+        } else {
+            "NICHT erfüllt"
+        }
+    );
+    let mut text = String::new();
+    writeln!(
+        text,
+        "### Leave-one-film-out (Qualität {q})\n\nJe Zeile ohne alle Clips des genannten Films neu empfohlen \
+         (FPR <= {:.1e}; Clip-Ebene je min_share). Gegenüber der Zeile \"alle Filme\" soll sich keine \
+         Schwelle um mehr als die Toleranz verschieben.\n",
+        opts.max_fpr
+    )?;
+    text.push_str(&md.to_markdown());
+    writeln!(text, "\n{verdict}\n")?;
+    Ok(Some((csv, text)))
+}
+
+fn thr_str_pair(src: &SourceData, p: Option<&PairRow>) -> String {
+    p.map_or("-".into(), |p| src.scale.label(p.thr))
+}
+
 /// Schreibt `frames_`, `roc_`, `pairs_`, `align_<name>.csv` nach `out` und liefert den
 /// Markdown-Abschnitt dieser Quelle für `report.md`.
 pub fn analyze(src: &SourceData, opts: &AnalysisOptions, out: &Path) -> Result<String> {
@@ -1651,6 +2082,40 @@ pub fn analyze(src: &SourceData, opts: &AnalysisOptions, out: &Path) -> Result<S
         .map(|(_, r)| r.clone())
         .unwrap_or_default();
     let pair_rec = recommend_pairs(&pr_q, opts.max_fpr);
+
+    // Anteile je Clip und Film bei der Standardschwelle (zum Abgleich mit `index query`).
+    let mut ct = Table::new(&[
+        "clip",
+        "film",
+        "label",
+        "category",
+        "query_in_target",
+        "target_in_query",
+        "n_query",
+        "n_target",
+    ]);
+    for r in src.pairs.iter().filter(|r| r.quality == q) {
+        let hits = r.q_best.iter().filter(|b| b.0 >= src.default_thr).count();
+        let tgt = r.t_best.iter().filter(|&&s| s >= src.default_thr).count();
+        ct.push(vec![
+            r.clip.clone(),
+            r.film.clone(),
+            r.label.to_string(),
+            r.category.clone(),
+            rate_full(ratio(hits, r.q_best.len())),
+            rate_full(ratio(tgt, r.n_target)),
+            r.q_best.len().to_string(),
+            r.n_target.to_string(),
+        ]);
+    }
+    write_csv(&out.join(format!("clips_{name}.csv")), &ct)?;
+    drop(ct);
+
+    // Leave-one-film-out: Empfehlungen ohne die Clips je eines Films.
+    let loo = loo_table(src, opts, q, &rec, &pair_rec)?;
+    if let Some((t, _)) = &loo {
+        write_csv(&out.join(format!("loo_{name}.csv")), t)?;
+    }
 
     // Alignment.
     let mut thrs = vec![src.default_thr];
@@ -1931,6 +2396,21 @@ pub fn analyze(src: &SourceData, opts: &AnalysisOptions, out: &Path) -> Result<S
         }
     }
     md.push_str(&t.to_markdown());
+    if pair_rec.iter().any(|(_, p)| {
+        p.as_ref()
+            .is_some_and(|r| wilson(r.c.fp, r.c.fp + r.c.tn, 1.96).1 > 3.0 * opts.max_fpr)
+    }) {
+        writeln!(
+            md,
+            "\nWarnung: zu wenig Negative: bei mindestens einer Zeile liegt die obere Wilson-Grenze über 3 x Ziel-FPR ({:.1e}).",
+            3.0 * opts.max_fpr
+        )?;
+    }
+
+    if let Some((_, text)) = &loo {
+        md.push('\n');
+        md.push_str(text);
+    }
 
     // Alignment.
     writeln!(md, "\n### Alignment (Qualität {q})\n")?;
@@ -2025,7 +2505,7 @@ pub fn write_report(out: &Path, corpus: &Corpus, sections: &[String]) -> Result<
     )?;
     writeln!(
         md,
-        "Methodik: Score höher = ähnlicher (PDQ: 256 - Hamming-Distanz). Treffer in Hold-out-Fenstern \
+        "Methodik: Score höher = ähnlicher (PDQ: 256 - Hamming-Distanz, Embedding: Kosinus). Treffer in Hold-out-Fenstern \
          (+-{HOLDOUT_MARGIN} s) des Quellfilms sind ausgeblendet. `gesamt` enthält alle Kategorien außer \
          `{SAMEFILM}`; `{SAMEFILM}` (Negative aus Hold-out-Fenstern des eigenen Films) wird getrennt \
          ausgewiesen. Echter Treffer: Frame der Wahrheit innerhalb von {GENUINE_WINDOW} s. Mit nur wenigen \
@@ -2055,43 +2535,119 @@ pub struct EvalRun {
     pub merge_distance: Option<u32>,
 }
 
-pub fn run_eval(run: &EvalRun) -> Result<()> {
-    if !run.emb_index.is_empty()
-        || run.model.is_some()
-        || run.cache_dir.is_some()
-        || run.emb_only_subset
-    {
-        bail!(
-            "der Embedding-Teil von `eval` (--emb-index, --model, --cache-dir, --emb-only-subset) ist noch nicht implementiert (Etappe C)"
-        );
+/// Kurzname einer Embedding-Quelle nach dem Elementtyp des Index.
+fn emb_source_name(index: &EmbIndex) -> &'static str {
+    match index.dtype() {
+        crate::embindex::Dtype::I8 => "emb_i8",
+        crate::embindex::Dtype::F32 => "emb_f32",
     }
-    let Some(pdq_index) = &run.pdq_index else {
-        bail!("--pdq-index fehlt (der Embedding-Teil ist noch nicht implementiert)");
-    };
+}
+
+pub fn run_eval(run: &EvalRun) -> Result<()> {
+    ensure!(
+        run.pdq_index.is_some() || !run.emb_index.is_empty(),
+        "weder --pdq-index noch --emb-index angegeben"
+    );
     ensure!(
         run.min_quality.is_multiple_of(10) && run.min_quality <= 80,
         "--min-quality muss 0, 10, ..., 80 sein"
     );
-    let corpus = Corpus::load(&run.corpus)?;
+    let mut corpus = Corpus::load(&run.corpus)?;
     std::fs::create_dir_all(&run.out)?;
     let jobs = run.jobs.max(1);
-    let src = eval_pdq(&PdqEvalOptions {
-        corpus: &corpus,
-        index: pdq_index,
-        sampling: run.sampling,
-        merge_distance: run.merge_distance,
-        jobs,
-        align_quality: run.min_quality,
-    })?;
-    let opts = AnalysisOptions {
-        max_fpr: run.max_fpr,
-        min_quality: run.min_quality,
-        shares: vec![0.05, 0.1, 0.2, 0.3, 0.5],
-        align_grid: run.align_grid,
-        jobs,
-    };
-    let section = analyze(&src, &opts, &run.out)?;
-    write_report(&run.out, &corpus, &[section])?;
+    let shares = vec![0.05, 0.1, 0.2, 0.3, 0.5];
+    let mut sections = Vec::new();
+    let clip_film: HashMap<String, String> = corpus
+        .manifest
+        .iter()
+        .filter_map(|r| r.film.clone().map(|f| (r.clip.clone(), f)))
+        .collect();
+
+    if let Some(pdq_index) = &run.pdq_index {
+        // Die Teilmenge bei PDQ nur auf Wunsch, damit die Quellen vergleichbar sind.
+        let full = corpus.manifest.clone();
+        if run.emb_only_subset {
+            corpus.manifest.retain(|r| r.emb);
+        }
+        let src = eval_pdq(&PdqEvalOptions {
+            corpus: &corpus,
+            index: pdq_index,
+            sampling: run.sampling,
+            merge_distance: run.merge_distance,
+            jobs,
+            align_quality: run.min_quality,
+        })?;
+        let opts = AnalysisOptions {
+            max_fpr: run.max_fpr,
+            min_quality: run.min_quality,
+            shares: shares.clone(),
+            align_grid: run.align_grid,
+            jobs,
+            clip_film: clip_film.clone(),
+        };
+        sections.push(analyze(&src, &opts, &run.out)?);
+        corpus.manifest = full;
+    }
+
+    if !run.emb_index.is_empty() {
+        let model = run
+            .model
+            .as_deref()
+            .context("--model (oder OXIFRAME_MODEL_DIR) fehlt für den Embedding-Teil")?;
+        let cache = match &run.cache_dir {
+            Some(d) => d.clone(),
+            None => crate::embed::default_cache_dir().context("kein Cache-Ordner (--cache-dir)")?,
+        };
+        let step = run.sampling.seconds_per_hash;
+        ensure!(step > 0.0, "Embedding-Teil braucht --seconds-per-hash > 0");
+        let embedder = Embedder::load(model)?;
+        let indexes: Vec<EmbIndex> = run
+            .emb_index
+            .iter()
+            .map(|p| EmbIndex::load(p).with_context(|| format!("Index {}", p.display())))
+            .collect::<Result<_>>()?;
+        let mut names: Vec<&str> = Vec::new();
+        for (ix, p) in indexes.iter().zip(&run.emb_index) {
+            ix.check_model(embedder.model_id())
+                .with_context(|| format!("Index {}", p.display()))?;
+            let n = emb_source_name(ix);
+            ensure!(!names.contains(&n), "zwei Embedding-Indizes vom Typ {n}");
+            names.push(n);
+        }
+        let clips = embed_clips(&corpus, &embedder, step, &cache);
+        drop(embedder);
+        // Qualität der Frames aus PDQ, wenn der PDQ-Index mit angegeben ist.
+        let quality = match &run.pdq_index {
+            Some(p) => Some(pdq_quality(&corpus, p, run.sampling, jobs)?),
+            None => None,
+        };
+        let min_q = if quality.is_some() {
+            run.min_quality
+        } else {
+            0
+        };
+        let opts = AnalysisOptions {
+            max_fpr: run.max_fpr,
+            min_quality: min_q,
+            shares,
+            align_grid: run.align_grid,
+            jobs,
+            clip_film,
+        };
+        for (ix, name) in indexes.iter().zip(names) {
+            let src = eval_emb(
+                &corpus,
+                &clips,
+                ix,
+                name,
+                jobs,
+                quality.as_ref().map(|q| (q, min_q)),
+            )?;
+            sections.push(analyze(&src, &opts, &run.out)?);
+        }
+    }
+
+    write_report(&run.out, &corpus, &sections)?;
     eprintln!("Bericht: {}", run.out.join("report.md").display());
     Ok(())
 }
@@ -2580,5 +3136,305 @@ mod tests {
     fn scale_labels() {
         assert_eq!(Scale::Pdq.label(225.0), "d<=31");
         assert_eq!(Scale::Cosine.label(0.9), "0.900");
+    }
+
+    #[test]
+    fn emb_threshold_grid() {
+        assert_eq!(emb_thr(0), 0.80);
+        assert_eq!(emb_thr(20), 0.90);
+        assert_eq!(emb_thr(20), EMB_DEFAULT_THR);
+        assert_eq!(emb_thr(EMB_GRID - 1), 0.995);
+        assert!((1..EMB_GRID).all(|i| emb_thr(i) > emb_thr(i - 1)));
+    }
+
+    fn emb_frames(seconds: &[f64], vectors: &[[f32; 4]]) -> Vec<FrameEmbedding> {
+        seconds
+            .iter()
+            .zip(vectors)
+            .map(|(&seconds, v)| FrameEmbedding {
+                seconds,
+                vector: v.to_vec(),
+            })
+            .collect()
+    }
+
+    fn emb_index(dtype: crate::embindex::Dtype, tag: &str) -> EmbIndex {
+        let dir =
+            std::env::temp_dir().join(format!("oxiframe-eval-emb-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.emb");
+        let mut w = crate::embindex::EmbIndexWriter::create(&path, 4, dtype, [7; 16]).unwrap();
+        let unit = |k: usize| {
+            let mut v = [0.0f32; 4];
+            v[k] = 1.0;
+            v
+        };
+        // Film fa: vier orthogonale Frames bei 0..3 s; Film fb: ein Frame mit Kosinus 0,9 zu
+        // Frame 0 von fa, einer mit Kosinus 0,5.
+        let fa = emb_frames(&[0.0, 1.0, 2.0, 3.0], &[unit(0), unit(1), unit(2), unit(3)]);
+        let near = [0.9, (1.0f32 - 0.81).sqrt(), 0.0, 0.0];
+        let far = [0.5, 0.0, (1.0f32 - 0.25).sqrt(), 0.0];
+        let fb = emb_frames(&[0.0, 1.0], &[near, far]);
+        w.add_video("/x/fa.mp4", 1.0, &fa).unwrap();
+        w.add_video("/x/fb.mkv", 1.0, &fb).unwrap();
+        w.finish().unwrap();
+        let ix = EmbIndex::load(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        ix
+    }
+
+    fn emb_corpus() -> (Corpus, ClipEmbeddings) {
+        let manifest = parse_manifest(
+            "clip\tkind\tfilm\tstart\tlen\ttempo\ttransform\tgroup\temb\n\
+             p.mp4\tpos\tfa\t0\t4\t1\tcopy\tg\t1\n\
+             skip.mp4\tpos\tfa\t0\t4\t1\tcopy\tg\t0\n\
+             n.mp4\tneg\t-\t-\t2\t-\tsynthetic\ts\t1\n",
+        )
+        .unwrap();
+        let unit = |k: usize| {
+            let mut v = [0.0f32; 4];
+            v[k] = 1.0;
+            v
+        };
+        // Positiver Clip = Frames von fa; Negativ: Vektor mit Kosinus höchstens 0,5 zu allem Bekannten.
+        let p = emb_frames(&[0.0, 1.0, 2.0, 3.0], &[unit(0), unit(1), unit(2), unit(3)]);
+        let nv = [0.5f32, -0.5, -0.5, 0.5];
+        let n = emb_frames(&[0.0, 1.0], &[nv, nv]);
+        let corpus = Corpus {
+            dir: PathBuf::from("."),
+            manifest,
+            holdouts: Vec::new(),
+            films: Vec::new(),
+        };
+        let clips = ClipEmbeddings {
+            rows: vec![(0, Ok(p)), (2, Ok(n))],
+            seconds: 0.0,
+        };
+        (corpus, clips)
+    }
+
+    #[test]
+    fn eval_emb_hand_made_vectors() {
+        let ix = emb_index(crate::embindex::Dtype::F32, "f32");
+        let meta = TargetMeta::from_emb(&ix, None).unwrap();
+        assert_eq!(meta.films, vec!["fa".to_owned(), "fb".to_owned()]);
+        assert_eq!(meta.count[0][0], 4);
+        assert_eq!(meta.count[1][0], 2);
+        let (corpus, clips) = emb_corpus();
+        let src = eval_emb(&corpus, &clips, &ix, "emb_f32", 2, None).unwrap();
+        assert_eq!(src.thrs.len(), EMB_GRID);
+        assert!(src.report_thrs.iter().all(|t| src.thrs.contains(t)));
+        assert!(src.report_thrs.contains(&src.default_thr));
+        // 4 + 2 Frames; der Clip ohne emb=1 fehlt.
+        assert_eq!(src.frames.len(), 6);
+        assert!(src.frames.iter().all(|o| o.clip != "skip.mp4"));
+        let p0 = src
+            .frames
+            .iter()
+            .find(|o| o.clip == "p.mp4" && o.q_time == 0.0)
+            .unwrap();
+        assert!((p0.genuine.unwrap() - 1.0).abs() < 1e-6);
+        assert!((p0.imp_cross - 0.9).abs() < 1e-6, "{}", p0.imp_cross);
+        // Frame 1 des Positivs: fb hat dort nur Kosinus 0 bzw. unter dem Boden.
+        let p1 = src
+            .frames
+            .iter()
+            .find(|o| o.clip == "p.mp4" && o.q_time == 1.0)
+            .unwrap();
+        assert!(p1.imp_cross < 0.0 || p1.imp_cross == f32::NEG_INFINITY);
+        // Negativ: alle Scores unter 0,8 -> kein Treffer.
+        for o in src.frames.iter().filter(|o| o.clip == "n.mp4") {
+            assert!(o.genuine.is_none());
+            assert_eq!(o.imp_cross, f32::NEG_INFINITY);
+        }
+        // Clip-Ebene: p.mp4 gegen fa: alle 4 Frames getroffen, gegen fb: 1 von 4 bei 0,9.
+        let rows = sweep_pairs(&src.pairs, &src.thrs, &[0.5], 0);
+        let total = |thr: f32| {
+            rows.iter()
+                .find(|r| r.category == TOTAL && r.thr == thr && r.min_share == 0.5)
+                .unwrap()
+                .c
+        };
+        // Bei 0,90 trifft p.mp4 fb mit 1/4 der Frames (und 1/2 von fb): ab Anteil 0,5 positiv.
+        let c = total(0.90);
+        assert_eq!((c.tp, c.fn_), (1, 0));
+        assert_eq!(c.fp, 1, "p.mp4 gegen fb: target_in_query = 1/2");
+        // Bei 0,95 nur noch der echte Film.
+        let c = total(0.95);
+        assert_eq!((c.tp, c.fp), (1, 0));
+        assert_eq!(c.tn, 3);
+    }
+
+    #[test]
+    fn eval_emb_i8_matches_f32_closely() {
+        let (corpus, clips) = emb_corpus();
+        let f = eval_emb(
+            &corpus,
+            &clips,
+            &emb_index(crate::embindex::Dtype::F32, "cmp32"),
+            "emb_f32",
+            1,
+            None,
+        )
+        .unwrap();
+        let q = eval_emb(
+            &corpus,
+            &clips,
+            &emb_index(crate::embindex::Dtype::I8, "cmp8"),
+            "emb_i8",
+            1,
+            None,
+        )
+        .unwrap();
+        assert_eq!(f.frames.len(), q.frames.len());
+        for (a, b) in f.frames.iter().zip(&q.frames) {
+            assert_eq!(a.genuine.is_some(), b.genuine.is_some());
+            if let (Some(x), Some(y)) = (a.genuine, b.genuine) {
+                assert!((x - y).abs() < 0.02, "{x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn eval_emb_masks_holdout() {
+        let ix = emb_index(crate::embindex::Dtype::F32, "mask");
+        let (mut corpus, clips) = emb_corpus();
+        // Hold-out von fa deckt die Zeiten 1..2 s ab; Rand +-10 s deckt den ganzen Film ab.
+        corpus.holdouts = vec![Holdout {
+            film: "fa".into(),
+            start: 1.0,
+            end: 2.0,
+        }];
+        let src = eval_emb(&corpus, &clips, &ix, "emb_f32", 1, None).unwrap();
+        // Der Positiv-Clip stammt aus fa: alle Treffer in fa sind maskiert.
+        for o in src.frames.iter().filter(|o| o.clip == "p.mp4") {
+            assert_eq!(o.genuine, Some(f32::NEG_INFINITY));
+        }
+    }
+
+    #[test]
+    fn loo_detects_unstable_recommendation() {
+        let mk = |clip: &'static str, cross: f32| {
+            (0..1500).map(move |k| FrameObs {
+                clip: clip.to_owned(),
+                category: "copy".into(),
+                quality: 0,
+                q_time: k as f64,
+                genuine: Some(250.0),
+                imp_cross: cross,
+                imp_same: NEG,
+            })
+        };
+        // Film b hat harte Fremdtreffer (235), Film a nur 215: ohne b wandert die Schwelle.
+        let frames: Vec<FrameObs> = mk("a1", 215.0).chain(mk("b1", 235.0)).collect();
+        let src = SourceData {
+            name: "pdq".into(),
+            scale: Scale::Pdq,
+            thrs: vec![210.0, 220.0, 230.0, 240.0, 250.0],
+            levels: vec![0],
+            report_thrs: vec![220.0],
+            default_thr: 225.0,
+            frames,
+            pairs: Vec::new(),
+            notes: Vec::new(),
+        };
+        let clip_film: HashMap<String, String> = [("a1", "a"), ("b1", "b")]
+            .iter()
+            .map(|(c, f)| (c.to_string(), f.to_string()))
+            .collect();
+        let opts = AnalysisOptions {
+            max_fpr: 1e-3,
+            min_quality: 0,
+            shares: vec![0.1],
+            align_grid: false,
+            jobs: 1,
+            clip_film,
+        };
+        let roc = sweep_frames(&src.frames, &src.thrs, 0);
+        let rec = recommend(&roc, 1e-3);
+        assert_eq!(rec.fpr_point.as_ref().unwrap().thr, 240.0);
+        let (csv, text) = loo_table(&src, &opts, 0, &rec, &[]).unwrap().unwrap();
+        assert_eq!(csv.rows.len(), 2);
+        // Ohne a bleibt 240, ohne b: 220 (Fremdtreffer 215 liegt darunter).
+        assert_eq!(csv.rows[0][0], "a");
+        assert_eq!(csv.rows[0][1], "d<=16");
+        assert_eq!(csv.rows[1][1], "d<=36");
+        assert!(text.contains("NICHT erfüllt"), "{text}");
+        assert!(loo_tolerance(Scale::Cosine) > 0.01);
+    }
+
+    #[test]
+    fn nearest_quality_lookup() {
+        let v = [(0.0, 10), (1.0, 60), (2.0, 90)];
+        assert_eq!(nearest_quality(&v, 1.05, 0.11), Some(60));
+        assert_eq!(nearest_quality(&v, 0.96, 0.11), Some(60));
+        assert_eq!(nearest_quality(&v, 1.5, 0.11), None);
+        assert_eq!(nearest_quality(&v, -0.05, 0.11), Some(10));
+        assert_eq!(nearest_quality(&v, 2.1, 0.11), Some(90));
+        assert_eq!(nearest_quality(&[], 0.0, 1.0), None);
+    }
+
+    #[test]
+    fn eval_emb_uses_pdq_quality() {
+        let ix = emb_index(crate::embindex::Dtype::F32, "qual");
+        let (corpus, clips) = emb_corpus();
+        let mut q = EmbQuality::default();
+        // Film fa: Frame bei 0 s flach (Qualität 10), Rest 90; Film fb: alles 90.
+        q.films.insert(
+            "fa".into(),
+            vec![(0.0, 10), (1.0, 90), (2.0, 90), (3.0, 90)],
+        );
+        q.films.insert("fb".into(), vec![(0.0, 90), (1.0, 90)]);
+        q.clips.insert(
+            "p.mp4".into(),
+            vec![(0.0, 90), (1.0, 20), (2.0, 90), (3.0, 90)],
+        );
+        let src = eval_emb(&corpus, &clips, &ix, "emb_f32", 1, Some((&q, 50))).unwrap();
+        assert_eq!(src.levels, vec![0, 50]);
+        let at = |t: f64, level: u8| {
+            src.frames
+                .iter()
+                .find(|o| o.clip == "p.mp4" && o.q_time == t && o.quality == level)
+                .cloned()
+        };
+        // Frame 0: Ziel flach -> auf Stufe 50 kein echter Treffer, Fremdtreffer bleibt (fb Qualität 90).
+        let o = at(0.0, 50).unwrap();
+        assert_eq!(o.genuine, Some(f32::NEG_INFINITY));
+        assert!((o.imp_cross - 0.9).abs() < 1e-6);
+        assert!((at(0.0, 0).unwrap().genuine.unwrap() - 1.0).abs() < 1e-6);
+        // Frame 1: Anfrage-Qualität 20 -> es gibt keine Beobachtung auf Stufe 50.
+        assert!(at(1.0, 50).is_none() && at(1.0, 0).is_some());
+        // Clip ohne Eintrag (Negativ) hat Qualität 0: nur Stufe 0.
+        assert!(
+            src.frames
+                .iter()
+                .all(|o| o.clip != "n.mp4" || o.quality == 0)
+        );
+    }
+
+    #[test]
+    fn recommend_pairs_falls_back_without_enough_negatives() {
+        let row = |thr: f32, fp: usize, tn: usize| PairRow {
+            category: TOTAL.into(),
+            thr,
+            min_share: 0.1,
+            c: Confusion {
+                tp: 5,
+                fp,
+                tn,
+                fn_: 0,
+            },
+        };
+        // Nur 10 Negative: die Wilson-Obergrenze liegt weit über 3 x 1e-3, trotzdem wird die
+        // kleinste Schwelle mit FPR 0 genannt.
+        let rows = vec![row(210.0, 3, 7), row(220.0, 0, 10), row(230.0, 0, 10)];
+        let r = recommend_pairs(&rows, 1e-3);
+        assert_eq!(r[0].1.as_ref().unwrap().thr, 220.0);
+        // Mit genug Negativen gilt die Wilson-Bedingung zusätzlich.
+        let rows = vec![row(210.0, 0, 100), row(220.0, 0, 5000)];
+        assert_eq!(
+            recommend_pairs(&rows, 1e-3)[0].1.as_ref().unwrap().thr,
+            220.0
+        );
     }
 }

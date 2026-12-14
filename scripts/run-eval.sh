@@ -26,7 +26,9 @@ derselben Distanz zusammengefasst) und <out>/d-<d>/report.md samt CSVs. Vorhande
 wiederverwendet (löschen, wenn sich die Filme ändern). Der Hash-Cache der Clips liegt in
 <corpus>/pdq/ und gilt für alle Distanzen (Zusammenfassen erfolgt nach dem Cache).
 
-Embedding-Optionen (--emb-index, --model, ...) nach "--" sind erst mit Etappe C verfügbar.
+Embedding-Teil: Optionen nach "--" (--emb-index i8.emb --emb-index f32.emb --model DIR --cache-dir DIR
+--emb-only-subset) gehen an jeden Aufruf; besser einmal direkt `oxiframe --seconds-per-hash 1.0 eval ...`
+mit den Embedding-Indizes aufrufen (Filmindizes: `oxiframe embed-index build`).
 USAGE
 }
 

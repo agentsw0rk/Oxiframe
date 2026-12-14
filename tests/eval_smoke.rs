@@ -11,6 +11,8 @@ use std::process::Command;
 
 use anyhow::Result;
 use oxiframe::align::AlignConfig;
+use oxiframe::embed::{Embedder, cached_embed_video};
+use oxiframe::embindex::{Dtype, EmbIndexWriter};
 use oxiframe::eval::{
     AnalysisOptions, Corpus, EvalRun, PdqEvalOptions, SAMEFILM, analyze, eval_align, eval_pdq,
     run_eval,
@@ -145,6 +147,7 @@ fn eval_pdq_on_mini_corpus() -> Result<()> {
         shares: vec![0.05, 0.1, 0.2, 0.3, 0.5],
         align_grid: true,
         jobs: 2,
+        clip_film: Default::default(),
     };
     let section = analyze(&src, &opts, &out)?;
     assert!(section.contains("Empfehlung"));
@@ -189,7 +192,7 @@ fn run_eval_writes_outputs() -> Result<()> {
     let report = std::fs::read_to_string(out.join("report.md"))?;
     assert!(report.contains("Empfehlung") && report.contains("Alignment"));
 
-    // Der Embedding-Teil meldet klar "nicht implementiert".
+    // Der Embedding-Teil ohne Modell meldet das klar.
     let err = run_eval(&EvalRun {
         corpus: dir.clone(),
         pdq_index: None,
@@ -206,6 +209,112 @@ fn run_eval_writes_outputs() -> Result<()> {
         merge_distance: None,
     })
     .unwrap_err();
-    assert!(format!("{err:#}").contains("nicht implementiert"));
+    assert!(format!("{err:#}").contains("--model"), "{err:#}");
+    Ok(())
+}
+
+/// Embedding-Teil: nur mit `OXIFRAME_SIGLIP_DIR`. Zweiter Lauf nutzt nur den Cache.
+#[test]
+fn run_eval_embeddings() -> Result<()> {
+    let Ok(model) = std::env::var("OXIFRAME_SIGLIP_DIR") else {
+        eprintln!("OXIFRAME_SIGLIP_DIR nicht gesetzt, Embedding-Smoke-Test übersprungen");
+        return Ok(());
+    };
+    let Some(dir) = setup("emb")? else {
+        return Ok(());
+    };
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let model = PathBuf::from(model);
+    let embedder = Embedder::load(&model)?;
+    let cache = dir.join("cache");
+    let sampling = Sampling {
+        seconds_per_hash: 1.0,
+        downsample: None,
+    };
+    let mut paths = Vec::new();
+    for dtype in [Dtype::I8, Dtype::F32] {
+        let path = dir.join(format!("films-{dtype:?}.emb"));
+        let mut writer = EmbIndexWriter::create(&path, 768, dtype, embedder.model_id())?;
+        for f in ["orig.mp4", "other.mp4"] {
+            let frames = cached_embed_video(&embedder, &data.join(f), 1.0, &cache)?;
+            writer.add_video(f, 1.0, &frames)?;
+        }
+        writer.finish()?;
+        paths.push(path);
+    }
+    drop(embedder);
+    // Teilmenge: clip.mp4, reenc.mkv und other.mp4 (die übrigen Zeilen haben emb=0).
+    let manifest = std::fs::read_to_string(dir.join("manifest.tsv"))?
+        .lines()
+        .enumerate()
+        .map(|(i, l)| match l.split('\t').next() {
+            Some("clip.mp4" | "reenc.mkv" | "other.mp4") if i > 0 => {
+                format!("{}1", &l[..l.len() - 1])
+            }
+            _ => l.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(dir.join("manifest.tsv"), manifest + "\n")?;
+
+    let run = |out: &Path| {
+        run_eval(&EvalRun {
+            corpus: dir.clone(),
+            pdq_index: None,
+            emb_index: paths.clone(),
+            model: Some(model.clone()),
+            cache_dir: Some(cache.clone()),
+            out: out.to_owned(),
+            max_fpr: 1e-3,
+            emb_only_subset: true,
+            align_grid: false,
+            jobs: 2,
+            min_quality: 0,
+            sampling,
+            merge_distance: None,
+        })
+    };
+    let out = dir.join("out-emb");
+    run(&out)?;
+    for f in [
+        "frames_emb_i8.csv",
+        "frames_emb_f32.csv",
+        "roc_emb_f32.csv",
+        "pairs_emb_i8.csv",
+        "align_emb_f32.csv",
+        "report.md",
+    ] {
+        assert!(out.join(f).metadata()?.len() > 0, "{f} fehlt oder ist leer");
+    }
+    let report = std::fs::read_to_string(out.join("report.md"))?;
+    assert!(report.contains("emb_i8") && report.contains("emb_f32"));
+    // Die Teilmenge hat 3 Clips.
+    let frames = std::fs::read_to_string(out.join("frames_emb_f32.csv"))?;
+    let clips: std::collections::BTreeSet<&str> = frames
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split(',').next())
+        .collect();
+    assert_eq!(
+        clips.into_iter().collect::<Vec<_>>(),
+        ["clip.mp4", "other.mp4", "reenc.mkv"]
+    );
+    // Echte Treffer: Ausschnitt und Neukodierung sind sehr ähnlich zum Original.
+    for l in frames
+        .lines()
+        .skip(1)
+        .filter(|l| l.starts_with("clip.mp4,"))
+    {
+        let genuine: f32 = l.split(',').nth(4).unwrap().parse()?;
+        assert!(genuine > 0.9, "clip.mp4: echter Treffer nur {genuine}");
+    }
+    // Zweiter Lauf: Cache vorhanden (Datei zählen), Ergebnis gleich.
+    let n_cache = std::fs::read_dir(&cache)?.count();
+    run(&dir.join("out-emb2"))?;
+    assert_eq!(std::fs::read_dir(&cache)?.count(), n_cache);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out-emb2").join("frames_emb_i8.csv"))?,
+        std::fs::read_to_string(out.join("frames_emb_i8.csv"))?
+    );
     Ok(())
 }
