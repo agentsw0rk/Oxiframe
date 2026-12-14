@@ -95,6 +95,22 @@ mehr als 10 % der Schritte repariert werden, fehlt die Zeitstempeldatei oder pas
 ersatzweise `r_frame_rate` (bei `avg > 2·r`, z. B. AVI mit B-Frames, gilt `r`); bei VFR-Dateien ändert das N
 gegenüber früher (`ffprobe` gibt immer erst `r_frame_rate`, dann `avg_frame_rate` aus, der alte Code las sie vertauscht).
 
+**Dekodierweg (`src/ingest.rs`, `src/yuv.rs`):** Im Standardfall dekodiert `ffmpeg` mit allen SIMD-Befehlen (ohne `-cpuflags 0`)
+und liefert rohes yuv420p in Originalgröße (Y4M-Strom, `-noautoscale`) mit derselben Auswahl (`select`), `-fps_mode passthrough`
+und PTS-Datei wie zuvor. Die Umrechnung nach RGB24 macht `src/yuv.rs` in Rust, ganzzahlig und bit-genau wie der C-Pfad von
+`swscale` (`yuv2rgb.c`); die YUV-Frames sind mit und ohne SIMD identisch, nur die SIMD-Umrechnung von `swscale` würde anders
+runden. Die PDQ-Hashes bleiben dadurch bitgleich (Index- und Hash-Cache-Schlüssel unverändert). Matrix und Bereich folgen dem,
+was `ffmpegs` automatisches `scale` täte: `bt709`, `fcc`, `smpte240m`, `bt2020nc` je eigene Koeffizienten, `unknown`/`bt470bg`/`smpte170m`
+= BT.601; Bereich `pc` (auch als `yuvj420p`) voll, sonst limited. Vorab fragt `ffprobe` Strom und ersten *dekodierten* Frame ab.
+**Rückfall auf die alte Kette** (`-cpuflags 0`, `scale=lanczos,format=rgb24`, PPM-Strom) bei: Codec außer h264/hevc, Pixelformat
+außer yuv420p/yuvj420p(pc) (z. B. 4:2:2, 4:4:4, 10 Bit), ungerader Breite oder Höhe (z. B. Elephants Dream 720x405), `--downsample`
+mit anderer Zielgröße als der Quellgröße, Drehung (Display Matrix) oder anderen Strom-Side-Data, Beschnitt am Frame, Interlacing
+(`field_order` nicht progressive/unknown), unbekannter Farbmatrix (`gbr`, `ycgco`, `bt2020c`) oder Bereich, und bei jedem Fehler von `ffprobe`.
+Bricht der YUV-Weg mitten im Lauf ab (ffmpeg-Fehler, Größen-/Formatwechsel im Strom), läuft die alte Kette von vorn und
+liefert nur die noch fehlenden Frames. `OXIFRAME_LEGACY_DECODE=1` erzwingt die alte Kette. Nicht erkannt wird ein Wechsel nur von
+Farbmatrix oder Bereich mitten im Strom bei gleicher Größe. Tests: `tests/decode_paths.rs` (Byte-Gleichheit beider Wege, Wahl des Wegs).
+Gemessen auf `tears_of_steel.mov` (12 min, 735 Hashes, Median aus 3 Läufen, Fremdlast load1 3 bis 7): CPU 59,9 s (user+sys) statt 123,0 s, Wanduhr 13,8 s statt 24,7 s.
+
 Gemessen (1 Hash/s, Ziel dicht gehasht): 1 % gelöschte Frames 1 Segment, Versatz +0,0 (früher +1,0 s Drift nach
 2 min); 25p+50p gemischt 1 Segment, Versatz 0,00, letzter Hash bei 119,5 s (früher 17 Segmente, 179 s); mpegts mit
 33-Bit-Überlauf, Vor- und Rücksprung, mkv mit +3600-s-Sprung, rohes `.h264` und AVI mit B-Frames je 1 Segment.

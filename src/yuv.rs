@@ -1,0 +1,264 @@
+//! YUV 4:2:0 (8 Bit, planar) nach RGB24, bit-genau wie `swscale` von ffmpeg im reinen C-Pfad.
+//!
+//! Für den Standardfall (yuv420p, gerade Breite und Höhe, keine Skalierung) nimmt `swscale` keinen
+//! Lanczos-Filter, sondern den Ganzzahl-Tabellenkonverter `yuv2rgb.c` (`yuv2rgb_c_24_rgb`): je ein
+//! U/V-Paar für einen 2×2-Block (Chroma ohne Interpolation verdoppelt), kein Dithering bei 24 Bit,
+//! alles in `i64`-Ganzzahlen. Das Ergebnis ist auf jedem Prozessor gleich; die SIMD-Pfade von
+//! `swscale` runden dagegen anders und dürfen deshalb nicht benutzt werden.
+//!
+//! Dieses Modul ist ein Nachbau der Tabellenberechnung (`ff_yuv2rgb_c_init_tables`, mit
+//! Standardwerten Helligkeit 0, Kontrast und Sättigung 1,0) und der Pixelschleife.
+//! Quelle der Koeffizienten ist `ff_yuv2rgb_coeffs` in `libswscale/yuv2rgb.c`/`utils.c`
+//! (ffmpeg, LGPL-2.1 oder neuer).
+
+use anyhow::{Result, ensure};
+
+/// Farbmatrix, für die der Nachbau gegen die alte Kette (`-cpuflags 0`, `scale`) geprüft ist.
+///
+/// Die Zuordnung zu den ffprobe-Namen (`color_space`) wurde empirisch bestimmt: `bt470bg`,
+/// `smpte170m` und fehlende Angabe (`unknown`) nutzen in `swscale` dieselben BT.601-Werte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorMatrix {
+    Bt709,
+    /// BT.601 (`bt470bg`, `smpte170m`, `unknown`).
+    Bt601,
+    Fcc,
+    Smpte240m,
+    Bt2020Nc,
+}
+
+impl ColorMatrix {
+    /// Aus dem ffprobe-Namen von `color_space`; `None` bei allem, was nicht geprüft ist
+    /// (`gbr`, `ycgco`, `bt2020c`, unbekannte Namen).
+    pub fn from_ffprobe(name: &str) -> Option<Self> {
+        Some(match name {
+            "bt709" => Self::Bt709,
+            "unknown" | "bt470bg" | "smpte170m" => Self::Bt601,
+            "fcc" => Self::Fcc,
+            "smpte240m" => Self::Smpte240m,
+            "bt2020nc" => Self::Bt2020Nc,
+            _ => return None,
+        })
+    }
+
+    /// Koeffizienten `[crv, cbu, cgu, cgv]` aus `ff_yuv2rgb_coeffs`.
+    fn coefficients(self) -> [i64; 4] {
+        match self {
+            Self::Bt709 => [117489, 138438, 13975, 34925],
+            Self::Bt601 => [104597, 132201, 25675, 53279],
+            Self::Fcc => [104448, 132798, 24759, 53109],
+            Self::Smpte240m => [117579, 136230, 16907, 35559],
+            Self::Bt2020Nc => [110013, 140363, 12277, 42626],
+        }
+    }
+}
+
+/// Rand der Tabellen (`YUVRGB_TABLE_HEADROOM`), damit ohne Begrenzung indiziert werden kann.
+const HEAD: i64 = 512;
+
+fn clip_u8(v: i64) -> i64 {
+    v.clamp(0, 255)
+}
+
+/// Umrechner für eine feste Kombination aus Farbmatrix und Wertebereich.
+pub struct YuvToRgb {
+    /// Ergebnistabelle (Summe aus Luma-Anteil und Chroma-Anteil -> Farbwert).
+    clip: Vec<u8>,
+    rv: Vec<i32>,
+    gu: Vec<i32>,
+    gv: Vec<i32>,
+    bu: Vec<i32>,
+}
+
+impl YuvToRgb {
+    /// `full_range`: Y und UV nutzen 0..=255 (`pc`); sonst 16..=235 bzw. 16..=240 (`tv`).
+    pub fn new(matrix: ColorMatrix, full_range: bool) -> Self {
+        let [crv, cbu, cgu, cgv] = matrix.coefficients();
+        let (mut crv, mut cbu, mut cgu, mut cgv) = (crv, cbu, -cgu, -cgv);
+        let (mut cy, oy) = if full_range {
+            for c in [&mut crv, &mut cbu, &mut cgu, &mut cgv] {
+                *c = *c * 224 / 255;
+            }
+            (1i64 << 16, 0i64)
+        } else {
+            ((1i64 << 16) * 255 / 219, 16i64 << 16)
+        };
+        // Kontrast und Sättigung 1,0 (je 1 << 16), Helligkeit 0.
+        let (contrast, saturation) = (1i64 << 16, 1i64 << 16);
+        cy = (cy * contrast) >> 16;
+        for c in [&mut crv, &mut cbu, &mut cgu, &mut cgv] {
+            *c = (*c * contrast * saturation) >> 32;
+        }
+        let divisor = cy.max(1);
+        for c in [&mut crv, &mut cbu, &mut cgu, &mut cgv] {
+            *c = ((*c << 16) + 0x8000) / divisor;
+        }
+
+        let size = 1024 + 2 * HEAD;
+        let y_offset = (if full_range { 384 } else { 326 }) + HEAD;
+        let mut clip = Vec::with_capacity(size as usize);
+        let mut base = -(384i64 << 16) - HEAD * cy - oy;
+        for _ in 0..size {
+            clip.push(clip_u8((base + 0x8000) >> 16) as u8);
+            base += cy;
+        }
+        let n = 256 + 2 * HEAD;
+        let table = |inc: i64, start: i64| -> Vec<i32> {
+            (0..n)
+                .map(|i| (start + ((clip_u8(i - HEAD) * inc) >> 16)) as i32)
+                .collect()
+        };
+        let chroma = |inc: i64| table(inc, y_offset - (inc >> 9));
+        Self {
+            rv: chroma(crv),
+            bu: chroma(cbu),
+            gu: chroma(cgu),
+            gv: table(cgv, -(cgv >> 9)),
+            clip,
+        }
+    }
+
+    /// Rechnet ein Bild um. `yuv` ist yuv420p (Y, dann U, dann V, ohne Zeilenpolster),
+    /// `rgb` bekommt `width * height * 3` Bytes. Breite und Höhe müssen gerade sein.
+    pub fn convert(&self, width: usize, height: usize, yuv: &[u8], rgb: &mut [u8]) -> Result<()> {
+        ensure!(
+            width > 0 && height > 0 && width.is_multiple_of(2) && height.is_multiple_of(2),
+            "YUV-Umrechnung braucht gerade, positive Maße ({width}x{height})"
+        );
+        let (cw, ch) = (width / 2, height / 2);
+        ensure!(
+            yuv.len() == width * height + 2 * cw * ch && rgb.len() == width * height * 3,
+            "falsche Puffergrößen für {width}x{height}"
+        );
+        let (luma, chroma) = yuv.split_at(width * height);
+        let (u_plane, v_plane) = chroma.split_at(cw * ch);
+        let row_bytes = width * 3;
+        let pairs = rgb
+            .chunks_exact_mut(2 * row_bytes)
+            .zip(luma.chunks_exact(2 * width));
+        for (cy, (rgb_rows, luma_rows)) in pairs.enumerate() {
+            let u_row = &u_plane[cy * cw..(cy + 1) * cw];
+            let v_row = &v_plane[cy * cw..(cy + 1) * cw];
+            let (rgb_top, rgb_bottom) = rgb_rows.split_at_mut(row_bytes);
+            let (luma_top, luma_bottom) = luma_rows.split_at(width);
+            for (rgb_row, luma_row) in [(rgb_top, luma_top), (rgb_bottom, luma_bottom)] {
+                for (cx, (&u, &v)) in u_row.iter().zip(v_row).enumerate() {
+                    let (u, v) = (u as usize + HEAD as usize, v as usize + HEAD as usize);
+                    let (r, g, b) = (self.rv[v], self.gu[u] + self.gv[v], self.bu[u]);
+                    let out = &mut rgb_row[6 * cx..6 * cx + 6];
+                    for (dx, &l) in luma_row[2 * cx..2 * cx + 2].iter().enumerate() {
+                        let l = l as i32;
+                        out[3 * dx] = self.clip[(r + l) as usize];
+                        out[3 * dx + 1] = self.clip[(g + l) as usize];
+                        out[3 * dx + 2] = self.clip[(b + l) as usize];
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 64-Bit-FNV-1a als kompakte Prüfsumme.
+    fn fnv(data: &[u8]) -> u64 {
+        data.iter().fold(0xcbf29ce484222325, |h, &b| {
+            (h ^ b as u64).wrapping_mul(0x100000001b3)
+        })
+    }
+
+    /// Prüfmuster 16x4 yuv420p (Y 64, U 16, V 16 Bytes) mit Extremwerten, deterministisch.
+    fn pattern() -> Vec<u8> {
+        let mut state = 12345u32;
+        let mut next = || {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 24) as u8
+        };
+        let mut v: Vec<u8> = (0..64 + 16 + 16).map(|_| next()).collect();
+        v[0] = 0;
+        v[1] = 255;
+        v[2] = 16;
+        v[3] = 235;
+        v[64] = 0;
+        v[65] = 255;
+        v[80] = 255;
+        v[81] = 0;
+        v
+    }
+
+    fn run(matrix: ColorMatrix, full: bool) -> Vec<u8> {
+        let mut out = vec![0; 16 * 4 * 3];
+        YuvToRgb::new(matrix, full)
+            .convert(16, 4, &pattern(), &mut out)
+            .unwrap();
+        out
+    }
+
+    /// Referenz: Ausgabe der alten Kette `ffmpeg -cpuflags 0 ... scale=lanczos,format=rgb24`
+    /// (ffmpeg 8.1.2) auf demselben Muster (`setparams` setzt Matrix und Bereich), hier als
+    /// FNV-1a-Prüfsumme der 192 RGB-Bytes.
+    #[test]
+    fn matches_old_chain() {
+        use ColorMatrix::*;
+        let cases = [
+            (Bt709, false, 0x0714783453ffd707u64),
+            (Bt709, true, 0x3b83cc277c5127a3),
+            (Bt601, false, 0x2932b5c1540a501b),
+            (Bt601, true, 0x201fdad5924db74c),
+            (Fcc, false, 0x7f791889e65ba469),
+            (Fcc, true, 0xd4c7fa3009c64c67),
+            (Smpte240m, false, 0x6a8c222583dd7c49),
+            (Smpte240m, true, 0x717e3fcdb6af33c1),
+            (Bt2020Nc, false, 0x885982f22d68a59e),
+            (Bt2020Nc, true, 0x0313d70636937206),
+        ];
+        for (matrix, full, expected) in cases {
+            assert_eq!(fnv(&run(matrix, full)), expected, "{matrix:?} full={full}");
+        }
+    }
+
+    #[test]
+    fn black_and_white_levels() {
+        // Limited: Y=16 -> 0, Y=235 -> 253 bei neutralem Chroma (so rechnet auch swscale, gegen
+        // `ffmpeg -cpuflags 0` geprüft).
+        let conv = YuvToRgb::new(ColorMatrix::Bt709, false);
+        let mut yuv = vec![16u8, 235, 16, 235];
+        yuv.extend([128, 128]);
+        let mut rgb = [0u8; 12];
+        conv.convert(2, 2, &yuv, &mut rgb).unwrap();
+        assert_eq!(rgb, [0, 0, 0, 253, 253, 253, 0, 0, 0, 253, 253, 253]);
+        // Full: Y=0 -> 0, Y=255 -> 255.
+        let conv = YuvToRgb::new(ColorMatrix::Bt601, true);
+        yuv[0] = 0;
+        yuv[1] = 255;
+        conv.convert(2, 2, &yuv, &mut rgb).unwrap();
+        assert_eq!(&rgb[..6], &[0, 0, 0, 255, 255, 255]);
+    }
+
+    #[test]
+    fn rejects_odd_or_wrong_sizes() {
+        let conv = YuvToRgb::new(ColorMatrix::Bt601, false);
+        let mut rgb = vec![0; 3 * 3 * 3];
+        assert!(conv.convert(3, 3, &[0; 3 * 3 + 2 * 4], &mut rgb).is_err());
+        let mut rgb = vec![0; 2 * 2 * 3];
+        assert!(conv.convert(2, 2, &[0; 5], &mut rgb).is_err());
+    }
+
+    #[test]
+    fn matrix_names() {
+        assert_eq!(
+            ColorMatrix::from_ffprobe("unknown"),
+            Some(ColorMatrix::Bt601)
+        );
+        assert_eq!(
+            ColorMatrix::from_ffprobe("smpte170m"),
+            Some(ColorMatrix::Bt601)
+        );
+        assert_eq!(ColorMatrix::from_ffprobe("bt709"), Some(ColorMatrix::Bt709));
+        assert_eq!(ColorMatrix::from_ffprobe("ycgco"), None);
+        assert_eq!(ColorMatrix::from_ffprobe("gbr"), None);
+    }
+}
