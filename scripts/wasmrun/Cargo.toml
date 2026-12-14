@@ -8,6 +8,7 @@ edition = "2024"
 # des Workspace: nur zum Messen des WASM-Moduls (docs/wasm-kern.md, Abschnitt 5 und 8).
 wasmtime = { version = "=50.0.2", default-features = false, features = ["cranelift", "runtime", "std"] }
 oxiframe-core = { path = "../../crates/oxiframe-core", features = ["mmap"] }
+pdqhash = "0.1.1"
 serde_json = "1"
 
 [profile.release]

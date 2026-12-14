@@ -482,11 +482,19 @@ fn hash_matrix(engine: &Engine, wasm: &[u8], files: &[String]) {
         random_check(engine, &module, n.parse().unwrap());
         return;
     }
+    if files.first().is_some_and(|f| f == "bytes") {
+        byte_check(engine, &module);
+        return;
+    }
+    if files.first().is_some_and(|f| f == "real") {
+        real_check(engine, &module, &files[1..]);
+        return;
+    }
     let sizes = [(512u32, 512u32), (640, 360), (1280, 720), (1920, 1080)];
     println!(
-        "| Größe | Frames | Eingabe MB | Standard (100M/64 MiB) | Fuel | Fuel/Frame | Zeit ms | Speicher MiB | nativ byte-gleich |"
+        "| Größe | Frames | Eingabe MB | Standard (100M/64 MiB) | Fuel | Fuel/Frame | Zeit ms | Speicher MiB | nativ byte-gleich | pdqhash-Abweichungen |"
     );
-    println!("|---|---|---|---|---|---|---|---|---|");
+    println!("|---|---|---|---|---|---|---|---|---|---|");
     for (w, h) in sizes {
         let len = (w * h * 3) as usize;
         let real: Option<Vec<u8>> = files.iter().find_map(|f| {
@@ -508,6 +516,7 @@ fn hash_matrix(engine: &Engine, wasm: &[u8], files: &[String]) {
                 .collect(),
         };
         assert!(!frames.is_empty());
+        let mut cache: Vec<Option<(String, u8)>> = vec![None; frames.len()];
         let fit = (oxiframe_core::api::MAX_HASH_BYTES as usize / len).min(50);
         let mut counts = vec![1usize, 10, 50, fit];
         counts.sort_unstable();
@@ -532,8 +541,27 @@ fn hash_matrix(engine: &Engine, wasm: &[u8], files: &[String]) {
                 Ok(text) => v["ok"].as_str() == Some(text.as_str()),
                 Err(e) => v["err"].as_str() == Some(e.as_str()),
             };
+            // Dazu jeder Hash und jede Qualität gegen `pdqhash` direkt (nur wenn die Anfrage gelingt).
+            let ref_bad = if native.is_ok() {
+                let answer: Value = serde_json::from_str(v["ok"].as_str().unwrap()).unwrap();
+                answer["frames"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, g)| {
+                        let k = i % frames.len();
+                        let (hash, quality) =
+                            cache[k].get_or_insert_with(|| reference(w, h, &frames[k]));
+                        g["hash"].as_str() != Some(hash.as_str())
+                            || g["quality"].as_u64() != Some((*quality).into())
+                    })
+                    .count()
+            } else {
+                0
+            };
             println!(
-                "| {w}x{h}{} | {count} | {:.1} | {} | {:.0} M | {:.0} M | {:.0} | {:.1} | {} |",
+                "| {w}x{h}{} | {count} | {:.1} | {} | {:.0} M | {:.0} M | {:.0} | {:.1} | {} | {} |",
                 if real.is_some() { " (echt)" } else { "" },
                 input.len() as f64 / 1e6,
                 if default.ok {
@@ -546,40 +574,89 @@ fn hash_matrix(engine: &Engine, wasm: &[u8], files: &[String]) {
                 big.millis,
                 big.memory as f64 / (1 << 20) as f64,
                 if same { "ja" } else { "NEIN" },
+                ref_bad,
             );
         }
     }
 }
 
-/// `n` Zufallsbilder (Größen 5..=700 x 5..=400, drei Bildarten) in Päckchen zu 20 durch das Modul
-/// und nativ; jede Antwort muss byte-gleich sein.
+/// Referenz: `pdqhash` direkt (wie die CLI): Hash als Hex und Qualität `(q * 100) as u8`.
+fn reference(w: u32, h: u32, raw: &[u8]) -> (String, u8) {
+    use pdqhash::image::{DynamicImage, RgbImage};
+    let image = RgbImage::from_raw(w, h, raw.to_vec()).unwrap();
+    let (hash, quality) = pdqhash::generate_pdq_full_size(&DynamicImage::ImageRgb8(image));
+    (
+        oxiframe_core::hash::PdqHash(hash).to_hex(),
+        (quality * 100.0) as u8,
+    )
+}
+
+/// Vergleicht die Frames einer Modulantwort mit `pdqhash` (Hash und Qualität); Zahl der Abweichungen.
+fn count_reference_mismatches(output: &str, frames: &[(u32, u32, &[u8])]) -> usize {
+    let v: Value = serde_json::from_str(output).unwrap();
+    let Some(text) = v["ok"].as_str() else {
+        return frames.len();
+    };
+    let answer: Value = serde_json::from_str(text).unwrap();
+    let got = answer["frames"].as_array().unwrap();
+    if got.len() != frames.len() {
+        return frames.len();
+    }
+    got.iter()
+        .zip(frames)
+        .filter(|(g, (w, h, raw))| {
+            let (hash, quality) = reference(*w, *h, raw);
+            g["hash"].as_str() != Some(hash.as_str())
+                || g["quality"].as_u64() != Some(quality.into())
+        })
+        .count()
+}
+
+/// `n` Zufallsbilder (Größen 5..=700 x 5..=400, neun Bildarten: Rauschen, Verläufe, Blöcke, Kanten,
+/// einfarbig, sehr dunkel/hell, Rampe, drei Stufen) in Päckchen zu 20 durch das Modul, nativ und
+/// gegen `pdqhash`; jede Antwort muss byte-gleich zur nativen sein und jeder Hash samt Qualität
+/// gleich dem von `pdqhash`.
 fn random_check(engine: &Engine, module: &Module, n: u64) {
-    let (mut bad, mut done) = (0, 0u64);
+    let (mut bad, mut bad_reference, mut done) = (0, 0, 0u64);
     let mut rng = Rng(12345);
     while done < n {
         let count = 20.min(n - done);
-        let images: Vec<Value> = (0..count)
+        let frames: Vec<(u32, u32, Vec<u8>)> = (0..count)
             .map(|_| {
                 let (w, h) = (5 + (rng.next() % 696) as u32, 5 + (rng.next() % 396) as u32);
-                let kind = rng.next() % 3;
+                let kind = rng.next() % 9;
                 let (fx, fy) = (1 + rng.next() % 9, 1 + rng.next() % 9);
                 let mut raw = Vec::with_capacity((w * h * 3) as usize);
                 for y in 0..h {
                     for x in 0..w {
                         for c in 0..3u64 {
+                            let (x, y) = (x as u64, y as u64);
                             raw.push(match kind {
                                 0 => rng.next() as u8,
-                                1 => ((x as u64 * fx + y as u64 * fy * (c + 1)) % 256) as u8,
-                                _ => {
-                                    (((x / 16) as u64 * fx ^ (y / 16) as u64 * fy) * 29 + c * 70)
-                                        as u8
+                                1 => ((x * fx + y * fy * (c + 1)) % 256) as u8,
+                                2 => ((((x / 16) * fx) ^ ((y / 16) * fy)) * 29 + c * 70) as u8,
+                                3 => {
+                                    if (x / 7 + y / 5) % 2 == 0 {
+                                        255
+                                    } else {
+                                        0
+                                    }
                                 }
+                                4 => 77,
+                                5 => (rng.next() % 6) as u8,
+                                6 => 250 + (rng.next() % 6) as u8,
+                                7 => (x * 255 / w as u64) as u8,
+                                _ => ((rng.next() % 3) * 127) as u8,
                             });
                         }
                     }
                 }
-                json!({"width": w, "height": h, "pixels": base64::encode(&raw)})
+                (w, h, raw)
             })
+            .collect();
+        let images: Vec<Value> = frames
+            .iter()
+            .map(|(w, h, raw)| json!({"width": w, "height": h, "pixels": base64::encode(raw)}))
             .collect();
         let input = json!({"op": "hash_frames", "images": images})
             .to_string()
@@ -590,7 +667,89 @@ fn random_check(engine: &Engine, module: &Module, n: u64) {
         if v["ok"].as_str() != Some(native.as_str()) {
             bad += 1;
         }
+        let refs: Vec<(u32, u32, &[u8])> = frames
+            .iter()
+            .map(|(w, h, r)| (*w, *h, r.as_slice()))
+            .collect();
+        bad_reference += count_reference_mismatches(&o.output, &refs);
         done += count;
     }
-    println!("Zufallsbilder im Modul: {done} geprüft, {bad} Päckchen mit Abweichung");
+    println!(
+        "Zufallsbilder im Modul: {done} geprüft, {bad} Päckchen weichen von nativ ab, {bad_reference} Frames von pdqhash"
+    );
+}
+
+/// Alle Frames aus `<B>x<H>=<Datei>` (rohe RGB24-Frames) in Päckchen durch das Modul: Antwort
+/// byte-gleich zur nativen und jeder Hash samt Qualität gleich `pdqhash`.
+fn real_check(engine: &Engine, module: &Module, files: &[String]) {
+    for f in files {
+        let (size, path) = f.split_once('=').unwrap();
+        let (w, h) = size.split_once('x').unwrap();
+        let (w, h): (u32, u32) = (w.parse().unwrap(), h.parse().unwrap());
+        let len = (w * h * 3) as usize;
+        let data = std::fs::read(path).unwrap();
+        let frames: Vec<&[u8]> = data.chunks_exact(len).collect();
+        let per = (oxiframe_core::api::MAX_HASH_BYTES as usize / len).clamp(1, 20);
+        let (mut bad, mut bad_reference) = (0, 0);
+        for packet in frames.chunks(per) {
+            let images: Vec<Value> = packet
+                .iter()
+                .map(|raw| json!({"width": w, "height": h, "pixels": base64::encode(raw)}))
+                .collect();
+            let input = json!({"op": "hash_frames", "images": images})
+                .to_string()
+                .into_bytes();
+            let o = call(engine, module, &input, u64::MAX / 4, 4 << 30);
+            let native = oxiframe_core::api::run(&input).unwrap();
+            let v: Value = serde_json::from_str(&o.output).unwrap();
+            if v["ok"].as_str() != Some(native.as_str()) {
+                bad += 1;
+            }
+            let refs: Vec<(u32, u32, &[u8])> = packet.iter().map(|r| (w, h, *r)).collect();
+            bad_reference += count_reference_mismatches(&o.output, &refs);
+        }
+        println!(
+            "echte Frames {size}: {} im Modul geprüft, {bad} Päckchen weichen von nativ ab, {bad_reference} Frames von pdqhash",
+            frames.len()
+        );
+    }
+}
+
+/// Jedes Bytewert an ausgewählten Stellen eines gültigen Base64-Textes (SIMD-Gruppen und Reste):
+/// Antwort des Moduls byte-gleich zur nativen (die für `decode_exact` ungültige Zeichen ablehnt).
+fn byte_check(engine: &Engine, module: &Module) {
+    let mut rng = Rng(99);
+    let mut checked = 0u64;
+    let mut bad = 0u64;
+    for (w, h, positions) in [
+        (8u32, 8u32, vec![0usize, 1, 2, 3, 15, 16, 17, 100, 255]),
+        (20, 20, vec![0, 5, 63, 64, 1590, 1595, 1599]),
+        (6, 11, vec![0, 8, 23, 24, 263]),
+    ] {
+        let raw: Vec<u8> = (0..w * h * 3).map(|_| rng.next() as u8).collect();
+        let text = base64::encode(&raw).into_bytes();
+        for &pos in &positions {
+            for byte in 0..=255u8 {
+                let mut t = text.clone();
+                t[pos] = byte;
+                let mut input =
+                    format!(r#"{{"op":"hash_frames","width":{w},"height":{h},"pixels":""#)
+                        .into_bytes();
+                input.extend_from_slice(&t);
+                input.extend_from_slice(br#""}"#);
+                let o = call(engine, module, &input, u64::MAX / 4, 4 << 30);
+                let native = oxiframe_core::api::run(&input);
+                let v: Value = serde_json::from_str(&o.output).unwrap();
+                let same = match &native {
+                    Ok(text) => v["ok"].as_str() == Some(text.as_str()),
+                    Err(e) => v["err"].as_str() == Some(e.as_str()),
+                };
+                if !same {
+                    bad += 1;
+                }
+                checked += 1;
+            }
+        }
+    }
+    println!("Bytewerte an Stellen des Base64-Textes: {checked} geprüft, {bad} Abweichungen");
 }

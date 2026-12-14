@@ -34,6 +34,7 @@ use crate::hash::{FrameHash, PdqHash};
 use crate::index::IndexBuilder;
 use crate::matching::{self, MatchConfig, merge_similar};
 use crate::pdq;
+use crate::strip;
 
 /// Ab so vielen Vergleichen (Anfrage-Frames mal Ziel-Frames) nutzt `method: auto` den Index.
 /// Im WASM-Modul gemessen (`docs/wasm-kern.md`): Brute Force kostet etwa 50 Fuel je Vergleich,
@@ -57,6 +58,16 @@ pub const OPS: [&str; 7] = [
 /// Die Anfrage darf auch in der Hülle `{"args": {...}, "config": ...}` stecken, die ahornblatt bei
 /// Paketen mit `config` schickt (`config` wird ignoriert).
 pub fn run(input: &[u8]) -> Result<String, String> {
+    // Schneller Weg für `hash_frames` mit langen Pixel-Strings (siehe `strip`); nur bei Erfolg der
+    // Vorprüfung, sonst der gewöhnliche Weg (auch für jede Fehlermeldung).
+    if let Some(result) = strip::strip(input).and_then(|stripped| run_stripped(&stripped)) {
+        return result;
+    }
+    let request = parse(input)?;
+    answer(dispatch(request, &[]))
+}
+
+fn parse(input: &[u8]) -> Result<Request<'_>, String> {
     let mut request: Request =
         serde_json::from_slice(input).map_err(|e| format!("ungültige Anfrage: {e}"))?;
     if let Some(args) = request.args.take() {
@@ -65,11 +76,59 @@ pub fn run(input: &[u8]) -> Result<String, String> {
         }
         request = *args;
     }
-    let answer = dispatch(request).map_err(|e| format!("{e:#}"))?;
+    Ok(request)
+}
+
+fn answer(result: anyhow::Result<Answer>) -> Result<String, String> {
+    let answer = result.map_err(|e| format!("{e:#}"))?;
     serde_json::to_string(&answer).map_err(|e| format!("Antwort nicht darstellbar: {e}"))
 }
 
-fn dispatch(r: Request) -> anyhow::Result<Answer> {
+/// `hash_frames` auf der Anfrage ohne die langen Pixel-Strings; `None`, wenn irgendetwas nicht
+/// eindeutig ist (dann läuft der gewöhnliche Weg auf der Originalanfrage).
+fn run_stripped(stripped: &strip::Stripped) -> Option<Result<String, String>> {
+    let request = parse(&stripped.doc).ok()?;
+    if request.op.as_deref() != Some("hash_frames") {
+        return None;
+    }
+    // Jedes Kennzeichen muss genau einmal im Text stehen und genau einmal als Pixelwert benutzt
+    // werden (sonst stand der lange String an anderer Stelle oder ein Kennzeichen im Original).
+    let mut counts = vec![0u32; stripped.spans.len()];
+    strip::count_tokens(&stripped.doc, &mut counts);
+    let mut used = vec![0u32; counts.len()];
+    let texts = request
+        .pixels
+        .iter()
+        .map(|p| p.as_ref())
+        .chain(request.images.iter().flatten().map(|i| i.pixels.as_ref()));
+    for text in texts {
+        if let Some(k) = strip::token_index(text).filter(|&k| k < used.len()) {
+            used[k] += 1;
+        }
+    }
+    if counts.iter().chain(&used).any(|&n| n != 1) {
+        return None;
+    }
+    match dispatch(request, &stripped.spans) {
+        // Ein Pixeltext ließ sich nicht dekodieren: der gewöhnliche Weg entscheidet (und meldet).
+        Err(e) if e.is::<NeedsPlain>() => None,
+        result => Some(answer(result)),
+    }
+}
+
+/// Fehler des schnellen Wegs: Ergebnis nicht verwenden, gewöhnlichen Weg gehen.
+#[derive(Debug)]
+struct NeedsPlain;
+
+impl fmt::Display for NeedsPlain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Rückfall auf den gewöhnlichen Weg")
+    }
+}
+
+impl std::error::Error for NeedsPlain {}
+
+fn dispatch(r: Request, spans: &[&[u8]]) -> anyhow::Result<Answer> {
     let op = r.op.as_deref().unwrap_or("");
     let answer = match op {
         "compare" => Answer::Compare(compare(r)?),
@@ -79,7 +138,7 @@ fn dispatch(r: Request) -> anyhow::Result<Answer> {
         "index_query" => Answer::IndexQuery(index_query(r)?),
         "merge_similar" => Answer::Merge(merge_op(r)?),
         "compare_embeddings" => Answer::Embeddings(compare_embeddings(r)?),
-        "hash_frames" => Answer::Hash(hash_frames(r)?),
+        "hash_frames" => Answer::Hash(hash_frames(r, spans)?),
         "info" => Answer::Info(Info {
             name: "oxiframe-core",
             version: env!("CARGO_PKG_VERSION"),
@@ -650,7 +709,7 @@ fn merge_op(r: Request) -> anyhow::Result<MergeAnswer> {
 }
 
 /// Größte Pixelzahl je Frame für `hash_frames` (1920 × 1080 passen). Je Pixel braucht PDQ im
-/// Modul etwa 11 Byte Arbeitsspeicher (RGB, Grauwerte, Filterpuffer).
+/// Modul etwa 8 Byte Arbeitsspeicher (zwei Filterpuffer; die Pixel werden ohne RGB-Puffer gelesen).
 pub const MAX_FRAME_PIXELS: u64 = 1 << 21;
 
 /// Größte Zahl Frames je `hash_frames`-Aufruf.
@@ -677,7 +736,7 @@ struct ImageInput<'a> {
 /// Frames einzeln (`width`, `height`, `pixels`, optional `frame`, `seconds`) oder als Liste
 /// `images`. Fehlende `frame`/`seconds` ergeben `first_frame + i` und `(first_frame + i) *
 /// seconds_per_hash`. Die Frames werden nacheinander gehasht, je Frame nur ein Pixelpuffer.
-fn hash_frames(r: Request) -> anyhow::Result<MergeAnswer> {
+fn hash_frames(r: Request, spans: &[&[u8]]) -> anyhow::Result<MergeAnswer> {
     use anyhow::{bail, ensure};
     let single = r.width.is_some() || r.height.is_some() || r.pixels.is_some();
     let step = r.step()?;
@@ -736,12 +795,16 @@ fn hash_frames(r: Request) -> anyhow::Result<MergeAnswer> {
     }
     let mut frames = Vec::with_capacity(images.len());
     for (i, img) in images.into_iter().enumerate() {
-        let len = (u64::from(img.width) * u64::from(img.height) * 3) as usize;
-        let pixels = base64::decode_exact(&img.pixels, len)
-            .map_err(|e| anyhow::anyhow!("Frame {i}: {e}"))?;
-        drop(img.pixels);
-        let (hash, quality) = pdq::hash_rgb24(img.width, img.height, pixels)
-            .ok_or_else(|| anyhow::anyhow!("Frame {i}: Pixeldaten passen nicht zur Größe"))?;
+        let span = strip::token_index(&img.pixels).and_then(|k| spans.get(k));
+        let text = span.map_or(img.pixels.as_bytes(), |s| s);
+        let (hash, quality) = pdq::hash_base64(img.width, img.height, text).map_err(|e| {
+            if span.is_some() {
+                // Der Text kann Escapes enthalten haben: `NeedsPlain` statt einer Meldung.
+                anyhow::Error::new(NeedsPlain)
+            } else {
+                anyhow::anyhow!("Frame {i}: {e}")
+            }
+        })?;
         let number = first.saturating_add(i as u64);
         frames.push(FrameHash {
             frame: img.frame.unwrap_or(number),
@@ -1367,5 +1430,87 @@ mod tests {
             run_json(json!({"op": "hash_frames", "images": []}))["frames"],
             json!([])
         );
+    }
+
+    /// Der gewöhnliche Weg ohne Vorverarbeitung der langen Strings.
+    fn plain(input: &[u8]) -> Result<String, String> {
+        answer(dispatch(parse(input)?, &[]))
+    }
+
+    /// Der schnelle Weg (`strip`) liefert dieselbe Antwort oder Fehlermeldung wie der gewöhnliche,
+    /// auch bei Anfragen, die ihn täuschen sollen.
+    #[test]
+    fn stripped_path_equals_plain_path() {
+        let mut rng = 5u64;
+        let mut px = |w: usize, h: usize| {
+            let raw: Vec<u8> = (0..w * h * 3)
+                .map(|_| {
+                    rng = rng
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    (rng >> 56) as u8
+                })
+                .collect();
+            base64::encode(&raw)
+        };
+        let (a, b) = (px(20, 20), px(30, 12));
+        let long = "A".repeat(400);
+        let cases = vec![
+            json!({"op": "hash_frames", "width": 20, "height": 20, "pixels": a}),
+            json!({"op": "hash_frames", "width": 20, "height": 20, "pixels": a.to_string() + "=="}),
+            json!({"op": "hash_frames", "images": [{"width": 20, "height": 20, "pixels": a, "seconds": 1.5}, {"width": 30, "height": 12, "pixels": b}], "first_frame": 3}),
+            json!({"args": {"op": "hash_frames", "width": 30, "height": 12, "pixels": b}, "config": {"pixels": long}}),
+            json!({"args": {"op": "hash_frames", "width": 30, "height": 12, "pixels": b}, "config": {"x": long}}),
+            // Falsche Größe, Länge, Zeichen; Kennzeichen als Originaltext; lange Strings anderswo.
+            json!({"op": "hash_frames", "width": 21, "height": 20, "pixels": a}),
+            json!({"op": "hash_frames", "width": 20, "height": 20, "pixels": &a[..a.len() - 4]}),
+            json!({"op": "hash_frames", "width": 20, "height": 20, "pixels": a.replacen('A', "!", 1)}),
+            json!({"op": "hash_frames", "width": 20, "height": 20, "pixels": "!0!"}),
+            json!({"op": "hash_frames", "images": [{"width": 20, "height": 20, "pixels": "!1!"}, {"width": 20, "height": 20, "pixels": a}]}),
+            json!({"op": "hash_frames", "images": [{"width": 20, "height": 20, "pixels": "!0!"}, {"width": 20, "height": 20, "pixels": a}]}),
+            json!({"op": "hash_frames", "images": [{"width": 20, "height": 20, "pixels": a}, {"width": 20, "height": 20, "pixels": a}], "seconds": 1}),
+            json!({"op": "hash_frames", "method": long, "width": 20, "height": 20, "pixels": a}),
+            json!({"op": "hash_frames", "width": 20, "height": 20, "pixels": a, "pixels2": 1}),
+            json!({"op": "compare", "query": [long.clone()], "target": []}),
+            json!({"op": "info", "pixels": a}),
+            json!({"width": 20, "height": 20, "pixels": a}),
+            json!({"op": "hash_frames", "width": 4, "height": 20, "pixels": a}),
+            json!({"op": "hash_frames", "width": 20, "height": 20, "pixels": "x\"".to_string() + &a}),
+        ];
+        for case in cases {
+            let text = case.to_string();
+            assert_eq!(run(text.as_bytes()), plain(text.as_bytes()), "{text:.300}");
+        }
+        // Roh geschrieben: Leerraum, Escapes, doppelte Felder, abgeschnitten.
+        let raws = [
+            format!(r#"{{ "op" : "hash_frames" , "width":20,"height":20, "pixels" : "{a}" }}"#),
+            format!(
+                r#"{{"op":"hash_frames","width":20,"height":20,"pixels":"{a}","pixels":"{a}"}}"#
+            ),
+            format!(
+                r#"{{"op":"hash_frames","width":20,"height":20,"pixels":"{}\n{}"}}"#,
+                &a[..100],
+                &a[100..]
+            ),
+            format!(r#"{{"op":"hash_frames","width":20,"height":20,"pixels":"{a}"#),
+            format!(r#"{{"op":"hash_frames","width":20,"height":20,"pixels":"{a}""#),
+            format!(
+                r#"{{"op":"hash_frames","width":20,"height":20,"pixels":"!0!","pixels2":"{a}"}}"#
+            ),
+            format!(r#"{{"op":"hash_frames","width":20,"height":20,"pixels":"{a}"}} x"#),
+        ];
+        for text in raws {
+            assert_eq!(run(text.as_bytes()), plain(text.as_bytes()), "{text:.300}");
+        }
+        // Gültige JSON-Escapes im Pixeltext (`\/`, `\u0041`): der Rückfall liefert dieselbe Antwort.
+        assert!(a.contains('/') && a.contains('A'));
+        let escaped = a.replace('/', "\\/").replacen('A', "\\u0041", 1);
+        let text = format!(r#"{{"op":"hash_frames","width":20,"height":20,"pixels":"{escaped}"}}"#);
+        assert!(plain(text.as_bytes()).is_ok());
+        assert_eq!(run(text.as_bytes()), plain(text.as_bytes()));
+        // Der schnelle Weg ist hier wirklich benutzt worden (nicht nur gleich, weil immer Rückfall).
+        let ok = json!({"op": "hash_frames", "width": 20, "height": 20, "pixels": a}).to_string();
+        let stripped = strip::strip(ok.as_bytes()).unwrap();
+        assert!(run_stripped(&stripped).is_some());
     }
 }

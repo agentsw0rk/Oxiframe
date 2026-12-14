@@ -13,3 +13,6 @@ pub mod hash;
 pub mod index;
 pub mod matching;
 pub mod pdq;
+mod pdq_dct;
+mod pdq_fast;
+mod strip;

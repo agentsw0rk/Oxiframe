@@ -63,8 +63,9 @@ Alle Optionen zeigt `oxiframe --help` und `oxiframe <befehl> --help`.
 fertigen Hashes/Vektoren) liegt im Crate `crates/oxiframe-core` und baut als WASM-Modul nach der ahornblatt Tool-ABI v1
 (`cargo build -p oxiframe-wasm --target wasm32-unknown-unknown --release`, JSON rein und raus, keine Importe). Formate,
 Messwerte und nötige Limits: [docs/wasm-kern.md](docs/wasm-kern.md). Die Operation `hash_frames` hasht RGB24-Frames
-(Base64) im Modul zu PDQ-Hash und Qualität, bitgleich zu `oxiframe hash` (Abschnitt 9 dort); ein 640×360-Frame kostet
-etwa 90 Mio. Fuel, größere Mengen werden stückweise gehasht.
+(Base64) im Modul zu PDQ-Hash und Qualität, bitgleich zu `oxiframe hash` (Abschnitt 9 dort); ein Frame kostet
+etwa 50 Fuel je Pixel (640×360: 12 Mio., 1920×1080: 100 Mio.; WASM-SIMD, eigener bitgleicher PDQ-Port), größere Mengen
+werden stückweise gehasht.
 
 ## So funktioniert es
 

@@ -13,5 +13,7 @@ mmap = ["dep:memmap2"]
 anyhow = "1.0.105"
 memmap2 = { version = "0.9.12", optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
-pdqhash = "0.1.1"
 serde_json = "1.0.157"
+
+[dev-dependencies]
+pdqhash = "0.1.1"

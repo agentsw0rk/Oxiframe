@@ -34,6 +34,11 @@ const VALUE: [u8; 256] = {
     table
 };
 
+/// Wert eines Base64-Zeichens (0..64), 0xff für andere Bytes.
+pub(crate) fn value(c: u8) -> u8 {
+    VALUE[c as usize]
+}
+
 /// Dekodiert `text` (ohne `=`) und hängt die Bytes an `out` an. Ein Rest von 2 oder 3 Zeichen
 /// ist nur am Ende von `text` erlaubt.
 fn decode_into(text: &[u8], out: &mut Vec<u8>) -> Result<(), &'static str> {

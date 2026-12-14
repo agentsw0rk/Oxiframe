@@ -1,7 +1,7 @@
 //! `hash_frames` (Kern-API, auch im WASM-Modul) muss dieselben Hashes und Qualitäten liefern wie
 //! die CLI (`oxiframe::hash::hash_image`), und zwar bitgleich, auch als JSON-Text.
 
-use oxiframe::hash::{FrameHash, hash_image};
+use oxiframe::hash::{FrameHash, PdqHash, hash_image};
 use oxiframe_core::{api, base64};
 use pdqhash::image::RgbImage;
 
@@ -143,5 +143,40 @@ fn manual_equality_run() {
         let bad = check_frames(frames);
         eprintln!("Zufallsbilder: {n} geprüft, {bad} Abweichungen");
         assert_eq!(bad, 0);
+    }
+}
+
+/// Zeit je Frame (nativ): `pdqhash` (CLI) gegen den Port im Kern (`oxiframe_core::pdq`), jeweils
+/// gleiche Ergebnisse. Nur mit `HASH_FRAMES_BENCH=<Wiederholungen>`, sonst übersprungen
+/// (`cargo test --release --test hash_frames bench -- --nocapture`).
+#[test]
+fn bench_native_time_per_frame() {
+    let Some(reps) = std::env::var("HASH_FRAMES_BENCH")
+        .ok()
+        .and_then(|n| n.parse::<u32>().ok())
+    else {
+        return;
+    };
+    for (w, h) in [(640u32, 360u32), (1280, 720), (1920, 1080)] {
+        let img = image(7, w, h);
+        let raw = img.as_raw().clone();
+        let time = |f: &dyn Fn() -> (PdqHash, u8)| {
+            let started = std::time::Instant::now();
+            let mut last = f();
+            for _ in 1..reps {
+                last = f();
+            }
+            (
+                started.elapsed().as_secs_f64() * 1e3 / f64::from(reps),
+                last,
+            )
+        };
+        let (t_ref, r_ref) = time(&|| hash_image(img.clone()));
+        let (t_fast, r_fast) = time(&|| {
+            let (h, q) = oxiframe_core::pdq::hash_rgb24(w, h, &raw).unwrap();
+            (PdqHash(h.0), q)
+        });
+        assert_eq!((r_ref.0.0, r_ref.1), (r_fast.0.0, r_fast.1));
+        eprintln!("{w}x{h}: pdqhash {t_ref:.2} ms, Port {t_fast:.2} ms je Frame");
     }
 }

@@ -728,7 +728,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "memmap2",
- "pdqhash",
  "serde",
  "serde_json",
 ]
@@ -1084,6 +1083,7 @@ name = "wasmrun"
 version = "0.1.0"
 dependencies = [
  "oxiframe-core",
+ "pdqhash",
  "serde_json",
  "wasmtime",
 ]
