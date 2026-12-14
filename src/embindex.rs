@@ -35,6 +35,8 @@ use memmap2::Mmap;
 use crate::align::{AlignConfig, align_pairs};
 use crate::embed::{FrameEmbedding, similarity};
 use crate::index::{AlignedMatch, VideoMatch};
+pub use oxiframe_core::embed::dot_i8;
+use oxiframe_core::embed::quantize;
 
 const MAGIC: &[u8; 8] = b"OXIEMB01";
 const HEADER: usize = 64;
@@ -91,41 +93,6 @@ fn u64_at(b: &[u8], at: usize) -> u64 {
 
 fn f32_at(b: &[u8], at: usize) -> f32 {
     f32::from_bits(u32_at(b, at))
-}
-
-/// Quantisiert einen Vektor auf int8: `(q, Skala)` mit `Skala = max|x| / 127`.
-fn quantize(v: &[f32]) -> (Vec<i8>, f32) {
-    let max = v.iter().fold(0.0f32, |m, x| m.max(x.abs()));
-    let scale = max / 127.0;
-    if scale == 0.0 {
-        return (vec![0; v.len()], 0.0);
-    }
-    let q = v
-        .iter()
-        .map(|x| (x / scale).round().clamp(-127.0, 127.0) as i8)
-        .collect();
-    (q, scale)
-}
-
-/// Skalarprodukt zweier int8-Vektoren; `b` sind die Bytes direkt aus der Datei (als i8 gelesen).
-/// Die Schleife über 32er-Blöcke lässt sich automatisch vektorisieren.
-pub fn dot_i8(a: &[i8], b: &[u8]) -> i32 {
-    let n = a.len().min(b.len());
-    let (a, b) = (&a[..n], &b[..n]);
-    let ((ac, ar), (bc, br)) = (a.as_chunks::<32>(), b.as_chunks::<32>());
-    let mut acc = 0i32;
-    for (x, y) in ac.iter().zip(bc) {
-        acc += x
-            .iter()
-            .zip(y)
-            .map(|(&p, &q)| i32::from(p) * i32::from(q as i8))
-            .sum::<i32>();
-    }
-    acc + ar
-        .iter()
-        .zip(br)
-        .map(|(&p, &q)| i32::from(p) * i32::from(q as i8))
-        .sum::<i32>()
 }
 
 /// Byte-Positionen der Abschnitte.

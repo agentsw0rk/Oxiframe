@@ -3,6 +3,11 @@ name = "oxiframe"
 version = "0.1.0"
 edition = "2024"
 
+[workspace]
+members = [".", "crates/oxiframe-core", "crates/oxiframe-wasm"]
+# `cargo test`/`cargo clippy` ohne `-p` prüfen alle drei Crates.
+default-members = [".", "crates/oxiframe-core", "crates/oxiframe-wasm"]
+
 [dependencies]
 anyhow = "1.0.105"
 candle-core = "0.11.1"
@@ -10,6 +15,22 @@ candle-nn = "0.11.1"
 candle-transformers = "0.11.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 memmap2 = "0.9.12"
+oxiframe-core = { path = "crates/oxiframe-core", features = ["mmap"] }
 pdqhash = "0.1.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+
+# Für das WASM-Modul (crates/oxiframe-wasm) bei `--release`: ohne Debug-Symbole.
+# `panic = "abort"` ist bei `wasm32-unknown-unknown` ohnehin Standard; `lto` lässt sich nicht je
+# Paket setzen, dafür gibt es das Profil `wasm` (siehe docs/wasm-kern.md).
+[profile.release.package.oxiframe-wasm]
+strip = true
+
+[profile.wasm]
+inherits = "release"
+# opt-level 3 statt "s": rund 40 % weniger Fuel bei 10 % mehr Größe (docs/wasm-kern.md).
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

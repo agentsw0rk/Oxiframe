@@ -88,6 +88,52 @@ pub fn compare(
     })
 }
 
+/// Wie [`compare`], aber die Treffer kommen aus einem MIH-Index des Ziels im Speicher statt aus
+/// dem Vergleich aller Paare. Ergebnis bitgleich zu [`compare`] (die Treffer-Relation ist
+/// symmetrisch, beide Anteile folgen aus denselben Paaren). Lohnt bei großen Listen, siehe
+/// [`crate::index::for_each_similar`].
+pub fn compare_indexed(
+    query: &[FrameHash],
+    target: &[FrameHash],
+    config: MatchConfig,
+) -> Option<MatchResult> {
+    let prepare = |frames: &[FrameHash]| -> Vec<FrameHash> {
+        match config.merge_distance {
+            Some(d) => merge_similar(frames, d),
+            None => frames.to_vec(),
+        }
+    };
+    let (query, target) = (prepare(query), prepare(target));
+    let usable = |f: &&FrameHash| f.quality >= config.min_quality;
+    let query: Vec<_> = query.iter().filter(usable).collect();
+    let target: Vec<_> = target.iter().filter(usable).collect();
+    if query.is_empty() || target.is_empty() {
+        return None;
+    }
+    let (mut query_hit, mut target_hit) = (vec![false; query.len()], vec![false; target.len()]);
+    // Der Index kann nur bei zu vielen Frames scheitern (mehr als u32::MAX); dann Brute Force.
+    let indexed = crate::index::for_each_similar(&query, &target, config.max_distance, |i, j| {
+        query_hit[i] = true;
+        target_hit[j] = true;
+        Ok(())
+    });
+    if indexed.is_err() {
+        return compare(
+            &query.into_iter().cloned().collect::<Vec<_>>(),
+            &target.into_iter().cloned().collect::<Vec<_>>(),
+            MatchConfig {
+                merge_distance: None,
+                ..config
+            },
+        );
+    }
+    let share = |hits: &[bool]| hits.iter().filter(|&&h| h).count() as f64 / hits.len() as f64;
+    Some(MatchResult {
+        query_in_target: share(&query_hit),
+        target_in_query: share(&target_hit),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

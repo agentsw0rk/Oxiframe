@@ -59,6 +59,11 @@ Das Modell wird mit `--model models/siglip` oder `OXIFRAME_MODEL_DIR=models/sigl
 Globale Optionen: `--seconds-per-hash <s>` (Standard 1, 0 = jeder Frame), `--query-seconds-per-hash <s>` (Abstand nur für die Anfrage, z. B. 0,2 bei einem 1-s-Index), `--downsample <N>`, `--merge-distance <d>`.
 Alle Optionen zeigt `oxiframe --help` und `oxiframe <befehl> --help`.
 
+**Als WASM-Tool:** Der reine Kern (Hash-Vergleich, Index im Speicher, Alignment, Zusammenfassen, Embedding-Vergleich auf
+fertigen Hashes/Vektoren) liegt im Crate `crates/oxiframe-core` und baut als WASM-Modul nach der ahornblatt Tool-ABI v1
+(`cargo build -p oxiframe-wasm --target wasm32-unknown-unknown --release`, JSON rein und raus, keine Importe). Formate,
+Messwerte und nötige Limits: [docs/wasm-kern.md](docs/wasm-kern.md).
+
 ## So funktioniert es
 
 ```mermaid

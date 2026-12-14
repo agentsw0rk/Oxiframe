@@ -1059,8 +1059,27 @@ dependencies = [
  "candle-transformers",
  "clap",
  "memmap2",
+ "oxiframe-core",
  "pdqhash",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "oxiframe-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "memmap2",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "oxiframe-wasm"
+version = "0.1.0"
+dependencies = [
+ "oxiframe-core",
  "serde_json",
 ]
 

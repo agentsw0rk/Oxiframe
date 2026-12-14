@@ -1,76 +1,14 @@
-//! PDQ-Hash pro Frame und Video-Fingerprint.
+//! PDQ-Hash pro Frame und Video-Fingerprint. Die Typen [`PdqHash`] und [`FrameHash`] liegen im
+//! Kern (`oxiframe-core`), hier steht das Hashen aus Bildern und Videos.
 
-use std::fmt::Write;
 use std::path::Path;
 
 use anyhow::{Result, ensure};
 use pdqhash::image::{DynamicImage, RgbImage};
-use serde::{Deserialize, Serialize};
+
+pub use oxiframe_core::hash::{FrameHash, PdqHash};
 
 use crate::ingest::{self, Sampling};
-
-/// PDQ-Hash, 256 Bit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(into = "String", try_from = "String")]
-pub struct PdqHash(pub [u8; 32]);
-
-impl From<PdqHash> for String {
-    fn from(hash: PdqHash) -> Self {
-        hash.to_hex()
-    }
-}
-
-impl TryFrom<String> for PdqHash {
-    type Error = &'static str;
-
-    fn try_from(hex: String) -> Result<Self, Self::Error> {
-        const ERROR: &str = "PDQ-Hash muss aus 64 Hex-Zeichen bestehen";
-        if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(ERROR);
-        }
-        let mut bytes = [0; 32];
-        for (i, byte) in bytes.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| ERROR)?;
-        }
-        Ok(Self(bytes))
-    }
-}
-
-impl PdqHash {
-    /// Hamming-Distanz (0..=256).
-    pub fn distance(&self, other: &Self) -> u32 {
-        self.0
-            .iter()
-            .zip(&other.0)
-            .map(|(a, b)| (a ^ b).count_ones())
-            .sum()
-    }
-
-    pub fn to_hex(&self) -> String {
-        self.0.iter().fold(String::with_capacity(64), |mut s, b| {
-            // Schreiben in einen String kann nicht fehlschlagen.
-            let _ = write!(s, "{b:02x}");
-            s
-        })
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FrameHash {
-    pub frame: u64,
-    pub seconds: f64,
-    /// PDQ-Qualität 0..=100 (Skala wie bei Meta).
-    pub quality: u8,
-    pub hash: PdqHash,
-    /// Anzahl aufeinanderfolgender gehashter Frames, die hier zusammengefasst sind (siehe
-    /// [`crate::matching::merge_similar`]). Einzelne Frames haben 1.
-    #[serde(default = "one")]
-    pub run: u32,
-}
-
-fn one() -> u32 {
-    1
-}
 
 pub fn hash_image(image: RgbImage) -> (PdqHash, u8) {
     let (hash, quality) = pdqhash::generate_pdq_full_size(&DynamicImage::ImageRgb8(image));

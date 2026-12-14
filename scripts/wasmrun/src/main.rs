@@ -1,0 +1,460 @@
+//! Prüfprogramm: lädt oxiframe_wasm.wasm in wasmtime wie ahornblatt-sandbox (Fuel, Epoch,
+//! Speicherlimit) und misst Fuel, Zeit und Speicher für realistische Anfragen.
+//!
+//! Aufruf: wasmrun <oxiframe_wasm.wasm> <testdata/corpus>
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Instant;
+
+use oxiframe_core::base64;
+use oxiframe_core::hash::FrameHash;
+use oxiframe_core::index::Index;
+use serde_json::{Value, json};
+use wasmtime::{Config, Engine, Instance, Module, Store, StoreLimits, StoreLimitsBuilder};
+
+const DEFAULT_FUEL: u64 = 100_000_000;
+const DEFAULT_MEMORY: usize = 64 * 1024 * 1024;
+
+struct Outcome {
+    ok: bool,
+    message: String,
+    fuel: u64,
+    millis: f64,
+    memory: usize,
+    output: String,
+}
+
+/// Ein Aufruf wie `SandboxTool::run`: frische Instanz, gw_alloc, schreiben, gw_call, lesen.
+fn call(engine: &Engine, module: &Module, input: &[u8], fuel: u64, memory: usize) -> Outcome {
+    let limits = StoreLimitsBuilder::new().memory_size(memory).build();
+    let mut store: Store<StoreLimits> = Store::new(engine, limits);
+    store.limiter(|l| l);
+    store.set_fuel(fuel).unwrap();
+    store.set_epoch_deadline(u64::MAX / 2);
+    let started = Instant::now();
+    let fail = |store: &Store<StoreLimits>, msg: String, started: Instant| Outcome {
+        ok: false,
+        fuel: fuel - store.get_fuel().unwrap_or(0),
+        millis: started.elapsed().as_secs_f64() * 1e3,
+        memory: 0,
+        message: msg,
+        output: String::new(),
+    };
+    let instance = match Instance::new(&mut store, module, &[]) {
+        Ok(i) => i,
+        Err(e) => return fail(&store, format!("Instanz: {e}"), started),
+    };
+    let mem = instance.get_memory(&mut store, "memory").unwrap();
+    let alloc = instance
+        .get_typed_func::<i32, i32>(&mut store, "gw_alloc")
+        .unwrap();
+    let gw_call = instance
+        .get_typed_func::<(i32, i32), i64>(&mut store, "gw_call")
+        .unwrap();
+    let ptr = match alloc.call(&mut store, input.len() as i32) {
+        Ok(p) => p,
+        Err(e) => {
+            return fail(
+                &store,
+                format!(
+                    "gw_alloc: {}",
+                    e.downcast_ref::<wasmtime::Trap>()
+                        .map_or("?".to_owned(), |t| t.to_string())
+                ),
+                started,
+            );
+        }
+    };
+    if let Err(e) = mem.write(&mut store, ptr as usize, input) {
+        return fail(&store, format!("Schreiben: {e}"), started);
+    }
+    let packed = match gw_call.call(&mut store, (ptr, input.len() as i32)) {
+        Ok(p) => p as u64,
+        Err(e) => {
+            let reason = match e.downcast_ref::<wasmtime::Trap>() {
+                Some(wasmtime::Trap::OutOfFuel) => "Fuel aufgebraucht".to_owned(),
+                Some(t) => format!("Trap {t}"),
+                None => short(&format!("{e}")),
+            };
+            let mut o = fail(&store, format!("gw_call: {reason}"), started);
+            o.memory = mem.data_size(&store);
+            return o;
+        }
+    };
+    let millis = started.elapsed().as_secs_f64() * 1e3;
+    let (p, l) = ((packed >> 32) as usize, (packed & 0xffff_ffff) as usize);
+    let mut out = vec![0; l];
+    mem.read(&store, p, &mut out).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let (ok, message) = match (v.get("ok"), v.get("err")) {
+        (Some(Value::String(t)), _) => (true, t.clone()),
+        (_, Some(Value::String(e))) => (false, format!("err: {e}")),
+        _ => (false, "ungültige Antwort".into()),
+    };
+    Outcome {
+        ok,
+        fuel: fuel - store.get_fuel().unwrap(),
+        millis,
+        memory: mem.data_size(&store),
+        message: short(&message),
+        output: out,
+    }
+}
+
+fn short(s: &str) -> String {
+    let s = s.replace('\n', " ");
+    if s.len() > 160 {
+        format!(
+            "{}…",
+            &s[..s.char_indices().nth(160).map_or(s.len(), |c| c.0)]
+        )
+    } else {
+        s
+    }
+}
+
+/// Frames je Video eines Index, in Indexreihenfolge.
+fn videos(index: &Index) -> BTreeMap<String, Vec<FrameHash>> {
+    let mut out: BTreeMap<String, Vec<FrameHash>> = BTreeMap::new();
+    for id in 0..index.len() as u32 {
+        let name = index.video_of(id).unwrap().to_owned();
+        out.entry(name).or_default().push(index.frame(id));
+    }
+    for frames in out.values_mut() {
+        frames.sort_by(|a, b| a.seconds.total_cmp(&b.seconds));
+    }
+    out
+}
+
+fn film<'a>(videos: &'a BTreeMap<String, Vec<FrameHash>>, stem: &str) -> &'a [FrameHash] {
+    videos
+        .iter()
+        .find(|(k, _)| k.contains(stem))
+        .map(|(_, v)| &v[..])
+        .unwrap()
+}
+
+/// Abtastung eines dichten Films: je `step` Sekunden der Frame, der `start + k*step` am nächsten
+/// liegt (ab dem Zeitpunkt), Zeiten ab 0 neu gezählt plus `shift`.
+fn sample(dense: &[FrameHash], start: f64, step: f64, shift: f64) -> Vec<FrameHash> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut k = 0;
+    loop {
+        let t = start + k as f64 * step;
+        while i < dense.len() && dense[i].seconds < t {
+            i += 1;
+        }
+        if i >= dense.len() {
+            break;
+        }
+        let mut f = dense[i].clone();
+        f.seconds += shift;
+        f.frame = out.len() as u64;
+        out.push(f);
+        k += 1;
+    }
+    out
+}
+
+/// Deterministische Zufallszahlen (SplitMix64).
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0
+    }
+}
+
+fn normalized(rng: &mut Rng, dim: usize) -> Vec<f32> {
+    let v: Vec<f32> = (0..dim).map(|_| rng.unit()).collect();
+    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    v.iter().map(|x| x / n).collect()
+}
+
+fn quantize(v: &[f32]) -> (Vec<u8>, f32) {
+    let (q, s) = oxiframe_core::embed::quantize(v);
+    (q.iter().map(|&x| x as u8).collect(), s)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let wasm = std::fs::read(&args[1]).unwrap();
+    if args[2] == "-" {
+        // Eine Anfrage von stdin ausführen (Standardgrenzen wie ahornblatt) und die Antwort ausgeben.
+        let mut config = Config::new();
+        config.consume_fuel(true);
+        config.epoch_interruption(true);
+        let engine = Engine::new(&config).unwrap();
+        let module = Module::new(&engine, &wasm).unwrap();
+        let input = std::io::read_to_string(std::io::stdin()).unwrap();
+        let o = call(
+            &engine,
+            &module,
+            input.as_bytes(),
+            DEFAULT_FUEL,
+            DEFAULT_MEMORY,
+        );
+        eprintln!(
+            "Fuel {} , {:.1} ms, Speicher {:.1} MiB",
+            o.fuel,
+            o.millis,
+            o.memory as f64 / (1 << 20) as f64
+        );
+        if o.output.is_empty() {
+            println!("{}", o.message);
+        } else {
+            println!("{}", o.output);
+        }
+        return;
+    }
+    let corpus = Path::new(&args[2]);
+    let filter = args.get(3).cloned().unwrap_or_default();
+
+    let mut config = Config::new();
+    config.consume_fuel(true);
+    config.epoch_interruption(true);
+    let engine = Engine::new(&config).unwrap();
+    let t = Instant::now();
+    let module = Module::new(&engine, &wasm).unwrap();
+    println!(
+        "Modul: {} Byte, Importe: {}, Kompilieren {:.0} ms",
+        wasm.len(),
+        module.imports().len(),
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    for e in module.exports() {
+        println!("  Export {}", e.name());
+    }
+
+    let sparse = videos(&Index::load(&corpus.join("films-1s-aus.idx")).unwrap());
+    let dense = videos(&Index::load(&corpus.join("films-all-aus.idx")).unwrap());
+    let dense_total: usize = dense.values().map(Vec::len).sum();
+    println!(
+        "1-s-Index: {:?}",
+        sparse
+            .iter()
+            .map(|(k, v)| (k.rsplit('/').next().unwrap().to_owned(), v.len()))
+            .collect::<Vec<_>>()
+    );
+    println!("dichter Index: {dense_total} Frames");
+
+    let mut cases: Vec<(String, Value)> = Vec::new();
+
+    // Kleinstfälle: leerer Aufruf, nur Einlesen, nur Indexaufbau.
+    cases.push(("0 info".into(), json!({"op": "info"})));
+    // Kleinstfälle mit (i)-Daten folgen unten.
+
+    // (i) Tears of Steel, 1 Hash/s gegen 1 Hash/s, Anfrage um 0,5 s versetzt abgetastet.
+    let tos_target = film(&sparse, "tears_of_steel").to_vec();
+    let tos_query = sample(film(&dense, "tears_of_steel"), 0.5, 1.0, 0.0);
+    println!(
+        "(i) Anfrage {} Hashes, Ziel {} Hashes",
+        tos_query.len(),
+        tos_target.len()
+    );
+    for method in ["auto", "brute", "index"] {
+        cases.push((
+            format!("i align 735x735 ({method})"),
+            json!({"op": "align", "query": tos_query, "target": tos_target, "method": method}),
+        ));
+    }
+    cases.push((
+        "0 merge_similar 735 (nur Einlesen+Ausgabe)".into(),
+        json!({"op": "merge_similar", "query": null, "frames": tos_target, "merge_distance": 0}),
+    ));
+    cases.push((
+        "0 index_query 1x735, leere Anfrage (Indexaufbau)".into(),
+        json!({"op": "index_query", "videos": [{"name": "t", "frames": tos_target}], "query": []}),
+    ));
+    cases.push((
+        "i compare+align 735x735".into(),
+        json!({"op": "compare", "query": tos_query, "target": tos_target, "align": true}),
+    ));
+
+    // (ii) 7 200 gegen 7 200: alle vier Filme hintereinander, 0,4-s-Raster (Ziel) und um 0,2 s
+    // versetzt (Anfrage); ergibt je etwa 7 290 Hashes, gekürzt auf 7 200.
+    let mut long = Vec::new();
+    let mut offset = 0.0;
+    for frames in dense.values() {
+        for f in frames {
+            let mut f = f.clone();
+            f.seconds += offset;
+            long.push(f);
+        }
+        offset += frames.last().unwrap().seconds + 1.0;
+    }
+    let mut t2 = sample(&long, 0.0, 0.4, 0.0);
+    let mut q2 = sample(&long, 0.2, 0.4, 0.0);
+    t2.truncate(7200);
+    q2.truncate(7200);
+    println!("(ii) Anfrage {} Hashes, Ziel {} Hashes", q2.len(), t2.len());
+    for method in ["auto", "brute"] {
+        cases.push((
+            format!("ii align 7200x7200 ({method})"),
+            json!({"op": "align", "query": q2, "target": t2, "method": method}),
+        ));
+    }
+    let hex =
+        |frames: &[FrameHash]| -> Vec<String> { frames.iter().map(|f| f.hash.to_hex()).collect() };
+    for method in ["brute", "index"] {
+        cases.push((
+            format!("ii compare ohne align 7200x7200 ({method})"),
+            json!({"op": "compare", "query": q2, "target": t2, "method": method}),
+        ));
+    }
+    cases.push((
+        "ii align 7200x7200 hex 0.4s".into(),
+        json!({"op": "align", "query": hex(&q2), "target": hex(&t2), "seconds_per_hash": 0.4}),
+    ));
+
+    // (iii) 10 "Filme" zu 7 200 Hashes aus dem dichten Index (jeder Frame, viele ähnliche
+    // Nachbarn: ungünstig), Anfrage 100 Hashes im 1-s-Raster aus Film 4.
+    let all: Vec<FrameHash> = dense.values().flatten().cloned().collect();
+    let chunks: Vec<Vec<FrameHash>> = all.chunks(7200).take(10).map(|c| c.to_vec()).collect();
+    assert_eq!(chunks.iter().map(Vec::len).sum::<usize>(), 72_000);
+    let q3 = sample(&chunks[4], chunks[4][0].seconds + 30.0, 1.0, 0.0);
+    let q3: Vec<FrameHash> = q3.into_iter().take(100).collect();
+    println!("(iii) Anfrage {} Hashes", q3.len());
+    let vids = |hexonly: bool| -> Vec<Value> {
+        chunks
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                if hexonly {
+                    json!({"name": format!("film{i}"), "frames": hex(c), "seconds_per_hash": 0.04})
+                } else {
+                    json!({"name": format!("film{i}"), "frames": c})
+                }
+            })
+            .collect()
+    };
+    cases.push((
+        "0 merge_similar 72000 Hex (nur Einlesen+Ausgabe)".into(),
+        json!({"op": "merge_similar", "frames": all.iter().take(72000).map(|f| f.hash.to_hex()).collect::<Vec<_>>(), "merge_distance": 256}),
+    ));
+    cases.push((
+        "iii index_query 100 vs 10x7200 (Objekte, dicht)".into(),
+        json!({"op": "index_query", "videos": vids(false), "query": q3, "align": true}),
+    ));
+    cases.push((
+        "iii index_query 100 vs 10x7200 (Hex, dicht)".into(),
+        json!({"op": "index_query", "videos": vids(true), "query": q3, "align": true}),
+    ));
+    // Dasselbe mit Zufalls-Hashes (fester Seed), wie bei 1 Hash/s ohne ähnliche Nachbarn.
+    let mut rng = Rng(42);
+    let rand_videos: Vec<Vec<String>> = (0..10)
+        .map(|_| {
+            (0..7200)
+                .map(|_| {
+                    let mut h = [0u8; 32];
+                    for c in h.chunks_mut(8) {
+                        c.copy_from_slice(&rng.next().to_le_bytes());
+                    }
+                    oxiframe_core::hash::PdqHash(h).to_hex()
+                })
+                .collect()
+        })
+        .collect();
+    let rand_query: Vec<String> = rand_videos[4][1000..1100].to_vec();
+    cases.push((
+        "iii index_query 100 vs 10x7200 (Hex, zufällig)".into(),
+        json!({
+            "op": "index_query",
+            "videos": rand_videos.iter().enumerate().map(|(i, v)| json!({"name": format!("film{i}"), "frames": v})).collect::<Vec<_>>(),
+            "query": rand_query, "align": true,
+        }),
+    ));
+
+    // (iv) Embeddings: 100 gegen 7 200, dim 768, synthetisch (fester Seed), Anfrage = Ziel
+    // 1000..1100 leicht verrauscht.
+    let dim = 768;
+    let mut rng = Rng(7);
+    let target: Vec<Vec<f32>> = (0..7200).map(|_| normalized(&mut rng, dim)).collect();
+    let query: Vec<Vec<f32>> = target[1000..1100]
+        .iter()
+        .map(|v| {
+            let w: Vec<f32> = v.iter().map(|x| x + 0.01 * rng.unit()).collect();
+            let n = w.iter().map(|x| x * x).sum::<f32>().sqrt();
+            w.iter().map(|x| x / n).collect()
+        })
+        .collect();
+    let i8_json = |vs: &[Vec<f32>]| -> Value {
+        let (mut bytes, mut scales) = (Vec::new(), Vec::new());
+        for v in vs {
+            let (q, s) = quantize(v);
+            bytes.extend(q);
+            scales.push(s);
+        }
+        json!({"dtype": "i8", "dim": dim, "data": base64::encode(&bytes), "scales": scales})
+    };
+    let f32_json = |vs: &[Vec<f32>]| -> Value {
+        let bytes: Vec<u8> = vs.iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
+        json!({"dtype": "f32", "dim": dim, "data": base64::encode(&bytes)})
+    };
+    cases.push((
+        "iv compare_embeddings 100x7200 i8 b64".into(),
+        json!({"op": "compare_embeddings", "query": i8_json(&query), "target": i8_json(&target), "align": true}),
+    ));
+    cases.push((
+        "iv compare_embeddings 1x7200 i8 b64 (Einlesen)".into(),
+        json!({"op": "compare_embeddings", "query": i8_json(&query[..1]), "target": i8_json(&target)}),
+    ));
+    cases.push((
+        "iv compare_embeddings 100x7200 f32 b64".into(),
+        json!({"op": "compare_embeddings", "query": f32_json(&query), "target": f32_json(&target), "align": true}),
+    ));
+    cases.push((
+        "iv compare_embeddings 100x7200 f32 Zahlen".into(),
+        json!({"op": "compare_embeddings", "query": {"vectors": query}, "target": {"vectors": target}, "align": true}),
+    ));
+
+    println!();
+    println!(
+        "| Fall | Eingabe MB | Standard (100M Fuel, 64 MiB) | Fuel | Zeit ms | Speicher MiB | nativ gleich | Ergebnis |"
+    );
+    println!("|---|---|---|---|---|---|---|---|");
+    for (name, request) in cases {
+        if !name.contains(&filter) {
+            continue;
+        }
+        let input = request.to_string().into_bytes();
+        drop(request);
+        let default = call(&engine, &module, &input, DEFAULT_FUEL, DEFAULT_MEMORY);
+        let big = call(&engine, &module, &input, u64::MAX / 4, 4 << 30);
+        let native = oxiframe_core::api::run(&input);
+        let same = match (&native, big.ok) {
+            (Ok(text), true) => {
+                let v: Value = serde_json::from_str(&big.output).unwrap();
+                v["ok"].as_str() == Some(text.as_str())
+            }
+            _ => false,
+        };
+        let status = if default.ok {
+            "ok".to_owned()
+        } else {
+            format!("FEHLER ({})", default.message)
+        };
+        println!(
+            "| {name} | {:.1} | {status} | {:.0} M | {:.0} | {:.1} | {} | {} |",
+            input.len() as f64 / 1e6,
+            big.fuel as f64 / 1e6,
+            big.millis,
+            big.memory as f64 / (1 << 20) as f64,
+            if same { "ja" } else { "NEIN" },
+            if big.ok {
+                short(&big.message[..big.message.len().min(140)])
+            } else {
+                big.message.clone()
+            },
+        );
+    }
+}

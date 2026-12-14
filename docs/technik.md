@@ -112,12 +112,12 @@ Standbilder und Folien dominieren das Ergebnis dann nicht mehr (Beispiel: Standb
 
 ## 5. Binärindex (Multi-Index-Hashing)
 
-**Binärindex (Phase 2, `src/index.rs`):** Multi-Index-Hashing in reinem Rust. Der 256-Bit-Hash wird in 16 Blöcke zu
+**Binärindex (Phase 2, `crates/oxiframe-core/src/index.rs`):** Multi-Index-Hashing in reinem Rust. Der 256-Bit-Hash wird in 16 Blöcke zu
 16 Bit geteilt, je Block eine Tabelle. Nach dem Schubfachprinzip liefert die Suche **alle** Treffer bis Radius 47
 exakt (kein Recall-Verlust), darüber scannt sie linear. `Index::query_video` zählt Stimmen pro Video und liefert dieselben
 Anteile wie `compare`.
 
-- **Auf der Platte durchsuchbar:** Die Indexdatei (Format `OXIIDX02`, Aufbau im Kopf von `src/index.rs`) enthält Hashes,
+- **Auf der Platte durchsuchbar:** Die Indexdatei (Format `OXIIDX02`, Aufbau im Kopf von `crates/oxiframe-core/src/index.rs`) enthält Hashes,
   Metadaten und die Suchtabellen. `index query` blendet sie per `mmap` ein und liest nur, was die Suche braucht. Der Index
   muss nicht in den Arbeitsspeicher passen, und das Öffnen dauert Millisekunden. Beim Öffnen wird nur der Kopf geprüft
   (Größen, Offset-Tabellen, Videoliste), `index verify` prüft den gesamten Inhalt.
@@ -139,7 +139,7 @@ Anteile wie `compare`.
 
 ## 6. Alignment
 
-**Alignment (Phase 3, `src/align.rs`):** Wo und mit welchem Zeitversatz hängen zwei Videos zusammen? Ein echter
+**Alignment (Phase 3, `crates/oxiframe-core/src/align.rs`):** Wo und mit welchem Zeitversatz hängen zwei Videos zusammen? Ein echter
 gemeinsamer Abschnitt ist in der Ähnlichkeitsmatrix eine Diagonale (Steigung 1, bei geänderter Geschwindigkeit eine
 andere Steigung). Statt die Matrix aufzubauen, werden nur die Treffer-Paare `(Anfrage-Zeit, Ziel-Zeit)` betrachtet, und
 jedes stimmt für einen Zeitversatz. Das Versatzfenster mit der größten Gewichtssumme ist eine Hypothese, deren Paare an
@@ -329,14 +329,16 @@ der Scorequelle.
 | Datei | Inhalt |
 |---|---|
 | `src/ingest.rs` | Frames über `ffmpeg`-Unterprozess |
-| `src/hash.rs` | PDQ pro Frame (Crate `pdqhash`) |
-| `src/matching.rs` | vPDQ-Matching in beide Richtungen, Zusammenfassen gleicher Frames |
-| `src/align.rs` | Alignment: gemeinsame Abschnitte, Zeitversatz, Länge |
-| `src/embed.rs` | SigLIP-Bild-Embeddings (candle, rein Rust), Vergleich per Kosinus-Ähnlichkeit |
+| `src/hash.rs` | PDQ pro Frame (Crate `pdqhash`); Typen `PdqHash`/`FrameHash` in `crates/oxiframe-core/src/hash.rs` |
+| `crates/oxiframe-core/src/matching.rs` | vPDQ-Matching in beide Richtungen, Zusammenfassen gleicher Frames |
+| `crates/oxiframe-core/src/align.rs` | Alignment: gemeinsame Abschnitte, Zeitversatz, Länge |
+| `src/embed.rs` | SigLIP-Bild-Embeddings (candle, rein Rust); Vergleich per Kosinus-Ähnlichkeit in `crates/oxiframe-core/src/embed.rs` |
 | `src/embindex.rs` | Embedding-Index (OXIEMB01, int8/f32, mmap), exakte Videosuche, Merge |
-| `src/index.rs` | Binärindex (Multi-Index-Hashing), Videosuche, Speichern/Laden |
+| `crates/oxiframe-core/src/index.rs` | Binärindex (Multi-Index-Hashing), Videosuche; Speichern/Laden mit Feature `mmap` |
 | `src/eval.rs` | Eval für die Schwellen-Kalibrierung (`oxiframe eval`) |
 | `src/main.rs` | CLI |
+| `crates/oxiframe-core/src/api.rs`, `base64.rs` | JSON-Schnittstelle des Kerns (für WASM), siehe [wasm-kern.md](wasm-kern.md) |
+| `crates/oxiframe-wasm/src/lib.rs` | WASM-Tool nach ahornblatt Tool-ABI v1 |
 | `testdata/` | lokale Testvideos (nicht versioniert) |
 
 ## 14. Stand und offene Punkte

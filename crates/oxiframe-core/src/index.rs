@@ -24,11 +24,15 @@
 //! ```
 
 use std::collections::{HashMap, HashSet};
+#[cfg(feature = "mmap")]
 use std::fs::{self, File};
+#[cfg(feature = "mmap")]
 use std::io::Write;
+#[cfg(feature = "mmap")]
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+#[cfg(feature = "mmap")]
 use memmap2::Mmap;
 
 use crate::align::{AlignConfig, Segment, align_pairs};
@@ -115,6 +119,7 @@ impl Layout {
 
 enum Storage {
     Heap(Vec<u8>),
+    #[cfg(feature = "mmap")]
     Mapped(Mmap),
 }
 
@@ -122,6 +127,7 @@ impl Storage {
     fn bytes(&self) -> &[u8] {
         match self {
             Storage::Heap(v) => v,
+            #[cfg(feature = "mmap")]
             Storage::Mapped(m) => m,
         }
     }
@@ -219,7 +225,10 @@ impl Index {
                 .context("Frame verweist auf unbekanntes Video")? += 1;
         }
 
-        let mut buf = Vec::with_capacity(layout.names);
+        // Mit der Videoliste, sonst verdoppelt der letzte Teil den Puffer (im WASM-Modul doppelter
+        // Spitzenspeicher).
+        let names: usize = videos.iter().map(|name| 8 + name.len()).sum();
+        let mut buf = Vec::with_capacity(layout.names + names);
         buf.extend_from_slice(MAGIC);
         buf.extend_from_slice(&(n as u64).to_le_bytes());
         buf.extend_from_slice(&(videos.len() as u64).to_le_bytes());
@@ -244,12 +253,19 @@ impl Index {
             buf.extend_from_slice(&count.to_le_bytes());
             buf.extend_from_slice(name.as_bytes());
         }
-        Self::from_storage(Storage::Heap(buf))
+        // Selbst gebaut: die Offset-Tabellen sind richtig, ihre Prüfung (16 x 65 537 Werte) entfällt.
+        Self::from_storage_checked(Storage::Heap(buf), false)
     }
 
     /// Prüft Kopf, Größen, Offset-Tabellen und Videoliste. Die Frame-IDs in den Tabellen werden
     /// hier nicht gelesen (das würde die ganze Datei einlesen), siehe [`Index::verify`].
     fn from_storage(storage: Storage) -> Result<Self> {
+        Self::from_storage_checked(storage, true)
+    }
+
+    /// Wie [`Index::from_storage`]; `check_tables: false` überspringt die Offset-Tabellen (nur für
+    /// Daten aus [`Index::from_parts`]).
+    fn from_storage_checked(storage: Storage, check_tables: bool) -> Result<Self> {
         let b = storage.bytes();
         ensure!(
             b.len() >= HEADER && &b[..8] == MAGIC,
@@ -261,7 +277,7 @@ impl Index {
         let layout = Layout::new(n as usize).context("Indexkopf unplausibel")?;
         ensure!(b.len() >= layout.names, "Indexdatei abgeschnitten");
 
-        for block in 0..BLOCKS {
+        for block in (0..BLOCKS).filter(|_| check_tables) {
             let base = layout.table(block);
             let mut previous = 0;
             for k in 0..=BLOCK_VALUES {
@@ -576,8 +592,9 @@ impl Index {
         Self::from_storage(Storage::Heap(bytes))
     }
 
-    /// Schreibt den Index. Die Datei entsteht unter anderem Namen und wird dann umbenannt, damit
+    /// Schreibt den Index (Feature `mmap`). Die Datei entsteht unter anderem Namen und wird dann umbenannt, damit
     /// ein anderer Prozess, der die alte Datei gerade eingeblendet hat, nicht abstürzt.
+    #[cfg(feature = "mmap")]
     pub fn save(&self, path: &Path) -> Result<()> {
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(".tmp");
@@ -595,7 +612,8 @@ impl Index {
         })
     }
 
-    /// Blendet eine Indexdatei ein. Die Daten werden erst beim Suchen gelesen.
+    /// Blendet eine Indexdatei ein (Feature `mmap`). Die Daten werden erst beim Suchen gelesen.
+    #[cfg(feature = "mmap")]
     pub fn load(path: &Path) -> Result<Self> {
         let file = File::open(path).with_context(|| format!("{} nicht lesbar", path.display()))?;
         // SAFETY: Die Datei wird nur gelesen. Wird sie während der Laufzeit mit weniger Bytes
@@ -607,6 +625,32 @@ impl Index {
         Self::from_storage(Storage::Mapped(map))
             .with_context(|| format!("{} ist keine gültige Indexdatei", path.display()))
     }
+}
+
+/// Ruft `f(i, j)` für alle Paare mit `query[i].hash.distance(&target[j].hash) <= max_distance`
+/// auf, in derselben Reihenfolge wie die Brute-Force-Schleife (nach `i`, dann nach `j`).
+///
+/// Sucht über einen MIH-Index des Ziels im Speicher (exakt, siehe Modulkopf). Der Aufbau kostet
+/// fest etwa 4,2 MB und 16 Tabellen mit je 65 537 Offsets; das lohnt erst ab etwa 10^5 bis 10^6
+/// Vergleichen (im WASM-Modul gemessen, siehe `docs/wasm-kern.md`). Bricht ab, sobald `f` einen
+/// Fehler liefert.
+pub fn for_each_similar(
+    query: &[&FrameHash],
+    target: &[&FrameHash],
+    max_distance: u32,
+    mut f: impl FnMut(usize, usize) -> Result<()>,
+) -> Result<()> {
+    if query.is_empty() || target.is_empty() {
+        return Ok(());
+    }
+    let frames: Vec<FrameHash> = target.iter().map(|&t| t.clone()).collect();
+    let index = Index::from_parts(vec![String::new()], vec![0; frames.len()], frames)?;
+    for (i, q) in query.iter().enumerate() {
+        for hit in index.search(&q.hash, max_distance) {
+            f(i, hit.id as usize)?;
+        }
+    }
+    Ok(())
 }
 
 /// Schreibt Offsets und IDs der Tabelle für `block` (CSR-Format) an das Ende von `buf`.
@@ -641,6 +685,8 @@ fn write_table(buf: &mut Vec<u8>, frames: &[FrameHash], block: usize) {
 mod tests {
     use super::*;
     use crate::matching::compare;
+    #[cfg(feature = "mmap")]
+    use std::fs;
 
     /// Kleiner deterministischer Zufallsgenerator (SplitMix64).
     struct Rng(u64);
@@ -838,8 +884,10 @@ mod tests {
     }
 
     /// Eindeutiger Dateiname im Temp-Verzeichnis, wird beim Ende gelöscht.
+    #[cfg(feature = "mmap")]
     struct TempFile(std::path::PathBuf);
 
+    #[cfg(feature = "mmap")]
     impl TempFile {
         fn new(tag: &str) -> Self {
             static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -851,6 +899,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "mmap")]
     impl Drop for TempFile {
         fn drop(&mut self) {
             let _ = fs::remove_file(&self.0);
@@ -893,6 +942,7 @@ mod tests {
         assert_eq!(again.len(), 0);
     }
 
+    #[cfg(feature = "mmap")]
     #[test]
     fn file_is_memory_mapped_and_replaceable() {
         let (index, hashes, mut rng) = sample_index(12);
@@ -973,6 +1023,7 @@ mod tests {
     }
 
     /// Messung mit 1 Mio. Hashes: `cargo test --release -- --ignored --nocapture bench`
+    #[cfg(feature = "mmap")]
     #[test]
     #[ignore]
     fn bench_one_million() {
@@ -1050,6 +1101,7 @@ mod tests {
     }
 
     /// Spitzenwert des Speichers (VmHWM) in MB.
+    #[cfg(feature = "mmap")]
     fn peak_rss_mb() -> f64 {
         fs::read_to_string("/proc/self/status")
             .ok()
@@ -1064,6 +1116,7 @@ mod tests {
     /// `OXIFRAME_BENCH_FRAMES` änderbar. Die Indexdatei liegt in `OXIFRAME_BENCH_DIR` (Standard:
     /// Temp-Ordner; bei tmpfs belegt sie Arbeitsspeicher). Ausführen:
     /// `cargo test --release -- --ignored --nocapture --test-threads=1 bench_large_index`
+    #[cfg(feature = "mmap")]
     #[test]
     #[ignore = "Langläufer"]
     fn bench_large_index() {
