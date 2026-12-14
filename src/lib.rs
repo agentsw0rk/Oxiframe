@@ -3,6 +3,7 @@
 pub mod align;
 pub mod embed;
 pub mod embindex;
+pub mod eval;
 pub mod hash;
 pub mod index;
 pub mod ingest;

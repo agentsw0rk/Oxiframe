@@ -63,6 +63,49 @@ enum Command {
     /// Index über SigLIP-Embeddings (exakte Suche, findet auch Crop und Spiegelung)
     #[command(subcommand)]
     EmbedIndex(EmbedIndexCommand),
+    /// Schwellen-Kalibrierung: Korpus gegen Filmindex auswerten (CSV und report.md)
+    Eval(EvalArgs),
+}
+
+#[derive(clap::Args)]
+struct EvalArgs {
+    /// Korpus-Ordner mit manifest.tsv, holdouts.tsv, films.tsv und clips/
+    #[arg(long, default_value = "testdata/corpus")]
+    corpus: PathBuf,
+    /// Dichter PDQ-Filmindex (mit --min-quality 0 gebaut)
+    #[arg(long)]
+    pdq_index: Option<PathBuf>,
+    /// Embedding-Index (mehrfach; noch nicht implementiert)
+    #[arg(long)]
+    emb_index: Vec<PathBuf>,
+    /// Modellordner für die Embeddings (noch nicht implementiert)
+    #[arg(long, env = "OXIFRAME_MODEL_DIR")]
+    model: Option<PathBuf>,
+    /// Embedding-Cache (noch nicht implementiert)
+    #[arg(long)]
+    cache_dir: Option<PathBuf>,
+    /// Ausgabeordner für CSVs und report.md
+    #[arg(long)]
+    out: PathBuf,
+    /// Ziel-FPR für die Empfehlung
+    #[arg(long, default_value_t = 1e-3)]
+    max_fpr: f64,
+    /// Nur die Embedding-Teilmenge (emb=1) auswerten (noch nicht implementiert)
+    #[arg(long)]
+    emb_only_subset: bool,
+    /// Alignment-Raster offset_tolerance x max_gap x min_matches auswerten
+    #[arg(long)]
+    align_grid: bool,
+    /// Zahl der Threads
+    #[arg(short = 'j', long, default_value_t = default_jobs())]
+    jobs: usize,
+    /// Mindestqualität für Empfehlung, Clip-Ebene und Alignment (0, 10, ..., 80)
+    #[arg(long, default_value_t = MatchConfig::default().min_quality)]
+    min_quality: u8,
+}
+
+fn default_jobs() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get())
 }
 
 /// Elementtyp der Vektoren im Embedding-Index.
@@ -330,6 +373,23 @@ fn main() -> Result<()> {
                     .collect()
             };
             print_matches(&matches);
+        }
+        Command::Eval(a) => {
+            oxiframe::eval::run_eval(&oxiframe::eval::EvalRun {
+                corpus: a.corpus.clone(),
+                pdq_index: a.pdq_index.clone(),
+                emb_index: a.emb_index.clone(),
+                model: a.model.clone(),
+                cache_dir: a.cache_dir.clone(),
+                out: a.out.clone(),
+                max_fpr: a.max_fpr,
+                emb_only_subset: a.emb_only_subset,
+                align_grid: a.align_grid,
+                jobs: a.jobs,
+                min_quality: a.min_quality,
+                sampling,
+                merge_distance: cli.merge_distance,
+            })?;
         }
         Command::EmbedIndex(cmd) => {
             run_embed_index(cmd, cli.seconds_per_hash, align_config)?;

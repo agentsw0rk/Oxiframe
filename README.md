@@ -109,6 +109,52 @@ gemessene Abweichung. Heute ist nur noch F1 offen (siehe unten); die Stufe führ
 Ergebnis und zählt ihn nicht als FEHLER. Einzeln:
 `cargo test --release --test align_long -- --ignored --nocapture --test-threads=1`.
 
+## Korpus erzeugen
+
+`scripts/make-corpus.sh` baut aus lokalen Filmen (Standard: `testdata/blender/`, Film-ID = Dateistamm) einen Korpus für die
+Schwellen-Kalibrierung: je Film 16 Basis-Clips (Positive) in 18 Veränderungen (Rekodierung, Skalierung, Zuschnitt,
+Letterbox, Spiegelung, Farbe, Logo, Rauschen, PAL-Tempo 1,04271, 15 fps, Kombinationen), je 4 Hold-out-Fenster à 20 s
+(Gleichfilm-Negative; kein Positiv liegt näher als 15 s daran, das Skript prüft das und bricht sonst ab) und synthetische
+Negative. Nur Bash, `ffmpeg`/`ffprobe` und Coreutils/awk.
+
+```sh
+scripts/make-corpus.sh --size smoke            # 1 Film, 2 Basis-Clips, 3 Varianten (ca. 1 Minute)
+scripts/make-corpus.sh --size full -j 3        # voller Korpus (Standard)
+scripts/make-corpus.sh --seed 2 --out testdata/corpus2 --films /pfad/zu/filmen
+```
+
+Ausgaben unter `testdata/corpus/` (gitignored): `clips/*.mp4`, `manifest.tsv` (`clip kind film start len tempo transform
+group emb`, Tab-getrennt, Zeiten in Sekunden mit Punkt), `films.tsv` (`film pfad dauer fps`), `holdouts.tsv`
+(`film start ende`). Die Zufallsauswahl hängt nur von `--seed` ab (gleicher Seed = identische TSV-Dateien); vorhandene
+Clips werden nicht neu kodiert, defekte Filme übersprungen. `full` erzeugt rund 1200 Clips (ca. 20 000 s Video, rund 11
+GB) und braucht mit `-j 3` knapp eine Stunde, `smoke` etwa eine Minute.
+
+## Kalibrierung / eval
+
+`oxiframe eval` misst, wie gut Schwellenwerte (PDQ-Distanz, später Embedding-Kosinus) Positive von Negativen trennen,
+auf einem Korpus aus Clips mit bekannter Wahrheit (`scripts/make-corpus.sh`, Manifest-Format siehe dort:
+`clip kind film start len tempo transform group emb`) gegen einen **dichten Filmindex** (0,2 s, `--min-quality 0`).
+Je Anfrage-Frame wird einmal mit Radius 47 gesucht; alle Schwellen d = 0..47 und die Qualitätsstufen 0, 10, ..., 80
+(gilt für Anfrage- und Ziel-Frame) werden daraus nachträglich gerechnet. Score = 256 - d, Treffer = Score >= Schwelle.
+Treffer in den Hold-out-Fenstern (+-10 s) des eigenen Films werden ausgeblendet.
+
+```sh
+scripts/run-eval.sh --corpus testdata/corpus --merge "aus 4 8 16" --align-grid   # Index bauen und Eval je Merge-Distanz
+oxiframe --seconds-per-hash 1.0 eval --corpus testdata/corpus --pdq-index films.idx --out out [--max-fpr 1e-3] \
+    [--min-quality 50] [--align-grid] [-j 6]
+```
+
+Ausgabe in `--out`: `frames_pdq.csv` (je Frame und Stufe), `roc_pdq.csv` (TPR, FPR gegen fremde Filme / eigenen Film mit
+Wilson-Intervall je Kategorie), `pairs_pdq.csv` (Clip-Ebene je Schwelle und `min_share`), `align_pdq.csv`, `report.md`
+(Empfehlung bei FPR <= Ziel und bei maximalem F1, Qualitätsraster, Tabellen je Kategorie, Alignment, Raster). Der
+Clip-Hash-Cache liegt in `<corpus>/pdq/<clip>.json`. `--emb-index`, `--model`, `--cache-dir` sind für den
+Embedding-Teil vorgesehen und melden heute "noch nicht implementiert". `scripts/run-tests.sh calib` führt einen
+Eval-Lauf mit dem Smoke-Korpus aus (nur explizit; braucht die Filme in `testdata/blender`).
+
+Die Logik (`src/eval.rs`) trennt Datenlieferanten und Auswertung: ein Lieferant erzeugt `FrameObs`/`PairRec`
+(`EvalCtx::evaluate_clip`), `sweep_frames`, `sweep_pairs`, `eval_align`, `recommend` und `analyze` sind unabhängig von
+der Scorequelle.
+
 ## Aufbau
 
 | Datei | Inhalt |
@@ -120,6 +166,7 @@ Ergebnis und zählt ihn nicht als FEHLER. Einzeln:
 | `src/embed.rs` | SigLIP-Bild-Embeddings (candle, rein Rust), Vergleich per Kosinus-Ähnlichkeit |
 | `src/embindex.rs` | Embedding-Index (OXIEMB01, int8/f32, mmap), exakte Videosuche, Merge |
 | `src/index.rs` | Binärindex (Multi-Index-Hashing), Videosuche, Speichern/Laden |
+| `src/eval.rs` | Eval für die Schwellen-Kalibrierung (`oxiframe eval`) |
 | `src/main.rs` | CLI |
 | `testdata/` | lokale Testvideos (nicht versioniert) |
 

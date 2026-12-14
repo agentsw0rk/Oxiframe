@@ -24,7 +24,9 @@ Stufen (kombinierbar, Standard: quick):
               Größe per OXIFRAME_BENCH_FRAMES). Bekannte Lücken (heute nur F1: dieselbe Stelle
               mehrfach im Ziel) schlagen absichtlich fehl; sie werden gesondert ausgeführt und
               gemeldet, zählen aber nicht als FEHLER.
-  all         quick + video + model + reference (long nur zusätzlich mit --long)
+  calib       Kalibrier-Eval mit dem Smoke-Korpus (scripts/make-corpus.sh --size smoke, dann
+              scripts/run-eval.sh); braucht die Filme in testdata/blender, nur explizit (nicht in all)
+  all         quick + video + model + reference (long und calib nur explizit)
 
 Optionen:
   --bench            zusätzlich den ignorierten Index-Benchmark (1 Mio. Hashes) ausführen
@@ -55,7 +57,7 @@ EOF
 }
 
 # ---------------------------------------------------------------- Argumente
-WANT_QUICK=0 WANT_VIDEO=0 WANT_MODEL=0 WANT_REFERENCE=0 WANT_BENCH=0 WANT_LONG=0
+WANT_QUICK=0 WANT_VIDEO=0 WANT_MODEL=0 WANT_REFERENCE=0 WANT_BENCH=0 WANT_LONG=0 WANT_CALIB=0
 MODEL_DIR_ARG=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -66,6 +68,7 @@ while [ $# -gt 0 ]; do
         reference) WANT_REFERENCE=1 ;;
         all) WANT_QUICK=1 WANT_VIDEO=1 WANT_MODEL=1 WANT_REFERENCE=1 ;;
         long) WANT_LONG=1 ;;
+        calib) WANT_CALIB=1 ;;
         --long) WANT_LONG=1 ;;
         --bench) WANT_BENCH=1 ;;
         --model-dir)
@@ -76,7 +79,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-if [ $((WANT_QUICK + WANT_VIDEO + WANT_MODEL + WANT_REFERENCE + WANT_BENCH + WANT_LONG)) -eq 0 ]; then
+if [ $((WANT_QUICK + WANT_VIDEO + WANT_MODEL + WANT_REFERENCE + WANT_BENCH + WANT_LONG + WANT_CALIB)) -eq 0 ]; then
     WANT_QUICK=1
 fi
 
@@ -385,11 +388,20 @@ stage_long() {
         || CHECK_FAILS=$((CHECK_FAILS + 1))
     [ "$CHECK_FAILS" -eq 0 ]
 }
+stage_calib() {
+    local films=${OXIFRAME_FILMS_DIR:-testdata/blender} corpus=$WORK/corpus
+    [ -d "$films" ] || { echo "Filmordner $films fehlt (OXIFRAME_FILMS_DIR)"; return 1; }
+    [ -x scripts/make-corpus.sh ] || { echo "scripts/make-corpus.sh fehlt"; return 1; }
+    scripts/make-corpus.sh --size smoke --films "$films" --out "$corpus" || return 1
+    scripts/run-eval.sh --corpus "$corpus" --films "$films" --out "$corpus/eval" || return 1
+    [ -s "$corpus/eval/d-aus/report.md" ] || { echo "report.md fehlt"; return 1; }
+    echo "INFO Eval-Bericht: $corpus/eval/d-aus/report.md (wird mit dem Lauf gelöscht)"
+}
 stage_bench() { cargo test --release -- --ignored bench_one_million --nocapture; }
 
 # ---------------------------------------------------------------- Ablauf
 NEED_FFMPEG=0
-{ [ $WANT_VIDEO = 1 ] || [ $WANT_MODEL = 1 ]; } && NEED_FFMPEG=1
+{ [ $WANT_VIDEO = 1 ] || [ $WANT_MODEL = 1 ] || [ $WANT_CALIB = 1 ]; } && NEED_FFMPEG=1
 
 printf '%soxiframe: Prüfungen%s (Logs: %s)\n' "$C_BOLD" "$C_OFF" "$LOG_DIR"
 
@@ -445,6 +457,11 @@ fi
 if [ $WANT_LONG = 1 ]; then
     if [ $CARGO_OK = 1 ]; then run_stage "long (Langläufer, Lücken)" long stage_long
     else skip_stage "long (Langläufer, Lücken)" "$NO_CARGO"; fi
+fi
+
+if [ $WANT_CALIB = 1 ]; then
+    if [ $CARGO_OK = 1 ] && [ $FFMPEG_OK = 1 ]; then run_stage "calib (Kalibrier-Eval)" calib stage_calib
+    else skip_stage "calib (Kalibrier-Eval)" "cargo oder ffmpeg fehlt"; fi
 fi
 
 # ---------------------------------------------------------------- Zusammenfassung
