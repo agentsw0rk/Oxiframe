@@ -4,9 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-members = [".", "crates/oxiframe-core", "crates/oxiframe-wasm"]
+members = [".", "crates/oxiframe-core", "crates/oxiframe-wasm", "crates/oxiframe-video", "crates/oxiframe-video-wasm"]
 # `cargo test`/`cargo clippy` ohne `-p` prüfen alle drei Crates.
-default-members = [".", "crates/oxiframe-core", "crates/oxiframe-wasm"]
+default-members = [".", "crates/oxiframe-core", "crates/oxiframe-wasm", "crates/oxiframe-video", "crates/oxiframe-video-wasm"]
 
 [dependencies]
 anyhow = "1.0.105"
@@ -20,10 +20,17 @@ pdqhash = "0.1.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 
+[dev-dependencies]
+# Bitgleichheit der reinen Rust-Videokette gegen die CLI (tests/video_pipeline.rs).
+oxiframe-video = { path = "crates/oxiframe-video" }
+
 # Für das WASM-Modul (crates/oxiframe-wasm) bei `--release`: ohne Debug-Symbole.
 # `panic = "abort"` ist bei `wasm32-unknown-unknown` ohnehin Standard; `lto` lässt sich nicht je
 # Paket setzen, dafür gibt es das Profil `wasm` (siehe docs/wasm-kern.md).
 [profile.release.package.oxiframe-wasm]
+strip = true
+
+[profile.release.package.oxiframe-video-wasm]
 strip = true
 
 [profile.wasm]

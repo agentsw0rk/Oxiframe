@@ -13,6 +13,8 @@ use oxiframe_core::index::Index;
 use serde_json::{Value, json};
 use wasmtime::{Config, Engine, Instance, Module, Store, StoreLimits, StoreLimitsBuilder};
 
+mod video;
+
 const DEFAULT_FUEL: u64 = 100_000_000;
 const DEFAULT_MEMORY: usize = 64 * 1024 * 1024;
 
@@ -188,6 +190,10 @@ fn quantize(v: &[f32]) -> (Vec<u8>, f32) {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let wasm = std::fs::read(&args[1]).unwrap();
+    if args[2] == "video" {
+        video::run(&wasm, &args[3..]);
+        return;
+    }
     if args[2] == "-" {
         // Eine Anfrage von stdin ausführen (Standardgrenzen wie ahornblatt) und die Antwort ausgeben.
         let mut config = Config::new();

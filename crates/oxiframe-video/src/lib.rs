@@ -1,0 +1,76 @@
+//! Reine Rust-Videokette für oxiframe (ohne C, ohne ffmpeg): Container-Demux (MP4/MOV,
+//! Matroska) → H.264-Dekodieren (`rust_h264`) → YUV 4:2:0 → RGB24 → PDQ, mit derselben
+//! Frame-Auswahl und denselben Zeiten wie `oxiframe hash` (siehe `docs/wasm-video.md`).
+//!
+//! Ergebnis: die Liste der [`FrameHash`]-Objekte, Byte für Byte wie die Ausgabe der CLI, oder ein
+//! Fehler `unsupported:<Grund>` für alles, was nicht bitgleich nachgebaut ist (ungerade Größe,
+//! 4:2:2, 10 Bit, Interlace, Drehung, Edit-Lists mit mehreren Abschnitten …).
+//!
+//! Gelesen wird nur über [`ByteSource::read_at`]; die Datei liegt nie ganz im Speicher.
+
+pub mod api;
+pub mod demux;
+pub mod mkv;
+pub mod mp4;
+pub mod pipeline;
+pub mod source;
+pub mod yuv;
+
+mod bytes;
+
+pub use oxiframe_core::hash::FrameHash;
+pub use pipeline::{Mode, Options, Report, Stats, hash_video};
+pub use source::{ByteSource, SliceSource};
+
+#[cfg(all(feature = "std-fs", unix))]
+pub use source::FileSource;
+
+/// Fehler der Kette. Als Text immer `<art>:<grund>`; `unsupported:` heißt „gültige Datei, aber
+/// (noch) nicht bitgleich zur CLI nachgebaut“.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VideoError {
+    /// Datei ist gültig, der Fall wird aber nicht unterstützt (Grund, Einzelheiten).
+    Unsupported(String, String),
+    /// Datei kaputt oder abgeschnitten.
+    Invalid(String),
+    /// Lesefehler der Quelle.
+    Io(String),
+    /// Der H.264-Strom ließ sich nicht dekodieren.
+    Decode(String),
+}
+
+impl VideoError {
+    pub fn unsupported(reason: &str, detail: &str) -> Self {
+        Self::Unsupported(reason.to_owned(), detail.to_owned())
+    }
+
+    pub fn invalid(message: &str) -> Self {
+        Self::Invalid(message.to_owned())
+    }
+}
+
+impl std::fmt::Display for VideoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported(reason, detail) if detail.is_empty() => {
+                write!(f, "unsupported:{reason}")
+            }
+            Self::Unsupported(reason, detail) => write!(f, "unsupported:{reason} ({detail})"),
+            Self::Invalid(m) => write!(f, "invalid:{m}"),
+            Self::Io(m) => write!(f, "io:{m}"),
+            Self::Decode(m) => write!(f, "decode:{m}"),
+        }
+    }
+}
+
+impl std::error::Error for VideoError {}
+
+/// Antwort als JSON-Text: bei Erfolg die Frame-Liste wie `oxiframe hash` (`[{"frame":…}, …]`),
+/// sonst `{"err":"<art>:<grund>"}`.
+pub fn to_json(result: &Result<Vec<FrameHash>, VideoError>) -> String {
+    match result {
+        Ok(frames) => serde_json::to_string(frames)
+            .unwrap_or_else(|e| serde_json::json!({ "err": format!("json:{e}") }).to_string()),
+        Err(e) => serde_json::json!({ "err": e.to_string() }).to_string(),
+    }
+}

@@ -1060,6 +1060,7 @@ dependencies = [
  "clap",
  "memmap2",
  "oxiframe-core",
+ "oxiframe-video",
  "pdqhash",
  "serde",
  "serde_json",
@@ -1073,6 +1074,23 @@ dependencies = [
  "memmap2",
  "pdqhash",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "oxiframe-video"
+version = "0.1.0"
+dependencies = [
+ "oxiframe-core",
+ "rust_h264",
+ "serde_json",
+]
+
+[[package]]
+name = "oxiframe-video-wasm"
+version = "0.1.0"
+dependencies = [
+ "oxiframe-video",
  "serde_json",
 ]
 
@@ -1330,6 +1348,12 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "rust_h264"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49a852e1544c48fba7d072620420c602f195092e3774655584ef5e4e6fd056a9"
 
 [[package]]
 name = "rustix"

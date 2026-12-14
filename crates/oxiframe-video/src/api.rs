@@ -1,0 +1,144 @@
+//! JSON-Schnittstelle der Videokette (für das WASM-Modul `oxiframe-video-wasm`, nativ testbar).
+//!
+//! Anfragen (flaches Objekt, unbekannte Felder sind ein Fehler; Hülle `{"args":…,"config":…}` wird
+//! erkannt):
+//!
+//! - `{"op":"info"}`
+//! - `{"op":"hash_video","seconds_per_hash":1,"mode":"full"}`: liest die Datei über die
+//!   Leseschnittstelle des Hosts (`read_at`/`len`).
+//! - `{"op":"hash_video_bytes","data":"<Base64 der Datei>",…}`: ganze Datei in der Anfrage (Tests,
+//!   kleine Clips).
+//!
+//! `mode`: `full` (Standard) oder `skip`; `part`/`parts` (z. B. `0`/`8`): nur Teil `part` der an
+//! Keyframes geteilten Datei (Päckchen; die Antworten der Teile hintereinander ergeben die ganze
+//! Liste); `stats: true` liefert `{"frames":[…],"stats":{…}}` statt nur der Liste. Antwort sonst:
+//! die Frame-Liste wie `oxiframe hash`.
+
+use serde_json::{Map, Value, json};
+
+use crate::pipeline::{Mode, Options, hash_video};
+use crate::source::{ByteSource, SliceSource};
+
+const OPS: [&str; 3] = ["hash_video", "hash_video_bytes", "info"];
+
+/// Führt eine Anfrage aus. `host` ist die Leseschnittstelle des Hosts (fehlt sie, gibt es nur
+/// `hash_video_bytes`). Fehlertext wie [`crate::VideoError`] (`unsupported:…`, `invalid:…`) oder
+/// `request:…` für eine ungültige Anfrage.
+pub fn run(input: &[u8], host: Option<&dyn ByteSource>) -> Result<String, String> {
+    let value: Value =
+        serde_json::from_slice(input).map_err(|e| format!("request:ungültiges JSON: {e}"))?;
+    let mut object = match value {
+        Value::Object(o) => o,
+        _ => return Err("request:Anfrage muss ein Objekt sein".into()),
+    };
+    if object.contains_key("args") && object.keys().all(|k| k == "args" || k == "config") {
+        object = match object.remove("args") {
+            Some(Value::Object(o)) => o,
+            _ => return Err("request:args muss ein Objekt sein".into()),
+        };
+    }
+    let op = match object.remove("op") {
+        Some(Value::String(s)) => s,
+        _ => return Err("request:op fehlt".into()),
+    };
+    match op.as_str() {
+        "info" => {
+            no_more(&object)?;
+            Ok(json!({
+                "name": "oxiframe-video",
+                "version": env!("CARGO_PKG_VERSION"),
+                "ops": OPS,
+                "host_read": host.is_some(),
+            })
+            .to_string())
+        }
+        "hash_video" => {
+            let (options, stats) = options(&mut object)?;
+            no_more(&object)?;
+            let src = host.ok_or("request:keine Leseschnittstelle (host.read_at) vorhanden")?;
+            answer(src, &options, stats)
+        }
+        "hash_video_bytes" => {
+            let data = match object.remove("data") {
+                Some(Value::String(s)) => s,
+                _ => return Err("request:data (Base64) fehlt".into()),
+            };
+            let (options, stats) = options(&mut object)?;
+            no_more(&object)?;
+            let bytes =
+                oxiframe_core::base64::decode(&data).map_err(|e| format!("request:data: {e}"))?;
+            drop(data);
+            answer(&SliceSource(&bytes), &options, stats)
+        }
+        other => Err(format!("request:unbekannte op {other}")),
+    }
+}
+
+fn no_more(object: &Map<String, Value>) -> Result<(), String> {
+    match object.keys().next() {
+        Some(k) => Err(format!("request:unbekanntes Feld {k}")),
+        None => Ok(()),
+    }
+}
+
+fn options(object: &mut Map<String, Value>) -> Result<(Options, bool), String> {
+    let mut options = Options::default();
+    if let Some(v) = object.remove("seconds_per_hash") {
+        options.seconds_per_hash = v
+            .as_f64()
+            .ok_or("request:seconds_per_hash muss eine Zahl sein")?;
+    }
+    if let Some(v) = object.remove("mode") {
+        options.mode = match v.as_str() {
+            Some("full") => Mode::Full,
+            Some("skip") => Mode::SkipNonRef,
+            _ => return Err("request:mode muss full oder skip sein".into()),
+        };
+    }
+    let int = |v: Option<Value>, name: &str| -> Result<Option<u32>, String> {
+        v.map(|v| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| format!("request:{name} muss eine ganze Zahl >= 0 sein"))
+        })
+        .transpose()
+    };
+    match (
+        int(object.remove("part"), "part")?,
+        int(object.remove("parts"), "parts")?,
+    ) {
+        (None, None) => {}
+        (Some(k), Some(n)) if k < n => options.part = Some((k, n)),
+        _ => return Err("request:part und parts nur zusammen, part < parts".into()),
+    }
+    let stats = match object.remove("stats") {
+        None => false,
+        Some(Value::Bool(b)) => b,
+        Some(_) => return Err("request:stats muss true/false sein".into()),
+    };
+    Ok((options, stats))
+}
+
+fn answer(src: &dyn ByteSource, options: &Options, stats: bool) -> Result<String, String> {
+    let report = hash_video(src, options).map_err(|e| e.to_string())?;
+    // Direkt serialisieren (nicht über `Value`, das die Schlüssel sortieren würde): Byte für Byte
+    // wie `oxiframe hash`.
+    let frames = serde_json::to_string(&report.frames).map_err(|e| e.to_string())?;
+    if !stats {
+        return Ok(frames);
+    }
+    let s = &report.stats;
+    let stats = json!({
+            "container": s.container,
+            "width": s.width,
+            "height": s.height,
+            "packets": s.packets,
+            "decoded_packets": s.decoded_packets,
+            "output_frames": s.output_frames,
+            "every": s.every,
+            "frame_rate": s.frame_rate,
+            "order_mismatches": s.order_mismatches,
+            "time_warning": s.time_warning,
+    });
+    Ok(format!(r#"{{"frames":{frames},"stats":{stats}}}"#))
+}

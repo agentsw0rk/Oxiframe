@@ -1,0 +1,24 @@
+[package]
+name = "oxiframe-video"
+version = "0.1.0"
+edition = "2024"
+description = "Reine Rust-Videokette für oxiframe: MP4/MOV- und Matroska-Demux, H.264 (rust_h264), YUV→RGB24, PDQ"
+
+[features]
+default = ["std-fs"]
+# Datei als Lesequelle (`FileSource`, nur Unix) und das Programm `oxiframe-video`.
+std-fs = []
+
+[dependencies]
+oxiframe-core = { path = "../oxiframe-core" }
+# `dev-internals` macht die SPS-Auswertung (`rust_h264::sps`) öffentlich; Version fest, weil das
+# keine stabile Schnittstelle ist. `std` immer an, auch im WASM-Modul: ohne `std` gibt 0.6.1 die
+# Bewegungsdaten jedes Bildes nie frei (eigenes `OnceLock` ohne `Drop`, `src/once.rs`), der Speicher
+# wüchse je dekodiertem Bild. Mit `std` wählt es nativ zur Laufzeit SSSE3/AVX2.
+rust_h264 = { version = "=0.6.1", default-features = false, features = ["std", "dev-internals"] }
+serde_json = "1.0.157"
+
+[[bin]]
+name = "oxiframe-video"
+path = "src/bin/oxiframe-video.rs"
+required-features = ["std-fs"]
