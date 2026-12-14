@@ -184,13 +184,24 @@ footer{max-width:1040px;margin:0 auto;padding:8px 16px 40px;color:var(--muted);f
 <section id="alignment" aria-labelledby="h-align">
   <span class="num">5 · Alignment</span>
   <h2 id="h-align">Wo im Original liegt der Clip?</h2>
-  <p>Jedes Treffer-Paar (Anfragezeit, Zielzeit) stimmt für einen Versatz Ziel minus Anfrage, gerechnet in Sekunden. Das Fenster von 2 s Breite mit den meisten Paaren ist eine Hypothese. Ihre Paare werden an Lücken über 3 s getrennt; ein Segment braucht mindestens 3 Treffer-Frames. Ein Anfrage-Frame gehört zu höchstens einem Segment.</p>
+  <p>Jedes Treffer-Paar (Anfragezeit, Zielzeit) stimmt für einen Versatz Ziel minus Anfrage, gerechnet in Sekunden. Das Fenster von 2 s Breite mit der größten Stimmensumme ist eine Hypothese. Ihre Paare werden an Lücken über 3 s getrennt; ein Segment braucht mindestens 3 Treffer-Frames. Ein Anfrage-Frame gehört zu höchstens einem Segment.</p>
+  <p><b>Gewichtete Stimmen (Alignment Phase 2):</b> Eine Stimme zählt nicht 1, sondern <span class="mono">w = 1/√(deg_q · deg_t)</span>. Dabei ist deg die Zahl der Partner, die ein Frame hat. Ein eindeutiges Paar bringt etwa 1, ein Paar aus einem Standbild-Block (k×k gleiche Frames, k² Paare) nur etwa 1/k. Standbilder und Rauschen dämpfen sich so selbst und verdrängen echte Abschnitte nicht mehr.</p>
+  <ul class="l">
+    <li><b>Keine Obergrenze mehr für Hypothesen</b> (früher 100): Die Versätze werden einmal sortiert und in Klassen der Breite <span class="mono">offset_tolerance/4</span> zusammengefasst; ein Heap liefert die Fenster nach Gewicht. Erst ab 10 000 Segmenten bricht das Alignment mit einem Fehler ab, nie mit stillem Kürzen.</li>
+    <li><b>Tempo ≠ 1:</b> Abgestimmt wird auch in gescherten Koordinaten für Standardsteigungen (25/23,976, 25/24, 30/25, 1001/1000 und Kehrwerte). Jedes Segment hat das Feld <span class="mono">speed</span>, die CLI zeigt es als „Tempo ×1,043“.</li>
+  </ul>
+  <p class="note">Die Demo darunter rechnet das Schiebefenster und die Gewichtung nach. Heap, Versatz-Klassen und Tempo sind nicht nachgebildet (alle Segmente hier haben Tempo ×1,000).</p>
   <fieldset><legend>Anfrage (gegen das Original)</legend><div class="seg" id="av"></div></fieldset>
   <div class="row">
     <div class="col"><label for="at">Schwelle</label><input id="at" type="range" min="0" max="128" value="31"><output id="ato" for="at">31</output></div>
     <div class="col"><label for="ao">Versatz (Ziel minus Anfrage)</label><input id="ao" type="range" min="-17" max="19" value="5"><output id="aoo" for="ao">+5 s</output></div>
     <button id="abest" type="button">Beste Ausrichtung</button>
   </div>
+  <div class="row">
+    <label style="display:flex;gap:8px;align-items:center"><input id="aw" type="checkbox" checked> gewichtete Stimmen</label>
+    <label style="display:flex;gap:8px;align-items:center"><input id="ab" type="checkbox"> Standbild-Block hinzufügen (nur Clip)</label>
+  </div>
+  <p class="note">Der Block ist künstlich: Alle 8 Clip-Frames sollen zusätzlich allen Original-Sekunden 12 bis 19 gleichen (64 Paare, wie bei einem Standbild). Ohne Gewichtung ist sein Fenster stärker als die echte Diagonale und gewinnt; mit Gewichtung bleibt die echte Diagonale ein Segment mit Versatz +5 s.</p>
   <div class="row" style="align-items:flex-start">
     <div class="col"><span class="note">Zeilen: Anfrage in Sekunden, Spalten: Original in Sekunden. Bernsteinrahmen: gewählte Diagonale.</span><canvas id="ah" role="img" aria-label="Treffer-Heatmap"></canvas></div>
     <div class="col"><span class="note">Treffer je Versatz (Klick wählt den Versatz)</span><canvas id="ahist" role="img" aria-label="Histogramm Treffer je Versatz"></canvas></div>
@@ -198,6 +209,13 @@ footer{max-width:1040px;margin:0 auto;padding:8px 16px 40px;color:var(--muted);f
   <p id="adiag" aria-live="polite"></p>
   <div id="aseg" aria-live="polite"></div>
   <div id="atl"></div>
+  <h3>Gemessen mit Phase 2 (aus der Projekt-Dokumentation)</h3>
+  <div class="scroll"><table><thead><tr><th>Fall</th><th>Vorher</th><th>Jetzt</th></tr></thead><tbody>
+    <tr><td>PAL-Speedup per ffmpeg (115 s)</td><td>4 Segmente</td><td>1 Segment, Tempo ×1,043</td></tr>
+    <tr><td>300 Versätze mit Rauschen/Standbild-Block</td><td>100 von 300 gefunden</td><td>300 von 300 gefunden</td></tr>
+    <tr><td>5·10⁷ Paare</td><td>47 s, 2,5 GB</td><td>18,8 s, 2,0 GB</td></tr>
+    <tr><td>Standbild-Block 1500×1500 neben 100 echten Segmenten</td><td>0 von 100</td><td>100 von 100</td></tr>
+  </tbody></table></div>
   <p class="see"><b>Was siehst du hier?</b> <span id="see5"></span></p>
 </section>
 
@@ -240,39 +258,73 @@ footer{max-width:1040px;margin:0 auto;padding:8px 16px 40px;color:var(--muted);f
       <div class="row" id="spair"></div><p id="sread" aria-live="polite"></p>
     </div>
   </div>
-  <p class="warn"><b>Ehrlich gesagt:</b> Der Zoom des Testvideos ist sich selbst ähnlich. Original gegen Original hat bei 0,90 schon 364 von 380 Paaren abseits der Diagonale, bei 0,97 noch 138. Hebt man die Schwelle auf 0,97, fällt das Re-Encode auf 1 von 20 gefundenen Frames. Wegen dieses Zielkonflikts sind die Schwellen nicht kalibriert; ein Embedding-Index fehlt noch.</p>
-  <p class="see"><b>Was siehst du hier?</b> Es gibt keine Schwelle, die zugleich alle Re-Encode-Frames findet und wenige ungewollte Paare liefert. Probiere 0,90 und 0,97 aus.</p>
+  <p id="sbest" aria-live="polite"></p>
+  <p><b>Neu: Je Anfrage-Frame zählt nur der beste Zielframe.</b> Aus jeder Zeile der Matrix wird höchstens ein Paar, nämlich der Zielframe mit der höchsten Ähnlichkeit (über der Schwelle). Die Matrix oben zeigt weiter alle Paare. Beim selbstähnlichen Zoom-Testvideo, gegen sich selbst bei Schwelle 0,90, ergab das:</p>
+  <div class="scroll"><table><thead><tr><th>Zoom gegen sich selbst, Schwelle 0,90</th><th>Ergebnis</th></tr></thead><tbody>
+    <tr><td>Vorher (alle Paare über der Schwelle)</td><td>364 von 380 mehrdeutige Paare abseits der Diagonale</td></tr>
+    <tr><td>Jetzt (bester Zielframe je Anfrage-Frame)</td><td>1 sauberes Segment (0 bis 19 s, Versatz 0)</td></tr>
+  </tbody></table></div>
+  <p class="warn"><b>Ehrlich gesagt:</b> Die Schwelle 0,90 ist weiter nicht kalibriert; das steht auf echten Daten noch aus. Die Wertebereiche der Testvideos überlappen: Re-Encode 0,88 bis 0,97, Crop 0,94 bis 0,98, Spiegelung 0,97 bis 0,99, fremdes Video 0,65 bis 0,70. Hebt man die Schwelle auf 0,97, fällt das Re-Encode auf 1 von 20 gefundenen Frames. Der beste Treffer je Frame entschärft die Mehrdeutigkeit, ersetzt die Kalibrierung aber nicht. Ein Embedding-Index ist in Arbeit (nächster Abschnitt).</p>
+  <p class="see"><b>Was siehst du hier?</b> Es gibt keine Schwelle, die zugleich alle Re-Encode-Frames findet und wenige ungewollte Paare liefert. Probiere 0,90 und 0,97 aus. Wähle „Original gegen Original“: In der vollen Matrix stehen bei 0,90 viele Kreuze, mit dem besten Zielframe je Zeile bleibt nur die Diagonale.</p>
+</section>
+
+<section id="embindex" aria-labelledby="h-emi">
+  <span class="num">8 · Embedding-Index (in Arbeit)</span>
+  <h2 id="h-emi">Embedding-Index für viele Videos <span class="tag no">Plan, noch nicht fertig</span></h2>
+  <p>Heute vergleicht Oxiframe SigLIP-Embeddings nur zweier Videos per Brute Force. Ein Index über viele Videos ist in Entwicklung und noch nicht Teil des Werkzeugs. Das ist der Plan:</p>
+  <ul class="l">
+    <li><b>Format mit int8-Quantisierung:</b> Ein Vektor (768 Werte) belegt dann 768 Byte je Frame.</li>
+    <li><b>Exakter Scan</b> über alle Vektoren, keine Näherungssuche.</li>
+    <li><b>Der Aufbau dominiert den Aufwand:</b> Das Embedding kostet etwa 0,45 s je Frame auf der CPU, die Suche im Index ist dagegen nicht der Engpass.</li>
+    <li><b>Embedding-Cache:</b> Einmal berechnete Embeddings werden wiederverwendet, damit sich der Aufbau nicht wiederholt.</li>
+  </ul>
+  <div class="row">
+    <div class="col"><label for="ef">Frames im Index (Millionen)</label><input id="ef" type="range" min="0.1" max="10" step="0.1" value="10"><output id="efo" for="ef">10 Mio.</output></div>
+  </div>
+  <div class="grid2">
+    <div class="card"><h3>Speicher (Rechnung)</h3><div class="big" id="esz"></div><div class="note">Frames × 768 Byte</div></div>
+    <div class="card"><h3>Aufbau (Rechnung)</h3><div class="big" id="ecpu"></div><div class="note">Frames × 0,45 s, auf einer CPU</div></div>
+  </div>
+  <p class="note">Beides ist reine Rechnung aus 768 Byte je Frame und 0,45 s je Frame, keine Messung am Index; der Index existiert noch nicht. Mit mehreren Kernen verteilt sich die CPU-Zeit, die Summe bleibt.</p>
+  <p class="see"><b>Was siehst du hier?</b> Bei 10 Mio. Frames sind es etwa 7,7 GB Index, aber etwa 52 CPU-Tage fürs Berechnen der Embeddings. Deshalb ist der Cache wichtiger als die Suche.</p>
 </section>
 
 <section id="vergleich" aria-labelledby="h-vgl">
-  <span class="num">8 · PDQ gegen SigLIP</span>
+  <span class="num">9 · PDQ gegen SigLIP</span>
   <h2 id="h-vgl">Zwei Werkzeuge, zwei Stärken</h2>
   <p>Beide Verfahren wurden auf dieselben Frames angewendet. Die Tabelle zeigt, je Variante gegen das Original (gleiche Sekunde, 20 Frames), die echten Werte.</p>
   <div class="scroll"><table id="vt"></table></div>
   <div class="grid2">
     <div class="card"><h3>PDQ</h3><ul class="l"><li>Schnell, kleiner Index (256 Bit je Frame).</li><li>Stark bei Re-Encode, Skalierung, Kompression.</li><li>Schwach bei Crop und Spiegelung (Distanz um 128, wie bei Fremdmaterial).</li></ul></div>
-    <div class="card"><h3>SigLIP</h3><ul class="l"><li>Etwa 0,45 s pro Frame auf der CPU.</li><li>Hohe Ähnlichkeit auch bei Crop und Spiegelung (Messwerte in der Tabelle).</li><li>Zoom-Videos sind selbstähnlich, Schwelle schwer zu wählen.</li></ul></div>
+    <div class="card"><h3>SigLIP</h3><ul class="l"><li>Etwa 0,45 s pro Frame auf der CPU.</li><li>Hohe Ähnlichkeit auch bei Crop und Spiegelung (Messwerte in der Tabelle).</li><li>Zoom-Videos sind selbstähnlich, Schwelle schwer zu wählen. Zählt je Anfrage-Frame nur der beste Zielframe, gibt der Zoom gegen sich selbst (Schwelle 0,90) 1 sauberes Segment statt 364 von 380 mehrdeutigen Paaren.</li></ul></div>
   </div>
   <p class="see"><b>Was siehst du hier?</b> PDQ trennt Fremdmaterial eindeutig und erkennt Re-Encodes sauber. Die Spiegelung liegt in PDQ bei über 100, in SigLIP bei hoher Ähnlichkeit.</p>
 </section>
 
 <section id="grenzen" aria-labelledby="h-gr">
-  <span class="num">9 · Stand und Grenzen</span>
+  <span class="num">10 · Stand und Grenzen</span>
   <h2 id="h-gr">Was heute nicht klappt</h2>
   <ul class="l">
-    <li><b>Geschwindigkeit ungleich 1</b> wird nicht erkannt (im Test 4 Segmente).</li>
-    <li><b>Mehr als 100 Versätze:</b> je Video gibt es höchstens 100 Hypothesen (im Test 100 von 150 gefunden).</li>
-    <li><b>Mehrfach vorkommende Stelle:</b> gefunden wurde 1 statt 3.</li>
-    <li>Kein Embedding-Index; die SigLIP-Schwellen sind nicht kalibriert.</li>
-    <li>Audio und Whisper fehlen.</li>
-    <li>Getestet wurde nur mit synthetischen Videos von 20 s.</li>
+    <li><b>Mehrfach vorkommende Stelle (F1):</b> Dieselbe Stelle mehrfach im Ziel ergibt 1 statt 3 Segmente, weil ein Anfrage-Frame zu höchstens einem Segment gehört.</li>
+    <li><b>Kurze Geraden mit Tempo ≠ 1:</b> Unter 6 Frames (oder bei zu wenig Vorsprung vor Steigung 1) bleibt es bei Tempo 1.</li>
+    <li><b>Schwellen unkalibriert:</b> Die Alignment-Standardwerte, der Zusammenfass-Abstand und die SigLIP-Schwelle 0,90 sind nicht an echten Daten kalibriert.</li>
+    <li><b>Geschwindigkeit:</b> Das Dekodieren (im C-Pfad von swscale, für bit-gleiche Hashes) ist der Engpass; die Parallelisierung steht aus.</li>
+    <li>Der Embedding-Index ist in Entwicklung (siehe Abschnitt 8); Audio und Whisper fehlen, SigLIP läuft nur auf der CPU.</li>
+    <li>Getestet wurde vor allem mit synthetischen Videos; auf dieser Seite sind es 20 s lange.</li>
   </ul>
+  <h3 style="margin-top:6px">Seit Alignment Phase 2 gelöst</h3>
+  <ul class="l">
+    <li><span class="tag ok">gelöst</span> <b>Tempo ≠ 1:</b> PAL-Speedup per ffmpeg (115 s) ergibt 1 Segment mit Tempo ×1,043 statt 4 Segmenten.</li>
+    <li><span class="tag ok">gelöst</span> <b>Mehr als 100 Versätze:</b> 300 von 300 statt 100 von 300 gefunden.</li>
+    <li><span class="tag ok">gelöst</span> <b>Standbild-Blöcke:</b> Ein Block 1500×1500 neben 100 echten Segmenten stört nicht mehr (100 von 100 statt 0).</li>
+  </ul>
+  <p class="note">Bekannte Grenze der Gewichtung: In seltenen Fällen, etwa bei extremem Rauschen mit hunderten Partnern je Frame, können echte Segmente verschluckt werden.</p>
   <h2 id="selbst" style="margin-top:12px">Selbst ausprobieren</h2>
   <div id="cmds" style="display:flex;flex-direction:column;gap:8px"></div>
   <p class="see"><b>Was siehst du hier?</b> Fünf Befehle decken Vergleich, Index, Suche, Embeddings und Tests ab. Die Kopierfläche markiert den Text, falls der Browser das Kopieren blockiert.</p>
 </section>
 </main>
-<footer>Datenquelle: PDQ-Hashes und SigLIP-Matrizen aus den Testvideos in testdata (Mandelbrot-Zoom, Game of Life), 1 Hash pro Sekunde. Seite ohne Netzwerkzugriff.</footer>
+<footer>Datenquelle: PDQ-Hashes und SigLIP-Matrizen aus den Testvideos in testdata (Mandelbrot-Zoom, Game of Life), 1 Hash pro Sekunde. Seite ohne Netzwerkzugriff. Stand: Dezember 2026.</footer>
 
 <script>
 const D={"h":{"o":["b19b9a9b9a66734c21994c76ccb3b99bb259c3364864b4db699e4b64b42ca499","9b4333196c6464a627998cd3ce669399336c4e36ece472cb27986d24d2f496d9","0e6cb39966f48ce6df99d97bc9661b2d330c2466cc8633cb5a19a4a44ae45ad9","3a18d2ce43936c66c92ea339b5e6b624b25976e6ccd24b8da979dcb429642959","21b9a1fb5f87d6b5d0ecdb199250724623596ec2acc28d1d773998f465a4b509","58e66fcc4b4e785693f8b54a3619b4cee5b9c4895c8618b9eb3199f2268652a9","19cfd3c2d639d0fb1ed1d681629f6ad48f94ec19a9d6f9b00731296261466a2d","8ed681c2e6313df935d6f41444fe25d2dd86d1b9d1269bb036313c2663ce262d","81f4ce6371bde078f98e07268c347fa3c10189b143f3f906f271206667ce667d","0ef1f718e01f399c7c66f8077e710181c38319b7e720822e027136efe68e767d","f9b07900411ff9e7f84088670f713fe1171fd866c224976ebbe9f646808e4671","7c0d38051e641e6c9061de39fe19f3004b1ecffe8be4be6e10c866470cde66f1","9828df30cfe0cf008b98079f041c07841fc6dde69fc0b26fb1c926cf7efc64d1","1e00ae40e7c7f7cff1dc37cfe0ecc0461006906e9b41327d33fd264f64fc46c1","83e7c3e783fc23bd31f029e06c270de4f80799e99b61323933f8360f64f86c81","65f364f0203f71d8307f3863886f8e7f931913799f6022793758264f66e8ec81","fefdfefd3b7c3bff1c411e671c009f3d130033399200e67b261826ce66c04c81","6c377c3b38197a1bfc43cc671e788738871833c392e0867e265c36ce64c6ccd9","e664e6641b0d1f05ce66dfe07f183f18c70ee3c790c69cec265c20ce64c64cdb","8c36dc36399b3bb2c6e2c7f02398239c07ce87c613c698e82678379c64ceccdb"],"r":["b1999a3bda6673886d994c7699b3b999b259c3364864b4db698e4b64b42ca499","9b4331396c64668634999cf3db669399336c4e36ece432cb25986d2492fc96d9","9e66f39166f4ccc6db99d97bcd661b29360c2466c4c623cb5a19a4a44af452d9","7a5852c343916c6ed92fa33994e6b634725976e6ccd24b89ab395cb42d642959","60b9a1ef5f87d6b4d0ecdb1912403a4e23596ec2acd28d1d773998f475a4b509","58e6674c584e7a5695f8b54a3619b4cee5b9cc89589619b9eb3199f2268652a9","99c7d682d639d0fb1e91de8d601f6ad48f94ac19a9d6f9b007312962654e6a2d","87d695d2e6313dd135c6f41405fe25d2dd82d1b9d1269bb07631362663ce262d","41f47c2371bde079798e0e668c347fa3c90189b14377f906e271206667ce667d","1ef1e318c01f3fbc5c67fc076e710181c3a319b6f720802e027136eee68e767d","f9a07900413ffce7e040866f3f713fc1071fd866c224976ebbe9f646808e4671","3c0d18051e6e1e6e9061df397e18f3800b3ecff683e4be6e10c8664f0cde66f1","9d38df20cfe08f00839807b4201c07c69fc6dde69fc1326fb1c9264f7efc64d1","0e00e644e7c7f7dff1dc37cfc06c40461806906f9b41327d33f9264f64fc46d1","83e7c3e783fc31bd31f019e07c270de4f80799799b61323933f8260f64f86c81","64e364f3201b71d9307f1c67886f8e7f931913799f7026393758264f66e0ec81","fffff97d19bd3bbf1c235e670c009f39130033f99200e67f261826ce66c04481","6c367c3b3819fe1bfe621e7206788738871833c396e0867e265c36ce64c6ccd9","e664c7441b8d1f07cf66df601f181f18c70fe3c790e69cec265c20ce64c64cdb","8c325c36399837fac6e287f82398339e07ce87c633c698e82678339e64ceccd3"],"c":["7939694fcf83b4a4d8ae933996e43656725966c68cd2ed8d353908b47564a549","9af143ec5a465a54d1782b5a3759a0cea579edcb9c861d9963b1b8f6208655a9","b8c6d786f42f90bb97f194ab341b56c6c6b14c9988d6b9b8a731515275466a29","8bcfe2c1ee39b9d939d3be14a45f25548d84f439f14691b016313f62614e662d","e6e21fa260b8fcb8718ea63e8eae77b2f80089b103a6bb027a31702667ce667d","07f06603f19f63fc180e7f071c71e98343b31915ff60900e2271226ff6ce667d","ef707900c13f39a6fc62000747711ff1070f99f6e324826e13f1f6e6c68e6671","7000f8013fff9e46a0409f7bff197300ff1e886483e49f6eb9c8664688de6671","381cdc7cdf60df688180c630681cc3940ffe8de69fe0362eb1c926cf3edc64d1","1e009e208f802796339c07dff43ce7c6dd86d8669a41327f33dd264f64fc64d1","8641c647c3fec38f01fc09e749e701e6190799ed9b61333933f8360f64f867c1","cff0e7f363b071b870a138e0c827ce6df00f9179937132393778244f66f86c81","60fff07c307f717d186f1c6f9c6d9f3d130813799e006679761826cf6ec04481","f837d83f391b3d1f7c037c779e388739e318b3039240867f265826ce64c6cc91","f670fe58ba08b600ce44ce681f189f18c708f7c79ec49eec664c34ce64c6ccdb","de46de0739193f03ee62cd30f3183318878ec3c710c69ce0267c379e6cce4cdb","f033e477f09937c8066687cc7399770d9ec69ec6b1c0b0e0a678231c64cfccd3","138dce46de0cf908dc66c8fec19961bf18e61cc613c033f83678661d64cfccd3","d83af099c0f2f19937d28ee737997399f8463843360133303678263d66cfccc3","703266033701ee06720df866f06d633dd0e638653e39e73136f0a67c66cfccc3"],"f":["e4ccce4ccf33261964cc192399e6eccee70c96631d31e18e34cb1e31e179f1cc","8e16664c393131f372ccd9869b33c6cc66391b63b9b1679e72cd387187a1c38c","5b39e6c423a199938ecd8c2c9c33ce786659713391d3649e0f4cf1f11fb10f8c","6f0d071f16c639331c7af66cc0b3e371e70c23b399871ed8fc2c89e178317c0c","75ecf4ae0ad283e185b98e4cc7156713760c3b97f997d8cc226ccda130f1e05c","0db332191c1b2d03c62de01f634ce19bb0ec91dc09d34decf664cc2777d307fc","4c928697836c85ae4fc48bd4374a3f81db81f94cfc83ace552645c3734137f78","db83d497b36468ac6097a14151ab708788d785ec8473cee563646973769b7378","d4a13b7624e8b52dacdb5273d9612af69554dce416e68c53a7247533329b3328","5ba4a24db54a6cc92933ad522b2454d4b6d64ce2a275d77b572463bab3db2328","ace52cd5146aa8b2ad15db325a24eab44a4a89339771c23beebca333dddb1324","2b586d504b334b39c5348a6caa4ca6551e6b9aabdeb1eb3b459d7312598b33a4","cd7d8a659a359a55d6cd52c2554956d14a938ab3ca95e73ae49c739a2ba93184","4b55fb15b292a29aa68b629ab5b995b34dd3c53bce96e62866a8631a33a93384","d2b292b2d6aa36e864a96ca5297258b1ac52ccacce34e76c66ad635a33ad33d4","70b631a5756a248d652a6d36dd3adb2ac64c462cca35776c620d731a33bd39d4","b5398d29446d4e685d55493259555a6c5655664cc755f32c735d739b339511d4","35662d6e6d4c2f4ea11699375b6dd24dd24d6614c7b5d3297309639b3193198c","b3b1b3314e584a50db339a354a4d6a4d925bb692c5b3c9b97329759b3193198e","d96309226c4e6cc693b792a5768d66c9529bd2934693c9bd732d66c9319b198e"],"x":["4b62520b01c5194ca5b4eb2b958e99faf4273d678c9d518c87c7aa6847abdf83","6e4f58ae0c5691c9cd938757472bd3b5d57108a99e1497a32d0f9b7813bba091","3eaf6c6f1b6d9348a0adea0a47e3c38d62fa27b9142cc734bbb772c00213983e","3b260cfe0729956884dc60d024fbc336329b669b224ee5683b86fc606eb3b9bf","83260b5904a5bba618dc3a4934e493321893ec9ab05f8b6ad9c60d98eff79b5f","c902a4dd8b259fc63b3d6819054993025abbec5eb05bdb3e98ce2d986b71869b","a6e0ae9f0bcc534ebb596f0063dccf12589bda6af9a6109f0cea01ea5a7186d2","3aca2e70adef7e623a7d2656675e6d0a810b1066cd8ec87b00ae21a8dbb1b2db","512a4e33e6df33247f092ac6113ef58e580b707e4916dcfb84be09cd7ba2c21a","ba31fe2a650c53446b954ed00334fe8379a9686e6817c05b25fe1ded5bf5a052","b032e5a3f52d1727fa995bd14334f6821d8b7a7eef96247c217a096f03478112","b831e7235125436edb591a619db4b68339ab51ec799ce458d1fa0cee23d8c513","3026ddf30674124afa18bbe1999cb68f38b1c4ed2a1e2d78c6fa5c6647cac519","312631aa8b71d343db499a619903f69714b2f9f92a1cb47cd5da4ce3679da504","a125ad86b553d0c3da582a499a55f2824ca2293d2b2e9478d7fb5eab239de536","83276948504999c34f64be499ac6f2834ea36d1e231e7478d7f95e2f039df036","8716c5c1712959475f141c4418c692c3dea7693e296ef578a6ff122f4399743b","b0066d6c1139d94a5b148ec45ad61a8356c3e53ba97e2d7828f5562f039e67b7","2234bfca6309d94e43238ed548f02a87db43c91ae468f5786abd16adc3bb21f3","672c2a7f9d0d0306572bdcd948e866429b87c49c646a5c7858dc13ade3be7563"],"k":["58e66fcc4b4e785693f8b54a3619b4cee5b9c4895c8618b9eb3199f2268652a9","19cfd3c2d639d0fb1e91d681629f6ad48f94ec19a9d6f9b02731296261466a2d","8ed681c2e6313df935d6f41404fe25d2dd86d1b9d1269bb036313c26e3ce262d","81f4ce6371bde078f98e47268c347fa3c00189b143f3f906f271206667ce667d","0ef1f718c01f399c7c66f8077e711181c38319b7e720822e027136efe68e767d","f9b07900411ff9e7f04088670f713fe1171fd866c224976ebbe9f646888e4671","7c0d18051e641e6c9061df39fe19f3004b1ecffe8be4be6e10c866470cde66f1","9828df30cfe0cf008b9807bf001c07841fc6dde69fc0b26fb1c926cf7efc64d1"],"m":["3a18d2ca43936c66c92ea339b5e6b624b25976e6ccd24b8dab79dcb429642959","21b9a1fb5f87d6b5d0ecdb199250724623596ec2acc28d1d773998f465a4b509","58e66fcc4b4e785693f8b54a3619b4cee5b9c4895c8618b9eb3199f2268652a9","19cfd3c2d639d0fb1e91d681629f6ad48f94ec19a9d6f9b007312b6261466a2d","8ed681c2e6313df935d6f41444fe25d2dd86d1b9d1269bb036313c2663ce262d","81f4ee6371bde078f98e07268c347fa3c10189b143f3d906f271206667ce667d","4b62520b01c5194ca5b4eb2b958e99faf4273d678c9d518c87c7aa6847abdf83","6e4f58ae0c5691c9cd938757472bd3b5d57108a99e1497a32d0f9b7813bba091","3eaf6c6f1b6d9348a0adea0a47e3c38d62fa27b9142cc734bbb772c00213983e","3b260cfe0729956884dc60d024fbc336329b669b224ee5683b86fc606eb3b9bf","83260b5904a5bba618dc3a4934e493321893ec9ab05f8b6ad9c60d98eff79b5f","c902a4dd8b259fc63b3d6819054993025abbec5eb05bdb3e98ce2d986b71869b","9838df30cfe0cf008b8807bf001c07841fc6dde69fc0b26fb1c926cf7efc64d1","1e00ae40e7c7f7cff3dc37cfe0ecc0461006906e9b41327d33f9264f64fc46c1","83e7c3e783f423bd31f829e06c270de4f80799e99b61323933f8360f64f86c81","25f364f0203f71d8307f3863886f8e7f931913799f7022793758264f66e8ec81","fefdfefd3b7c3bff1c411e671c009f3d130033399200e67b261826ce66c04c81","6c37783b38197a1bfc43cc671e788738871833c396e0867e265c36ce64c6ccd9"]},"s":{"o":[[1.0,0.97,0.97,0.97,0.96,0.94,0.93,0.93,0.94,0.94,0.9,0.92,0.91,0.91,0.91,0.91,0.88,0.87,0.88,0.89],[0.97,1.0,0.98,0.98,0.98,0.97,0.96,0.96,0.96,0.96,0.94,0.94,0.93,0.93,0.92,0.92,0.9,0.89,0.89,0.9],[0.97,0.98,1.0,0.98,0.99,0.98,0.97,0.96,0.96,0.97,0.95,0.95,0.94,0.94,0.93,0.93,0.9,0.89,0.9,0.91],[0.97,0.98,0.98,1.0,0.99,0.98,0.97,0.97,0.97,0.97,0.94,0.95,0.94,0.93,0.93,0.93,0.9,0.89,0.9,0.91],[0.96,0.98,0.99,0.99,1.0,0.98,0.98,0.98,0.98,0.98,0.95,0.96,0.95,0.94,0.93,0.93,0.9,0.9,0.9,0.91],[0.94,0.97,0.98,0.98,0.98,1.0,0.98,0.98,0.98,0.98,0.96,0.96,0.96,0.95,0.95,0.94,0.92,0.91,0.91,0.92],[0.93,0.96,0.97,0.97,0.98,0.98,1.0,0.99,0.98,0.98,0.98,0.96,0.96,0.95,0.94,0.93,0.91,0.9,0.9,0.91],[0.93,0.96,0.96,0.97,0.98,0.98,0.99,1.0,0.99,0.99,0.98,0.97,0.96,0.95,0.94,0.94,0.91,0.91,0.91,0.91],[0.94,0.96,0.96,0.97,0.98,0.98,0.98,0.99,1.0,0.99,0.97,0.97,0.98,0.96,0.95,0.95,0.92,0.91,0.92,0.93],[0.94,0.96,0.97,0.97,0.98,0.98,0.98,0.99,0.99,1.0,0.98,0.98,0.98,0.97,0.96,0.96,0.93,0.92,0.93,0.93],[0.9,0.94,0.95,0.94,0.95,0.96,0.98,0.98,0.97,0.98,1.0,0.97,0.96,0.96,0.95,0.94,0.92,0.91,0.91,0.92],[0.92,0.94,0.95,0.95,0.96,0.96,0.96,0.97,0.97,0.98,0.97,1.0,0.97,0.97,0.97,0.96,0.94,0.93,0.93,0.94],[0.91,0.93,0.94,0.94,0.95,0.96,0.96,0.96,0.98,0.98,0.96,0.97,1.0,0.98,0.97,0.97,0.94,0.94,0.94,0.95],[0.91,0.93,0.94,0.93,0.94,0.95,0.95,0.95,0.96,0.97,0.96,0.97,0.98,1.0,0.98,0.99,0.97,0.96,0.97,0.97],[0.91,0.92,0.93,0.93,0.93,0.95,0.94,0.94,0.95,0.96,0.95,0.97,0.97,0.98,1.0,0.98,0.97,0.96,0.97,0.97],[0.91,0.92,0.93,0.93,0.93,0.94,0.93,0.94,0.95,0.96,0.94,0.96,0.97,0.99,0.98,1.0,0.97,0.97,0.97,0.98],[0.88,0.9,0.9,0.9,0.9,0.92,0.91,0.91,0.92,0.93,0.92,0.94,0.94,0.97,0.97,0.97,1.0,0.99,0.97,0.97],[0.87,0.89,0.89,0.89,0.9,0.91,0.9,0.91,0.91,0.92,0.91,0.93,0.94,0.96,0.96,0.97,0.99,1.0,0.97,0.97],[0.88,0.89,0.9,0.9,0.9,0.91,0.9,0.91,0.92,0.93,0.91,0.93,0.94,0.97,0.97,0.97,0.97,0.97,1.0,0.99],[0.89,0.9,0.91,0.91,0.91,0.92,0.91,0.91,0.93,0.93,0.92,0.94,0.95,0.97,0.97,0.98,0.97,0.97,0.99,1.0]],"r":[[0.97,0.96,0.95,0.95,0.95,0.92,0.93,0.91,0.9,0.9,0.91,0.89,0.87,0.88,0.87,0.86,0.87,0.87,0.84,0.85],[0.94,0.94,0.94,0.94,0.94,0.93,0.93,0.92,0.92,0.91,0.93,0.9,0.89,0.88,0.85,0.86,0.87,0.87,0.85,0.85],[0.94,0.93,0.95,0.94,0.95,0.94,0.93,0.93,0.92,0.92,0.94,0.91,0.89,0.89,0.86,0.87,0.88,0.88,0.86,0.85],[0.93,0.94,0.95,0.94,0.95,0.94,0.94,0.94,0.93,0.93,0.94,0.91,0.89,0.9,0.86,0.87,0.89,0.88,0.86,0.86],[0.93,0.93,0.94,0.94,0.95,0.94,0.94,0.94,0.93,0.93,0.95,0.92,0.9,0.9,0.87,0.88,0.89,0.88,0.86,0.86],[0.9,0.9,0.92,0.92,0.93,0.94,0.93,0.94,0.94,0.92,0.94,0.91,0.9,0.89,0.84,0.86,0.89,0.87,0.86,0.85],[0.9,0.9,0.92,0.91,0.92,0.92,0.93,0.94,0.94,0.93,0.95,0.93,0.9,0.9,0.85,0.87,0.89,0.88,0.86,0.86],[0.88,0.88,0.9,0.9,0.91,0.91,0.92,0.94,0.93,0.92,0.95,0.92,0.9,0.9,0.84,0.87,0.89,0.87,0.85,0.85],[0.89,0.89,0.91,0.91,0.92,0.92,0.93,0.94,0.94,0.93,0.95,0.92,0.9,0.9,0.85,0.88,0.89,0.88,0.86,0.86],[0.91,0.91,0.92,0.92,0.93,0.93,0.94,0.94,0.95,0.94,0.96,0.94,0.92,0.92,0.88,0.9,0.91,0.9,0.88,0.88],[0.87,0.87,0.89,0.89,0.9,0.91,0.92,0.93,0.94,0.93,0.96,0.93,0.91,0.91,0.85,0.88,0.9,0.89,0.87,0.87],[0.89,0.89,0.9,0.9,0.91,0.91,0.92,0.93,0.93,0.93,0.96,0.94,0.92,0.92,0.87,0.89,0.91,0.9,0.88,0.88],[0.87,0.87,0.88,0.88,0.89,0.9,0.91,0.91,0.92,0.92,0.94,0.92,0.91,0.91,0.86,0.89,0.91,0.9,0.88,0.88],[0.88,0.88,0.89,0.89,0.9,0.91,0.91,0.92,0.92,0.92,0.94,0.92,0.92,0.93,0.89,0.91,0.93,0.92,0.91,0.91],[0.87,0.87,0.88,0.88,0.89,0.9,0.9,0.91,0.91,0.9,0.93,0.9,0.9,0.91,0.88,0.9,0.92,0.91,0.9,0.9],[0.88,0.88,0.89,0.89,0.9,0.9,0.91,0.91,0.91,0.91,0.93,0.91,0.91,0.92,0.9,0.92,0.94,0.93,0.92,0.92],[0.85,0.84,0.85,0.85,0.86,0.87,0.88,0.89,0.88,0.88,0.9,0.88,0.89,0.89,0.86,0.88,0.91,0.91,0.9,0.9],[0.85,0.84,0.85,0.85,0.85,0.87,0.88,0.88,0.87,0.87,0.9,0.87,0.88,0.88,0.86,0.88,0.91,0.92,0.91,0.9],[0.85,0.86,0.86,0.86,0.87,0.88,0.89,0.89,0.89,0.89,0.9,0.89,0.89,0.91,0.88,0.9,0.94,0.93,0.94,0.93],[0.86,0.86,0.87,0.87,0.88,0.89,0.89,0.89,0.89,0.89,0.91,0.89,0.89,0.91,0.88,0.9,0.93,0.93,0.93,0.93]],"c":[[0.94,0.94,0.95,0.93,0.92,0.92,0.92,0.92,0.93,0.91,0.91,0.92,0.89,0.88,0.88,0.9,0.89,0.88,0.9,0.9],[0.96,0.96,0.97,0.95,0.95,0.95,0.95,0.95,0.94,0.93,0.93,0.93,0.91,0.91,0.9,0.91,0.91,0.92,0.92,0.92],[0.97,0.97,0.97,0.96,0.95,0.95,0.95,0.95,0.95,0.94,0.94,0.93,0.92,0.9,0.9,0.91,0.92,0.91,0.92,0.92],[0.96,0.98,0.98,0.97,0.96,0.96,0.95,0.96,0.95,0.93,0.93,0.94,0.91,0.91,0.9,0.91,0.92,0.91,0.92,0.92],[0.96,0.98,0.98,0.97,0.96,0.96,0.96,0.96,0.96,0.94,0.94,0.94,0.92,0.91,0.9,0.91,0.92,0.91,0.92,0.92],[0.96,0.97,0.97,0.97,0.96,0.96,0.96,0.96,0.94,0.94,0.93,0.94,0.92,0.9,0.91,0.92,0.92,0.92,0.92,0.92],[0.95,0.97,0.97,0.98,0.97,0.97,0.97,0.97,0.96,0.95,0.94,0.94,0.92,0.93,0.9,0.91,0.93,0.92,0.92,0.92],[0.94,0.97,0.97,0.98,0.98,0.98,0.97,0.98,0.96,0.94,0.94,0.94,0.92,0.92,0.91,0.91,0.93,0.92,0.92,0.92],[0.94,0.96,0.97,0.98,0.97,0.98,0.97,0.97,0.96,0.95,0.94,0.95,0.92,0.92,0.91,0.92,0.93,0.93,0.93,0.93],[0.95,0.96,0.98,0.98,0.98,0.98,0.98,0.98,0.97,0.96,0.96,0.96,0.94,0.93,0.92,0.92,0.94,0.93,0.93,0.93],[0.93,0.95,0.96,0.97,0.97,0.97,0.98,0.98,0.96,0.95,0.95,0.95,0.94,0.94,0.92,0.92,0.94,0.93,0.93,0.93],[0.93,0.94,0.96,0.96,0.96,0.97,0.97,0.97,0.96,0.96,0.96,0.96,0.94,0.93,0.93,0.93,0.94,0.94,0.94,0.94],[0.91,0.92,0.95,0.95,0.95,0.95,0.95,0.96,0.96,0.96,0.95,0.97,0.94,0.93,0.93,0.93,0.94,0.94,0.94,0.94],[0.92,0.92,0.94,0.94,0.94,0.95,0.95,0.96,0.96,0.97,0.97,0.98,0.97,0.95,0.96,0.96,0.96,0.96,0.95,0.96],[0.91,0.92,0.93,0.93,0.93,0.94,0.94,0.95,0.94,0.96,0.96,0.98,0.96,0.94,0.96,0.96,0.96,0.96,0.96,0.96],[0.91,0.91,0.93,0.93,0.93,0.93,0.94,0.95,0.94,0.96,0.97,0.98,0.97,0.95,0.96,0.96,0.96,0.96,0.96,0.96],[0.88,0.89,0.9,0.9,0.91,0.92,0.91,0.92,0.91,0.93,0.94,0.96,0.95,0.95,0.97,0.97,0.95,0.96,0.95,0.95],[0.88,0.88,0.9,0.89,0.9,0.91,0.9,0.91,0.91,0.92,0.94,0.95,0.95,0.95,0.98,0.98,0.95,0.96,0.95,0.95],[0.88,0.89,0.9,0.9,0.9,0.91,0.9,0.92,0.91,0.93,0.93,0.96,0.96,0.95,0.97,0.95,0.96,0.95,0.95,0.96],[0.89,0.89,0.9,0.91,0.91,0.91,0.91,0.92,0.91,0.94,0.94,0.97,0.96,0.95,0.97,0.96,0.97,0.97,0.96,0.97]],"f":[[0.99,0.97,0.96,0.97,0.95,0.95,0.93,0.92,0.92,0.93,0.9,0.9,0.91,0.89,0.88,0.89,0.88,0.87,0.87,0.88],[0.96,0.99,0.98,0.98,0.97,0.98,0.96,0.95,0.94,0.95,0.94,0.93,0.93,0.9,0.9,0.91,0.89,0.89,0.88,0.9],[0.96,0.98,0.98,0.98,0.98,0.98,0.96,0.96,0.95,0.96,0.94,0.94,0.94,0.92,0.9,0.91,0.9,0.9,0.89,0.9],[0.96,0.98,0.98,0.99,0.99,0.98,0.98,0.96,0.95,0.97,0.94,0.94,0.94,0.92,0.9,0.91,0.9,0.9,0.9,0.9],[0.96,0.98,0.98,0.99,0.99,0.99,0.98,0.97,0.95,0.97,0.95,0.95,0.95,0.92,0.91,0.92,0.9,0.9,0.89,0.9],[0.93,0.96,0.98,0.98,0.98,0.99,0.98,0.98,0.97,0.98,0.96,0.96,0.95,0.93,0.92,0.93,0.91,0.91,0.91,0.91],[0.92,0.96,0.96,0.97,0.98,0.98,0.98,0.97,0.96,0.98,0.96,0.96,0.95,0.93,0.92,0.92,0.92,0.9,0.9,0.91],[0.91,0.95,0.96,0.96,0.98,0.98,0.99,0.98,0.97,0.99,0.97,0.97,0.96,0.94,0.92,0.93,0.92,0.91,0.91,0.91],[0.92,0.95,0.96,0.97,0.97,0.98,0.99,0.99,0.98,0.99,0.98,0.97,0.97,0.95,0.92,0.94,0.92,0.92,0.92,0.92],[0.93,0.96,0.96,0.97,0.97,0.98,0.98,0.98,0.97,0.99,0.98,0.97,0.98,0.96,0.94,0.95,0.93,0.92,0.92,0.92],[0.89,0.93,0.93,0.94,0.96,0.96,0.97,0.96,0.95,0.98,0.97,0.97,0.96,0.94,0.92,0.93,0.92,0.91,0.91,0.91],[0.91,0.93,0.94,0.95,0.95,0.96,0.96,0.97,0.97,0.98,0.98,0.98,0.98,0.96,0.94,0.95,0.94,0.93,0.93,0.93],[0.89,0.92,0.94,0.94,0.94,0.95,0.96,0.97,0.97,0.98,0.98,0.98,0.99,0.98,0.95,0.96,0.95,0.94,0.94,0.94],[0.9,0.92,0.93,0.94,0.93,0.95,0.95,0.96,0.95,0.97,0.97,0.97,0.98,0.98,0.97,0.98,0.97,0.96,0.96,0.96],[0.89,0.92,0.92,0.93,0.93,0.94,0.94,0.95,0.96,0.96,0.96,0.96,0.97,0.97,0.97,0.98,0.97,0.97,0.96,0.96],[0.9,0.92,0.92,0.93,0.93,0.94,0.93,0.94,0.94,0.95,0.95,0.95,0.97,0.97,0.97,0.99,0.97,0.97,0.97,0.97],[0.86,0.89,0.89,0.9,0.9,0.92,0.91,0.92,0.93,0.92,0.92,0.92,0.94,0.94,0.95,0.96,0.97,0.98,0.97,0.96],[0.86,0.88,0.89,0.9,0.89,0.91,0.91,0.91,0.92,0.92,0.91,0.92,0.94,0.94,0.95,0.96,0.96,0.98,0.97,0.97],[0.86,0.89,0.89,0.9,0.89,0.91,0.91,0.92,0.93,0.92,0.92,0.93,0.95,0.96,0.97,0.98,0.98,0.99,0.99,0.99],[0.87,0.9,0.9,0.91,0.9,0.92,0.91,0.93,0.93,0.93,0.93,0.94,0.95,0.96,0.97,0.98,0.98,0.98,0.99,0.99]],"x":[[0.65,0.69,0.69,0.68,0.71,0.68,0.69,0.71,0.7,0.71,0.69,0.69,0.7,0.69,0.69,0.7,0.72,0.73,0.71,0.7],[0.65,0.68,0.69,0.67,0.7,0.67,0.68,0.7,0.68,0.69,0.68,0.68,0.69,0.68,0.68,0.69,0.7,0.71,0.69,0.69],[0.65,0.68,0.68,0.66,0.69,0.67,0.68,0.7,0.68,0.69,0.68,0.68,0.68,0.68,0.67,0.69,0.7,0.71,0.69,0.68],[0.65,0.68,0.68,0.66,0.69,0.67,0.68,0.7,0.68,0.69,0.68,0.68,0.68,0.68,0.67,0.69,0.7,0.71,0.69,0.69],[0.65,0.68,0.69,0.67,0.7,0.67,0.68,0.7,0.68,0.69,0.68,0.68,0.69,0.68,0.68,0.69,0.7,0.71,0.69,0.69],[0.64,0.67,0.68,0.66,0.69,0.67,0.68,0.69,0.68,0.69,0.68,0.67,0.68,0.68,0.67,0.68,0.7,0.71,0.68,0.68],[0.64,0.67,0.67,0.65,0.68,0.65,0.66,0.68,0.66,0.67,0.67,0.66,0.67,0.66,0.66,0.67,0.68,0.69,0.67,0.67],[0.65,0.67,0.68,0.66,0.69,0.66,0.67,0.69,0.67,0.68,0.67,0.67,0.68,0.67,0.67,0.68,0.69,0.7,0.68,0.68],[0.66,0.68,0.68,0.66,0.69,0.67,0.68,0.7,0.68,0.69,0.68,0.68,0.68,0.68,0.67,0.69,0.7,0.71,0.69,0.69],[0.67,0.69,0.7,0.67,0.7,0.68,0.69,0.7,0.69,0.69,0.69,0.68,0.69,0.68,0.68,0.69,0.7,0.72,0.69,0.69],[0.65,0.67,0.68,0.66,0.68,0.66,0.67,0.68,0.66,0.67,0.67,0.66,0.67,0.66,0.66,0.67,0.68,0.69,0.67,0.67],[0.67,0.68,0.69,0.67,0.7,0.67,0.68,0.7,0.68,0.69,0.68,0.68,0.68,0.68,0.67,0.68,0.7,0.71,0.69,0.68],[0.65,0.66,0.67,0.65,0.68,0.66,0.67,0.69,0.67,0.67,0.67,0.67,0.67,0.67,0.66,0.68,0.69,0.7,0.68,0.67],[0.67,0.68,0.69,0.66,0.7,0.67,0.69,0.7,0.68,0.69,0.68,0.68,0.68,0.68,0.67,0.68,0.7,0.71,0.69,0.68],[0.66,0.68,0.69,0.67,0.7,0.67,0.69,0.7,0.69,0.7,0.68,0.69,0.69,0.68,0.68,0.69,0.7,0.71,0.7,0.69],[0.67,0.68,0.69,0.67,0.7,0.67,0.69,0.7,0.69,0.7,0.68,0.69,0.69,0.69,0.68,0.69,0.7,0.71,0.7,0.69],[0.64,0.66,0.67,0.64,0.68,0.65,0.66,0.67,0.66,0.67,0.66,0.66,0.66,0.66,0.65,0.66,0.68,0.68,0.67,0.67],[0.64,0.66,0.66,0.64,0.68,0.64,0.66,0.67,0.66,0.67,0.65,0.65,0.66,0.65,0.64,0.66,0.67,0.68,0.66,0.66],[0.64,0.66,0.67,0.64,0.69,0.65,0.67,0.68,0.67,0.68,0.66,0.66,0.67,0.67,0.66,0.67,0.68,0.69,0.67,0.67],[0.65,0.66,0.67,0.64,0.69,0.65,0.67,0.68,0.67,0.68,0.66,0.67,0.67,0.67,0.66,0.67,0.68,0.69,0.67,0.67]]}};
@@ -344,7 +396,7 @@ function renderStep(){
   if(stepI===1){box.className='row';box.appendChild(img('o',5));const c=document.createElement('canvas');c.className='hg';c.setAttribute('role','img');box.appendChild(c);drawGrid(c,W.o[5],null,'Hash-Raster Original 5 s');redraws.push(()=>{if(c.isConnected)drawGrid(c,W.o[5],null,'Hash-Raster Original 5 s')})}
   if(stepI===2){box.className='blocks';const h=D.h.o[5];for(let i=0;i<16;i++){const d=document.createElement('div');d.className='blk';d.innerHTML='Block '+(i+1)+'<b>'+h.slice(i*4,i*4+4)+'</b>';box.appendChild(d)}}
   if(stepI===3){box.className='col';for(const k of ['r','c','f','x']){const d=ham(W.o[5],W[k][5]);const e=document.createElement('div');e.innerHTML='<div>'+VN[k]+': <b>'+d+'</b> von 256 <span class="tag '+(d<=31?'ok':'no')+'">'+(d<=31?'ähnlich':'verschieden')+'</span></div><div class="meter">'+meter(d,31)+'</div>';box.appendChild(e)}}
-  if(stepI===4){const r=runAlign('k',31,{tol:2,gap:3,min:3});const s0=r[0];box.innerHTML='<div class="big">'+(s0?('Versatz +'+s0.off+' s, '+s0.matches+' Frames'):'kein Segment')+'</div><p class="note">Clip-Sekunden '+(s0?s0.qs+' bis '+s0.qe+' entsprechen Original-Sekunden '+s0.ts+' bis '+s0.te:'')+'.</p>'}
+  if(stepI===4){const r=runAlign('k',31,{tol:2,gap:3,min:3,weighted:true,block:false});const s0=r[0];box.innerHTML='<div class="big">'+(s0?('Versatz +'+s0.off+' s, '+s0.matches+' Frames'):'kein Segment')+'</div><p class="note">Clip-Sekunden '+(s0?s0.qs+' bis '+s0.qe+' entsprechen Original-Sekunden '+s0.ts+' bis '+s0.te:'')+'.</p>'}
 }
 {const sb=$('steps');STEPS.forEach((s,i)=>{const b=document.createElement('button');b.type='button';b.role='tab';b.id='st'+i;b.textContent=(i+1)+' '+s[0];b.setAttribute('aria-selected',i===0);b.addEventListener('click',()=>{stepI=i;[...sb.children].forEach((x,j)=>x.setAttribute('aria-selected',j===i));renderStep()});sb.appendChild(b)})}
 
@@ -411,16 +463,24 @@ function renderI(){
 }
 ['iq','ir'].forEach(i=>$(i).addEventListener('input',renderI));
 
-/* ---------- 5 Alignment (Port von src/align.rs) ---------- */
+/* ---------- 5 Alignment (Port von src/align.rs, Phase 2: gewichtete Stimmen) ---------- */
+/* Gewicht je Paar: 1/sqrt(deg_q*deg_t); ungewichtet zählt jedes Paar 1 */
+function weights(pairs,weighted){
+  if(!weighted)return pairs.map(()=>1);
+  const dq=new Map(),dt=new Map();
+  pairs.forEach(([q,t])=>{dq.set(q,(dq.get(q)||0)+1);dt.set(t,(dt.get(t)||0)+1)});
+  return pairs.map(([q,t])=>1/Math.sqrt(dq.get(q)*dt.get(t)))}
 function alignPairs(pairs,times,cfg){
-  const p=pairs.map(([q,t])=>[q,t,t-q]).sort((a,b)=>a[2]-b[2]);const used=new Array(p.length).fill(false);const cands=[];
+  const wt=weights(pairs,cfg.weighted);
+  const p=pairs.map(([q,t],i)=>[q,t,t-q,wt[i]]).sort((a,b)=>a[2]-b[2]);const used=new Array(p.length).fill(false);const cands=[];
   const st=[...times].sort((a,b)=>a-b);
-  for(let h=0;h<100;h++){
+  const need=cfg.weighted?0.5*cfg.min:cfg.min; /* Mindest-Gewichtssumme einer Hypothese */
+  for(let h=0;h<10000;h++){ /* Sicherheitsgrenze 10 000 Segmente, keine Grenze von 100 Hypothesen mehr */
     const live=[];for(let i=0;i<p.length;i++)if(!used[i])live.push(i);
     if(live.length<cfg.min)break;
-    let best=[0,0],lo=0;
-    for(let hi=0;hi<live.length;hi++){while(p[live[hi]][2]-p[live[lo]][2]>cfg.tol)lo++;if(hi-lo>best[1]-best[0])best=[lo,hi]}
-    if(best[1]-best[0]+1<cfg.min)break;
+    let best=null,bs=0,lo=0,sum=0;
+    for(let hi=0;hi<live.length;hi++){sum+=p[live[hi]][3];while(p[live[hi]][2]-p[live[lo]][2]>cfg.tol){sum-=p[live[lo]][3];lo++}if(sum>bs+1e-12){bs=sum;best=[lo,hi]}}
+    if(!best||bs<need-1e-9)break;
     const cl=live.slice(best[0],best[1]+1).map(i=>p[i]);live.slice(best[0],best[1]+1).forEach(i=>used[i]=true);
     cl.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
     let start=0;
@@ -433,49 +493,58 @@ function alignPairs(pairs,times,cfg){
       let ts=Infinity,te=-Infinity;
       for(let g=0;g<part.length;){let e=g;while(e<part.length&&part[e][0]===part[g][0])e++;let nb=part[g];for(let k=g;k<e;k++)if(Math.abs(part[k][2]-off)<Math.abs(nb[2]-off))nb=part[k];ts=Math.min(ts,nb[1]);te=Math.max(te,nb[1]);g=e}
       const inr=st.filter(t=>t>=qs&&t<=qe).length;
-      cands.push({qs,qe,ts,te,off,matches:frames.length,density:frames.length/Math.max(inr,frames.length),frames});
+      cands.push({qs,qe,ts,te,off,speed:1,matches:frames.length,density:frames.length/Math.max(inr,frames.length),frames});
     }
   }
   cands.sort((a,b)=>b.matches-a.matches||a.qs-b.qs);
   const claimed=new Set(),kept=[];
   for(const c of cands){const un=c.frames.filter(f=>!claimed.has(f)).length;if(un>=cfg.min&&un*2>c.frames.length){c.frames.forEach(f=>claimed.add(f));kept.push(c)}}
   return kept.sort((a,b)=>a.qs-b.qs)}
+/* Treffer-Paare einer Anfrage gegen das Original; optional mit künstlichem Standbild-Block (Clip-Frames 0 bis 7 gegen Original 12 bis 19) */
+function pairsFor(qk,thr,block){
+  const pairs=[];W[qk].forEach((qw,i)=>W.o.forEach((tw,j)=>{if(ham(qw,tw)<=thr)pairs.push([i,j])}));
+  if(block&&qk==='k'){const have=new Set(pairs.map(p=>p[0]+','+p[1]));for(let i=0;i<8;i++)for(let j=12;j<20;j++)if(!have.has(i+','+j))pairs.push([i,j])}
+  return pairs}
 function runAlign(qk,thr,cfg){
-  const pairs=[],times=[];W[qk].forEach((qw,i)=>{times.push(i);W.o.forEach((tw,j)=>{if(ham(qw,tw)<=thr)pairs.push([i,j])})});
+  const pairs=pairsFor(qk,thr,cfg.block),times=W[qk].map((_,i)=>i);
   return alignPairs(pairs,times,cfg)}
 const aS={q:'k',segs:[],geo:null};
-const CFG={tol:2,gap:3,min:3};
+const CFG={tol:2,gap:3,min:3,weighted:true,block:false};
 const OFFS=[...Array(37).keys()].map(i=>i-17);
 function renderA(){
   const qk=aS.q,thr=+$('at').value,off=+$('ao').value,Q=W[qk].length;
   $('ato').textContent=thr;$('aoo').textContent=(off>0?'+':'')+off+' s';
+  const pairs=pairsFor(qk,thr,CFG.block),wt=weights(pairs,CFG.weighted),ps=new Set(pairs.map(p=>p[0]+','+p[1]));
+  const isHit=(i,j)=>ps.has(i+','+j);
   const Hm=(i,j)=>ham(W[qk][i],W.o[j]);
-  let n=0;for(let i=0;i<Q;i++){const j=i+off;if(j>=0&&j<20&&Hm(i,j)<=thr)n++}
+  let n=0;for(let i=0;i<Q;i++){const j=i+off;if(j>=0&&j<20&&isHit(i,j))n++}
   const cell=qk==='k'?24:22;
-  aS.geo=drawMatrix($('ah'),Q,20,cell,Hm,128,(i,j)=>Hm(i,j)<=thr?1:0,null,(x,L,T)=>{
+  aS.geo=drawMatrix($('ah'),Q,20,cell,Hm,128,(i,j)=>isHit(i,j)?(Hm(i,j)<=thr?1:2):0,null,(x,L,T)=>{
     x.strokeStyle=css('--amber');x.lineWidth=2;
     for(let i=0;i<Q;i++){const j=i+off;if(j>=0&&j<20)x.strokeRect(L+j*cell+1,T+i*cell+1,cell-2,cell-2)}});
-  const hist=OFFS.map(o=>{let c=0;for(let i=0;i<Q;i++){const j=i+o;if(j>=0&&j<20&&Hm(i,j)<=thr)c++}return c});
-  const hc=$('ahist'),bw=14,hh=150,x=setup(hc,OFFS.length*bw+30,hh+34);const mx=Math.max(1,...hist);
-  x.font='11px system-ui';x.fillStyle=css('--muted');x.textAlign='right';x.fillText(mx,26,12);x.fillText(0,26,hh+2);
+  const hist=OFFS.map(()=>0);pairs.forEach(([q,t],k)=>{const idx=t-q+17;if(idx>=0&&idx<OFFS.length)hist[idx]+=wt[k]});
+  const hc=$('ahist'),bw=14,hh=150,x=setup(hc,OFFS.length*bw+30,hh+34);const mx=Math.max(1e-9,...hist);
+  const lab=v=>CFG.weighted?fmt(v,1):String(v);
+  x.font='11px system-ui';x.fillStyle=css('--muted');x.textAlign='right';x.fillText(lab(mx),26,12);x.fillText(0,26,hh+2);
   OFFS.forEach((o,k)=>{const h=hist[k]/mx*(hh-14);const px=30+k*bw;
     x.fillStyle=o===off?css('--amber'):css('--teal');x.fillRect(px+1,hh-h,bw-2,h);
     if(o===off){x.strokeStyle=css('--text');x.lineWidth=1.5;x.strokeRect(px+1,hh-h,bw-2,Math.max(h,2))}
-    if(hist[k]>0&&hist[k]===mx){x.fillStyle=css('--text');x.textAlign='center';x.fillText(hist[k],px+bw/2,hh-h-3)}
+    if(hist[k]>0&&hist[k]===mx){x.fillStyle=css('--text');x.textAlign='center';x.fillText(lab(hist[k]),px+bw/2,hh-h-3)}
     if(o%5===0){x.fillStyle=css('--muted');x.textAlign='center';x.fillText((o>0?'+':'')+o,px+bw/2,hh+14)}});
-  x.fillStyle=css('--muted');x.textAlign='left';x.fillText('Versatz in s',30,hh+30);
-  $('adiag').textContent='Versatz '+(off>0?'+':'')+off+' s: '+n+' Treffer auf dieser Diagonale (von '+Math.max(0,Math.min(Q,20-off)-Math.max(0,-off))+' möglichen Frames). Höchster Balken: '+Math.max(...hist)+' Treffer bei Versatz '+(OFFS[hist.indexOf(Math.max(...hist))]>0?'+':'')+OFFS[hist.indexOf(Math.max(...hist))]+' s.';
-  renderSegs(thr);
+  x.fillStyle=css('--muted');x.textAlign='left';x.fillText(CFG.weighted?'Versatz in s (Höhe: Summe der gewichteten Stimmen)':'Versatz in s (Höhe: Zahl der Paare)',30,hh+30);
+  const top=hist.indexOf(Math.max(...hist));
+  $('adiag').textContent='Versatz '+(off>0?'+':'')+off+' s: '+n+' Treffer auf dieser Diagonale (von '+Math.max(0,Math.min(Q,20-off)-Math.max(0,-off))+' möglichen Frames). Höchster Balken: '+lab(hist[top])+(CFG.weighted?' Stimmgewicht':' Treffer')+' bei Versatz '+(OFFS[top]>0?'+':'')+OFFS[top]+' s.';
+  renderSegs(thr,ps);
 }
-function renderSegs(thr){
+function renderSegs(thr,ps){
   const qk=aS.q,Q=W[qk].length;const segs=runAlign(qk,thr,CFG);aS.segs=segs;
   const h=$('aseg');
-  h.innerHTML=segs.length?'<div class="scroll"><table><thead><tr><th>Segment</th><th>Anfrage</th><th>Ziel (Original)</th><th class="n">Versatz</th><th class="n">Frames</th><th class="n">Dichte</th></tr></thead><tbody>'+segs.map((s,i)=>'<tr><td><b>'+'AB'[i]+'</b></td><td>'+s.qs+' bis '+s.qe+' s</td><td>'+s.ts+' bis '+s.te+' s</td><td class="n">'+(s.off>0?'+':'')+s.off+' s</td><td class="n">'+s.matches+'</td><td class="n">'+Math.round(s.density*100)+' %</td></tr>').join('')+'</tbody></table></div>':'<p class="warn">Kein Segment: weniger als '+CFG.min+' Treffer-Frames in einem Versatzfenster. Erhöhe die Schwelle.</p>';
+  h.innerHTML=segs.length?'<div class="scroll"><table><thead><tr><th>Segment</th><th>Anfrage</th><th>Ziel (Original)</th><th class="n">Versatz</th><th class="n">Tempo</th><th class="n">Frames</th><th class="n">Dichte</th></tr></thead><tbody>'+segs.map((s,i)=>'<tr><td><b>'+'AB'[i]+'</b></td><td>'+s.qs+' bis '+s.qe+' s</td><td>'+s.ts+' bis '+s.te+' s</td><td class="n">'+(s.off>0?'+':'')+s.off+' s</td><td class="n">×'+fmt(s.speed,3)+'</td><td class="n">'+s.matches+'</td><td class="n">'+Math.round(s.density*100)+' %</td></tr>').join('')+'</tbody></table></div>':'<p class="warn">Kein Segment: weniger als '+CFG.min+' Treffer-Frames in einem Versatzfenster. Erhöhe die Schwelle.</p>';
   const tl=$('atl');tl.innerHTML='<h3>Zeitleiste Anfrage</h3>';
-  const sOf=t=>segs.findIndex(s=>t>=s.qs&&t<=s.qe);
   const strip=document.createElement('div');strip.className='strip';strip.style.setProperty('--tw',qk==='k'?'72px':'56px');
   for(let i=0;i<Q;i++){const s=segs.findIndex(s=>{ // Frame gehört zu Segment, wenn er einen Treffer im Versatzfenster hat
-      return W.o.some((tw,j)=>ham(W[qk][i],tw)<=thr&&Math.abs((j-i)-s.off)<=CFG.tol)&&i>=s.qs&&i<=s.qe});
+      let hit=false;for(let j=0;j<20;j++)if(ps.has(i+','+j)&&Math.abs((j-i)-s.off)<=CFG.tol)hit=true;
+      return hit&&i>=s.qs&&i<=s.qe});
     const c=document.createElement('div');c.className='cell'+(s>=0?' on':'');c.appendChild(img(qk,i,'','Anfrage '+i+' s'));
     const b=document.createElement('span');b.className='badge b'+(s>=0?s:2);b.textContent=s>=0?'Segment '+'AB'[s]:'Lücke';c.appendChild(b);
     const l=document.createElement('span');l.textContent=i+' s';c.appendChild(l);strip.appendChild(c)}
@@ -485,9 +554,11 @@ function renderSegs(thr){
   for(let j=0;j<20;j++){const si=segs.findIndex(s=>j>=s.ts&&j<=s.te);const c=document.createElement('div');c.className='cell'+(si>=0?' on':'');c.appendChild(img('o',j,'','Original '+j+' s'));
     const b=document.createElement('span');b.className='badge b'+(si>=0?si:2);b.textContent=si>=0?'Segment '+'AB'[si]:'';c.appendChild(b);const l=document.createElement('span');l.textContent=j+' s';c.appendChild(l);s2.appendChild(c)}
   tl.appendChild(s2);
-  $('see5').textContent=qk==='k'?'Beim Clip zeigt das Histogramm einen klaren Gipfel bei +5 s: ein Segment, 8 Frames, ohne Lücke.':'Die Kompilation hat zwei Gipfel (+3 s und 0 s). Das fremde Stück in der Mitte (Anfrage 6 bis 11 s) bleibt Lücke.';
+  $('see5').textContent=CFG.block&&qk==='k'?(CFG.weighted?'Der Standbild-Block hat 64 Paare, aber jedes zählt nur etwa 1/9. Sein Fenster bleibt schwächer als die echte Diagonale (+5 s); der Block wird nicht zum Segment.':'Ungewichtet zählt der Block 64 Paare. Sein Fenster (Versatz +12 s) schlägt die echte Diagonale, nimmt alle 8 Anfrage-Frames in Anspruch, und das echte Segment geht verloren. Schalte „gewichtete Stimmen“ ein.'):qk==='k'?'Beim Clip zeigt das Histogramm einen klaren Gipfel bei +5 s: ein Segment, 8 Frames, ohne Lücke. Probiere den Standbild-Block aus.':'Die Kompilation hat zwei Gipfel (+3 s und 0 s). Das fremde Stück in der Mitte (Anfrage 6 bis 11 s) bleibt Lücke.';
 }
-radio($('av'),[['k','Clip (Original ab 5 s, 8 s lang)'],['m','Kompilation (Original, Fremd, Original)']],'av','k',v=>{aS.q=v;const s0=runAlign(v,+$('at').value,CFG)[0];$('ao').value=s0?s0.off:0;renderA()});
+radio($('av'),[['k','Clip (Original ab 5 s, 8 s lang)'],['m','Kompilation (Original, Fremd, Original)']],'av','k',v=>{aS.q=v;if(v!=='k'){CFG.block=false;$('ab').checked=false}$('ab').disabled=v!=='k';const s0=runAlign(v,+$('at').value,CFG)[0];$('ao').value=s0?s0.off:0;renderA()});
+$('aw').addEventListener('change',()=>{CFG.weighted=$('aw').checked;renderA()});
+$('ab').addEventListener('change',()=>{CFG.block=$('ab').checked;renderA()});
 ['at','ao'].forEach(i=>$(i).addEventListener('input',renderA));
 $('abest').addEventListener('click',()=>{const s=aS.segs[0];if(s){$('ao').value=s.off;renderA();$('atl').scrollIntoView({block:'nearest'})}});
 $('ahist').addEventListener('click',e=>{const c=$('ahist'),r=c.getBoundingClientRect(),k=c.width/2/r.width;const idx=Math.floor(((e.clientX-r.left)*k-30)/14);if(idx>=0&&idx<OFFS.length){$('ao').value=OFFS[idx];renderA()}});
@@ -513,6 +584,8 @@ function renderG(){
   gG=drawMatrix($('sc'),20,20,22,(i,j)=>1-M[i][j],0.5,(i,j)=>M[i][j]>=t-1e-9?(i===j?1:2):0,gS.sel);
   $('sfound').textContent='Gefundene Frames: '+dg+' von 20';
   $('soff').textContent='Ungewollte Paare abseits: '+off+' von 380';
+  let bd=0,bo=0;for(let i=0;i<20;i++){let bj=0;for(let j=1;j<20;j++)if(M[i][j]>M[i][bj])bj=j;if(M[i][bj]>=t-1e-9){if(bj===i)bd++;else bo++}}
+  $('sbest').innerHTML='<b>Nur bester Zielframe je Zeile:</b> '+(bd+bo)+' Paare, davon '+bd+' auf der Diagonale und '+bo+' abseits (Ähnlichkeiten auf 2 Stellen gerundet, bei Gleichstand gilt der erste Treffer).';
   const [i,j]=gS.sel;const p=$('spair');p.innerHTML='';
   const c1=document.createElement('div');c1.className='card';c1.append('Original '+i+' s',img('o',i));
   const c2=document.createElement('div');c2.className='card';c2.append(VN[v]+' '+j+' s',img(v,j));p.append(c1,c2);
@@ -524,19 +597,28 @@ $('s90').addEventListener('click',()=>{$('st').value=.9;renderG()});$('s97').add
 matrixNav($('sc'),20,20,()=>gG,()=>gS.sel,(i,j)=>{gS.sel=[i,j];renderG()});
 redraws.push(renderG);
 
-/* ---------- 8 Vergleich ---------- */
+/* ---------- 8 Embedding-Index (nur Rechnung, Plan) ---------- */
+function renderE(){
+  const m=+$('ef').value,n=m*1e6;$('efo').textContent=fmt(m,1)+' Mio.';
+  $('esz').textContent=fmt(n*768/1e9,2)+' GB';
+  const s=n*0.45,d=s/86400;
+  $('ecpu').textContent=d>=1?fmt(d,1)+' CPU-Tage':fmt(s/3600,1)+' CPU-Stunden';
+}
+$('ef').addEventListener('input',renderE);renderE();
+
+/* ---------- 9 Vergleich ---------- */
 {const rows=['r','c','f','x'].map(k=>{const ds=W.o.map((w,i)=>ham(w,W[k][i])),ss=W.o.map((w,i)=>D.s[k][i][i]);
   const avg=a=>a.reduce((x,y)=>x+y,0)/a.length;
   return '<tr><td>'+VN[k]+'</td><td class="n">'+Math.min(...ds)+' bis '+Math.max(...ds)+' (Mittel '+fmt(avg(ds),0)+')</td><td>'+(avg(ds)<=31?'ähnlich':'verschieden')+'</td><td class="n">'+fmt(Math.min(...ss),2)+' bis '+fmt(Math.max(...ss),2)+' (Mittel '+fmt(avg(ss),2)+')</td></tr>'});
   $('vt').innerHTML='<thead><tr><th>Variante</th><th class="n">PDQ-Distanz je Frame (von 256)</th><th>PDQ-Urteil (Schwelle 31)</th><th class="n">SigLIP-Ähnlichkeit je Frame</th></tr></thead><tbody>'+rows.join('')+'</tbody>'}
 
-/* ---------- 9 Befehle ---------- */
+/* ---------- 10 Befehle ---------- */
 const CMDS=['oxiframe compare orig.mp4 clip.mp4 --align','oxiframe index build videos.idx *.mp4','oxiframe index query videos.idx clip.mp4 --align','oxiframe embed-compare a.mp4 b.mp4 --model models/siglip --align','scripts/run-tests.sh'];
 CMDS.forEach((c,i)=>{const d=document.createElement('div');d.className='cmd';d.innerHTML='<code id="cmd'+i+'" tabindex="0"></code>';d.firstChild.textContent=c;const b=document.createElement('button');b.type='button';b.className='alt';b.textContent='Kopieren';b.setAttribute('aria-label','Befehl kopieren: '+c);
   b.addEventListener('click',async()=>{const el=d.firstChild;const r=document.createRange();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);try{await navigator.clipboard.writeText(c);b.textContent='Kopiert'}catch(e){b.textContent='Markiert, Strg+C'}setTimeout(()=>b.textContent='Kopieren',1800)});d.appendChild(b);$('cmds').appendChild(d)});
 
 /* ---------- Navigation ---------- */
-const SEC=[['einstieg','Einstieg'],['pdq','PDQ-Hash'],['matrix','Matrix'],['index','Index-Suche'],['alignment','Alignment'],['zeit','Zeitbasis'],['siglip','SigLIP'],['vergleich','PDQ vs. SigLIP'],['grenzen','Grenzen']];
+const SEC=[['einstieg','Einstieg'],['pdq','PDQ-Hash'],['matrix','Matrix'],['index','Index-Suche'],['alignment','Alignment'],['zeit','Zeitbasis'],['siglip','SigLIP'],['embindex','Embedding-Index'],['vergleich','PDQ vs. SigLIP'],['grenzen','Grenzen']];
 SEC.forEach(([id,t])=>{const li=document.createElement('li');li.innerHTML='<a href="#'+id+'">'+t+'</a>';$('nav').appendChild(li)});
 const io=new IntersectionObserver(es=>{es.forEach(e=>{if(e.isIntersecting)document.querySelectorAll('nav a').forEach(a=>a.setAttribute('aria-current',a.getAttribute('href')==='#'+e.target.id))})},{rootMargin:'-40% 0px -55% 0px'});
 SEC.forEach(([id])=>io.observe($(id)));
