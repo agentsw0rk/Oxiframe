@@ -547,3 +547,11 @@ cargo run --release --example phase_window -- testdata/corpus-q02 $C/films-1s-au
 
 `scripts/run-eval.sh --index-seconds 1.0` baut den Index unter `films-aus.idx` (Namenskollision mit dem 0,2-s-Index, deshalb hier
 der direkte Aufruf). Die Filmpfade (`testdata/blender/...`) stehen in `films.tsv`.
+
+## 12. Schalter `--query-seconds-per-hash`
+
+Folge aus Abschnitt 11: Der globale Schalter `--query-seconds-per-hash <s>` tastet nur das Anfragevideo ab (`compare`: erstes Video,
+`index query`); Standard ist der Wert von `--seconds-per-hash`. Beispiel für einen 1-s-Index: `oxiframe --query-seconds-per-hash 0.2
+index query db.idx clip.mp4 --align`. Nicht betroffen sind `index build` und die Embedding-Befehle. Test: `tests/query_sampling.rs`.
+`max_gap`: Das Alignment-Raster der dichten Anfrage (`eval-1s-B`, Abschnitt 11) zeigt weiterhin die Standardkonfiguration
+(Toleranz 2, `max_gap` 5, `min_matches` 3: Recall 0,566) als beste oder gleichwertige Wahl; `min_matches` 2 bringt +0,001, 5 bringt −0,010.

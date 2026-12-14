@@ -19,6 +19,12 @@ struct Cli {
     #[arg(long, global = true, default_value_t = 1.0)]
     seconds_per_hash: f64,
 
+    /// Abstand der gehashten Frames nur für das Anfragevideo (`compare`: erstes Video, `index query`).
+    /// Standard: wie `--seconds-per-hash`. Eine dichtere Anfrage als der Index (z. B. 0,2 bei einem 1-s-Index)
+    /// erhöht die Trefferquote, weil jeder Indexframe einen zeitnahen Anfrageframe findet (docs/kalibrierung.md, Abschnitt 11).
+    #[arg(long, global = true)]
+    query_seconds_per_hash: Option<f64>,
+
     /// Vor dem Hashen auf N x N Pixel skalieren (Standard: Originalgröße)
     #[arg(long, global = true)]
     downsample: Option<u32>,
@@ -231,13 +237,19 @@ fn main() -> Result<()> {
         seconds_per_hash: cli.seconds_per_hash,
         downsample: cli.downsample.map(|n| (n, n)),
     };
-    let hash = |video: &PathBuf| -> Result<_> {
+    let query_sampling = Sampling {
+        seconds_per_hash: cli.query_seconds_per_hash.unwrap_or(cli.seconds_per_hash),
+        ..sampling
+    };
+    let hash_with = |video: &PathBuf, sampling: Sampling| -> Result<_> {
         let mut frames = hash_video(video, sampling)?;
         if let Some(d) = cli.merge_distance {
             frames = merge_similar(&frames, d);
         }
         Ok(frames)
     };
+    let hash = |video: &PathBuf| hash_with(video, sampling);
+    let hash_query = |video: &PathBuf| hash_with(video, query_sampling);
     let config = |m: &MatchArgs| MatchConfig {
         max_distance: m.max_distance,
         min_quality: m.min_quality,
@@ -260,7 +272,7 @@ fn main() -> Result<()> {
             matching,
             align: align_args,
         } => {
-            let (query_frames, target_frames) = (hash(query)?, hash(target)?);
+            let (query_frames, target_frames) = (hash_query(query)?, hash(target)?);
             let result = compare(&query_frames, &target_frames, config(matching))
                 .context("keine Frames mit ausreichender Qualität")?;
             println!("Query in Target: {:.1} %", result.query_in_target * 100.0);
@@ -354,7 +366,7 @@ fn main() -> Result<()> {
             if !index.has_pts_time_base() {
                 eprintln!("Warnung: Index mit Zeitbasis Frame/Rate; bei VFR-Material neu bauen");
             }
-            let frames = hash(video)?;
+            let frames = hash_query(video)?;
             let matches = if align_args.align {
                 index.query_video_aligned(
                     &frames,
