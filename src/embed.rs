@@ -138,7 +138,8 @@ pub struct EmbeddingComparison {
     pub query_in_target: f64,
     /// Anteil der Ziel-Frames mit einem ähnlichen Anfrage-Frame.
     pub target_in_query: f64,
-    /// `(Anfrage-Zeit, Ziel-Zeit)` aller Paare mit Ähnlichkeit ≥ Schwelle.
+    /// `(Anfrage-Zeit, Ziel-Zeit)`: je Anfrage-Frame der beste Zielframe, falls
+    /// seine Ähnlichkeit ≥ Schwelle ist (höchstens ein Paar je Anfrage-Frame).
     pub pairs: Vec<(f64, f64)>,
 }
 
@@ -151,18 +152,29 @@ pub fn compare_embeddings(
     if query.is_empty() || target.is_empty() {
         return None;
     }
-    let mut query_hit = vec![false; query.len()];
-    let mut target_hit = vec![false; target.len()];
-    let mut pairs = Vec::new();
-    for (i, q) in query.iter().enumerate() {
-        for (j, t) in target.iter().enumerate() {
-            if similarity(&q.vector, &t.vector) >= threshold {
-                query_hit[i] = true;
-                target_hit[j] = true;
-                pairs.push((q.seconds, t.seconds));
-            }
-        }
-    }
+    // Nur der beste Treffer je Frame zählt: ein Frame, der vielen Zielframes
+    // ähnelt (selbstähnliches Material), erzeugt so ein Paar statt Dutzender.
+    let best = |from: &[FrameEmbedding], to: &[FrameEmbedding]| -> Vec<Option<usize>> {
+        from.iter()
+            .map(|f| {
+                let (j, s) = to
+                    .iter()
+                    .enumerate()
+                    .map(|(j, t)| (j, similarity(&f.vector, &t.vector)))
+                    .fold((0, f32::NEG_INFINITY), |a, b| if b.1 > a.1 { b } else { a });
+                (s >= threshold).then_some(j)
+            })
+            .collect()
+    };
+    let q_best = best(query, target);
+    let t_best = best(target, query);
+    let pairs = q_best
+        .iter()
+        .enumerate()
+        .filter_map(|(i, j)| j.map(|j| (query[i].seconds, target[j].seconds)))
+        .collect();
+    let query_hit: Vec<bool> = q_best.iter().map(|b| b.is_some()).collect();
+    let target_hit: Vec<bool> = t_best.iter().map(|b| b.is_some()).collect();
     let share = |hits: &[bool]| hits.iter().filter(|&&h| h).count() as f64 / hits.len() as f64;
     Some(EmbeddingComparison {
         query_in_target: share(&query_hit),
@@ -205,10 +217,23 @@ mod tests {
         assert!((result.target_in_query - 1.0 / 3.0).abs() < 1e-9);
 
         let loose = compare_embeddings(&query, &target, 0.5).unwrap();
-        assert_eq!(loose.pairs, vec![(0.0, 10.0), (0.0, 11.0), (1.0, 11.0)]);
+        assert_eq!(loose.pairs, vec![(0.0, 10.0), (1.0, 11.0)]);
         assert!((loose.query_in_target - 1.0).abs() < 1e-9);
 
         assert!(compare_embeddings(&[], &target, 0.9).is_none());
         assert!(compare_embeddings(&query, &[], 0.9).is_none());
+    }
+
+    #[test]
+    fn only_best_hit_per_query_frame() {
+        let query = [frame(0.0, [1.0, 0.0])];
+        let target = [
+            frame(5.0, [0.95, 0.312]),
+            frame(6.0, [1.0, 0.0]),
+            frame(7.0, [0.99, 0.141]),
+        ];
+        let r = compare_embeddings(&query, &target, 0.9).unwrap();
+        assert_eq!(r.pairs, vec![(0.0, 6.0)]);
+        assert!((r.target_in_query - 1.0).abs() < 1e-9);
     }
 }

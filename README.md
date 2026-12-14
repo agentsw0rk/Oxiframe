@@ -46,6 +46,12 @@ OXIFRAME_MODEL_DIR=models/siglip cargo run --release -- embed-compare <query> <t
 OXIFRAME_SIGLIP_DIR=models/siglip cargo test --release --test embed
 ```
 
+## Präsentation
+
+Eine interaktive Erklärseite (ohne Netz lauffähig, eigenständig) liegt in `docs/praesentation/`: `index.html` im Browser
+öffnen. Sie zeigt echte Hashes, Matrizen und Standbilder aus den Testvideos und enthält eine JS-Nachbildung von
+`align_pairs` zum Ausprobieren (Stand: vor Alignment Phase 2).
+
 ## Tests ausführen
 
 `scripts/run-tests.sh` führt die Prüfungen stufenweise aus, schreibt je Stufe ein Log nach `/tmp/oxiframe-tests`
@@ -200,6 +206,7 @@ verändert wurden.
 **Embeddings (SigLIP, `src/embed.rs`):** Gemessen auf CPU, etwa 0,45 s pro Frame, mit synthetischen Testvideos.
 Ähnlichkeit zum Original: Re-Encode 0,92–0,97, Crop 0,94–0,97, Spiegelung 0,98–0,99, fremdes Video 0,65–0,69.
 Crop und Spiegelung werden damit gefunden, die PDQ erkennt sie nicht.
+Je Anfrage-Frame zählt nur der beste Zielframe (höchstens ein Paar je Frame); `target_in_query` gilt analog je Zielframe.
 
 Noch offen:
 
@@ -217,7 +224,6 @@ Noch offen:
   Obergrenze, nur 100 von 300 gefunden) 1,2 s, 10,9 s und 47 s (2,5 GB). Index mit 36 Mio. Hashes: Aufbau 17 s (Spitze 6,6 GB RAM), Speichern 11–64 s (Platte),
   Datei 4,4 GB (128 Byte je Frame), Laden per mmap 19 ms, Anfrage Radius 31 im Mittel 14–41 ms (warm) bis 118–149 ms (kalt).
 - Parallelisierung (Dekodieren im C-Pfad ist der Engpass)
-- Die Schwelle 0,90 ist nicht kalibriert. Bei sehr selbstähnlichem Material (Zoom-Testvideo) entstehen bei niedriger
-  Schwelle mehrdeutige Paare, und das Alignment liefert falsche Versätze (bei 0,97 stimmt es: Clip +5 s). Geplant: nur
-  der beste Treffer je Anfrage-Frame.
+- Die Schwelle 0,90 ist nicht kalibriert (Kalibrierung auf echten Daten steht aus). Der beste Treffer je Anfrage-Frame
+  entschärft die Mehrdeutigkeit bei selbstähnlichem Material (Zoom-Testvideo), ersetzt die Kalibrierung aber nicht.
 - Noch kein Embedding-Index, nur Brute-Force-Vergleich zweier Videos. Nur CPU, Audio-Embeddings und Whisper fehlen noch.

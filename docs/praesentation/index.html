@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oxiframe interaktiv erklärt</title>
+<meta name="claude:search" content="Interaktive deutschsprachige Erklärseite zum Rust-Werkzeug Oxiframe, das Videos anhand von PDQ-Hashes und SigLIP-Embeddings als gleichen Inhalt erkennt und zeitlich ausrichtet. Man verschiebt Regler, wählt Videovarianten und Frames, sieht Hash-Raster, Ähnlichkeitsmatrizen, Index-Suche und Alignment. Dunkle und helle Darstellung, Standbilder aus Testvideos.">
+<style>
+/* Layout: feste Abschnittsleiste oben, darunter eine Lesespalte mit Karten je Abschnitt. Palette: Tinte, Türkis, Bernstein. */
+:root{
+  --bg:#F3F7F6; --surface:#FFFFFF; --surface2:#E6EEEC; --line:#C3D2CF;
+  --text:#0F1A24; --muted:#44545F;
+  --teal:#0E8A71; --teal-text:#0A6D59; --on-teal:#FFFFFF;
+  --amber:#B86A00; --amber-text:#8A4F00; --focus:#0B57D0;
+  --font:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0F1A24; --surface:#16242F; --surface2:#1F3240; --line:#34495A;
+  --text:#E8F0F2; --muted:#A5B8C2;
+  --teal:#3FD9B4; --teal-text:#3FD9B4; --on-teal:#0F1A24;
+  --amber:#FFB454; --amber-text:#FFB454; --focus:#8AB4FF; color-scheme:dark;}}
+:root[data-theme="dark"]{
+  --bg:#0F1A24; --surface:#16242F; --surface2:#1F3240; --line:#34495A;
+  --text:#E8F0F2; --muted:#A5B8C2;
+  --teal:#3FD9B4; --teal-text:#3FD9B4; --on-teal:#0F1A24;
+  --amber:#FFB454; --amber-text:#FFB454; --focus:#8AB4FF; color-scheme:dark;}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:64px}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 var(--font)}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+nav{position:sticky;top:0;z-index:10;background:var(--bg);border-bottom:1px solid var(--line)}
+nav ul{list-style:none;margin:0;padding:8px 16px;display:flex;gap:6px;overflow-x:auto;max-width:1040px;margin-inline:auto}
+nav a{display:block;white-space:nowrap;padding:6px 10px;border-radius:8px;color:var(--text);text-decoration:none;font-size:14px;border:1px solid transparent}
+nav a:hover{background:var(--surface2)}
+nav a[aria-current="true"]{border-color:var(--teal);color:var(--teal-text);font-weight:600}
+header,main{max-width:1040px;margin-inline:auto;padding-inline:16px}
+header{padding-top:28px}
+h1{font-size:clamp(28px,5vw,40px);line-height:1.15;margin:0 0 8px;text-wrap:balance}
+h2{font-size:clamp(21px,3.4vw,27px);margin:0 0 6px;text-wrap:balance}
+h3{font-size:16px;margin:0 0 6px}
+p{margin:0 0 10px;max-width:72ch}
+.lead{font-size:18px;color:var(--muted)}
+section{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:20px;margin:18px 0;display:flex;flex-direction:column;gap:12px;min-width:0}
+.num{font-family:var(--mono);color:var(--teal-text);font-size:13px;letter-spacing:.04em}
+.see{border-left:4px solid var(--teal);background:var(--surface2);padding:8px 12px;border-radius:0 8px 8px 0;max-width:80ch}
+.see b{color:var(--teal-text)}
+.row{display:flex;flex-wrap:wrap;gap:14px 20px;align-items:flex-end}
+.col{display:flex;flex-direction:column;gap:4px;min-width:0}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:16px}
+label,legend{font-size:14px;font-weight:600}
+fieldset{border:0;padding:0;margin:0;min-width:0}
+.seg{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.seg label{font-weight:500;position:relative}
+.seg input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0;cursor:pointer}
+.seg span{display:block;padding:7px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:14px}
+.seg input:checked+span{background:var(--text);color:var(--bg);border-color:var(--text)}
+.seg input:focus-visible+span{outline:3px solid var(--focus);outline-offset:2px}
+button{font:inherit;font-size:14px;padding:8px 14px;border-radius:8px;border:1px solid var(--teal);background:var(--teal);color:var(--on-teal);cursor:pointer;font-weight:600}
+button.alt{background:var(--bg);color:var(--text);border-color:var(--line)}
+button:hover{filter:brightness(1.07)}
+input[type=range]{width:260px;max-width:100%;accent-color:var(--teal)}
+output{font-family:var(--mono);font-size:14px;color:var(--teal-text);font-weight:600}
+img.fr{display:block;width:100%;max-width:192px;height:auto;border-radius:6px;border:1px solid var(--line);background:var(--surface2);aspect-ratio:16/9}
+.card{border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--bg);display:flex;flex-direction:column;gap:6px;min-width:0}
+canvas{max-width:100%;height:auto;display:block;border-radius:6px}
+canvas.hg{width:256px}
+.mono{font-family:var(--mono);font-size:13px;word-break:break-all}
+.big{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums}
+.meter{position:relative;height:22px;background:var(--surface2);border-radius:6px;border:1px solid var(--line);max-width:560px}
+.meter i{position:absolute;left:0;top:0;bottom:0;border-radius:5px 0 0 5px}
+.meter i.ok{background:var(--teal)}
+.meter i.no{background:var(--amber);background-image:repeating-linear-gradient(135deg,transparent 0 6px,rgba(0,0,0,.25) 6px 9px)}
+.meter u{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--text);text-decoration:none}
+.scale{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);max-width:560px}
+.tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:13px;font-weight:600;border:1px solid}
+.tag.ok{border-color:var(--teal);color:var(--teal-text)}
+.tag.no{border-color:var(--amber);color:var(--amber-text);border-style:dashed}
+.scroll{overflow-x:auto;max-width:100%}
+table{border-collapse:collapse;font-size:14px;min-width:420px}
+th,td{border:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
+th{background:var(--surface2)}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.steps{display:flex;flex-wrap:wrap;gap:6px}
+.steps button{background:var(--bg);color:var(--text);border-color:var(--line)}
+.steps button[aria-selected="true"]{background:var(--text);color:var(--bg);border-color:var(--text)}
+.strip{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px}
+.strip .cell{flex:0 0 auto;font-size:12px;text-align:center;position:relative}
+.strip img{width:var(--tw,64px);height:auto;border-radius:4px;display:block;border:2px solid var(--line)}
+.strip .cell.on img{border-color:var(--teal);border-width:3px}
+.badge{display:block;font-weight:700;font-size:12px;min-height:16px}
+.badge.b0{color:var(--teal-text)}.badge.b1{color:var(--amber-text)}.badge.b2{color:var(--text)}
+.hit{display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:center;border-bottom:1px solid var(--line);padding:6px 0}
+.hit img{width:72px}
+.cmd{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.cmd code{flex:1 1 280px;background:var(--surface2);padding:8px 10px;border-radius:8px;font:13px var(--mono);overflow-x:auto;white-space:nowrap}
+ul.l{margin:0;padding-left:20px;max-width:75ch}
+ul.l li{margin:4px 0}
+.blocks{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:6px;max-width:760px}
+.blk{border:1px solid var(--line);border-radius:6px;padding:4px 6px;font-size:12px;background:var(--bg)}
+.blk b{font:600 14px var(--mono);display:block}
+.note{font-size:14px;color:var(--muted);max-width:75ch}
+.warn{border:1px dashed var(--amber);border-radius:8px;padding:8px 12px;max-width:80ch}
+footer{max-width:1040px;margin:0 auto;padding:8px 16px 40px;color:var(--muted);font-size:14px}
+</style>
+</head>
+<body>
+<nav aria-label="Abschnitte"><ul id="nav"></ul></nav>
+<header>
+  <h1>Oxiframe interaktiv erklärt</h1>
+  <p class="lead">Oxiframe findet in Videos gleichen Inhalt, auch nach Re-Encode, Schnitt oder Kompilation, und sagt, an welcher Stelle er vorkommt. Alle Regler, Matrizen und Suchen auf dieser Seite rechnen im Browser mit den echten Hashes der Testvideos (je 20 s, ein Hash pro Sekunde).</p>
+</header>
+<main>
+
+<section id="einstieg" aria-labelledby="h-einstieg">
+  <span class="num">1 · Einstieg</span>
+  <h2 id="h-einstieg">Dasselbe Video, anders verpackt</h2>
+  <p>Ein Video kann neu kodiert, beschnitten, gespiegelt oder in eine Kompilation geschnitten sein. Oxiframe beantwortet zwei Fragen: Ist es derselbe Inhalt? Und an welcher Stelle? Dafür läuft jedes Video durch fünf Schritte. Wähle einen Schritt.</p>
+  <div class="steps" role="tablist" aria-label="Pipeline-Schritte" id="steps"></div>
+  <div id="stepbody" role="tabpanel" aria-live="polite" tabindex="0"></div>
+  <p class="see"><b>Was siehst du hier?</b> <span id="see1"></span></p>
+</section>
+
+<section id="pdq" aria-labelledby="h-pdq">
+  <span class="num">2 · PDQ-Hash-Explorer</span>
+  <h2 id="h-pdq">Ein Bild wird zu 256 Bit</h2>
+  <p>PDQ verkleinert ein Bild auf 64×64 Graustufen, wendet eine DCT an und behält 256 Bit. Zwei Bilder gelten als ähnlich, wenn sich höchstens 31 dieser Bits unterscheiden (Hamming-Distanz). Frames mit Qualität unter 50 werden ignoriert.</p>
+  <fieldset><legend>Vergleichsvideo</legend><div class="seg" id="pv"></div></fieldset>
+  <div class="row">
+    <div class="col"><label for="pa">Sekunde im Original</label><input id="pa" type="range" min="0" max="19" value="5"><output id="pao" for="pa">5 s</output></div>
+    <div class="col"><label for="pb">Sekunde im Vergleichsvideo</label><input id="pb" type="range" min="0" max="19" value="5"><output id="pbo" for="pb">5 s</output></div>
+    <div class="col"><label for="pt">Schwelle (Distanz höchstens)</label><input id="pt" type="range" min="0" max="128" value="31"><output id="pto" for="pt">31</output></div>
+  </div>
+  <div class="grid2">
+    <div class="card"><h3>Original</h3><img id="pia" class="fr" alt="Frame des Originals"><canvas id="pga" class="hg" role="img"></canvas></div>
+    <div class="card"><h3 id="pbt">Vergleich</h3><img id="pib" class="fr" alt="Frame des Vergleichsvideos"><canvas id="pgb" class="hg" role="img"></canvas></div>
+  </div>
+  <p class="note">Im rechten Raster sind abweichende Bits mit Bernsteinrahmen und Kreuz markiert. Gefüllte Zellen sind gesetzte Bits.</p>
+  <div aria-live="polite">
+    <div class="big" id="pd"></div>
+    <div class="meter" id="pm"></div>
+    <div class="scale"><span>0</span><span>Zufall ≈ 128</span><span>256</span></div>
+    <p id="pverdict" style="margin-top:8px"></p>
+  </div>
+  <p class="see"><b>Was siehst du hier?</b> Gleiche Sekunde im Re-Encode: wenige Bits kippen (etwa 8 bis 22 von 256). Bei Crop, Spiegelung und Fremd liegt die Distanz bei 100 und mehr, also im Bereich zufälliger Bilder.</p>
+</section>
+
+<section id="matrix" aria-labelledby="h-matrix">
+  <span class="num">3 · Ähnlichkeitsmatrix (PDQ)</span>
+  <h2 id="h-matrix">Jeder Original-Frame gegen jeden Frame der Variante</h2>
+  <p>Zeile i ist die Sekunde i des Originals, Spalte j die Sekunde j der Variante. Ein türkises Feld mit Punkt ist ein Treffer (Distanz höchstens die Schwelle). Echte Kopien zeigen eine Diagonale.</p>
+  <fieldset><legend>Variante</legend><div class="seg" id="mv"></div></fieldset>
+  <div class="col"><label for="mt">Schwelle</label><input id="mt" type="range" min="0" max="128" value="31"><output id="mto" for="mt">31</output></div>
+  <div class="row" style="align-items:flex-start">
+    <div class="col"><canvas id="mc" tabindex="0" role="img" aria-label="Matrix, Pfeiltasten wählen ein Feld, Klick wählt ebenfalls"></canvas><span class="note">Treffer auf der Diagonale: Punkt, abseits: Kreuz.</span></div>
+    <div class="col" style="flex:1 1 260px">
+      <div class="row" id="mpair"></div>
+      <p id="mread" aria-live="polite"></p>
+      <p id="msum" aria-live="polite"></p>
+    </div>
+  </div>
+  <p class="see"><b>Was siehst du hier?</b> Beim Re-Encode liegen die Treffer auf der Diagonale. Bei Crop, Spiegelung und Fremd gibt es bei Schwelle 31 kein Muster; erst bei hoher Schwelle füllt sich die Matrix zufällig.</p>
+</section>
+
+<section id="index" aria-labelledby="h-index">
+  <span class="num">4 · Index-Suche</span>
+  <h2 id="h-index">Multi-Index-Hashing statt alles vergleichen</h2>
+  <p>Der Index teilt jeden Hash in 16 Blöcke zu je 16 Bit. Liegt ein Treffer höchstens r Bit entfernt, muss mindestens ein Block höchstens ⌊r/16⌋ Bit abweichen (Schubfachprinzip: 16 Blöcke, die alle mehr abweichen, ergäben mehr als r Bit). Der Index sucht also nur Blöcke mit kleinem Block-Radius. Das trägt bis Radius 47 (Block-Radius höchstens 2). Darüber scannt Oxiframe linear.</p>
+  <div class="row">
+    <div class="col"><label for="iq">Abfrage-Frame aus dem Clip (Sekunde)</label><input id="iq" type="range" min="0" max="7" value="2"><output id="iqo" for="iq">2 s</output></div>
+    <div class="col"><label for="ir">Radius</label><input id="ir" type="range" min="0" max="64" value="31"><output id="iro" for="ir">31</output></div>
+  </div>
+  <div class="row" style="align-items:flex-start">
+    <div class="card"><h3>Abfrage</h3><img id="iimg" class="fr" alt="Abfrage-Frame"><span class="mono" id="ihash"></span></div>
+    <div class="col" style="flex:1 1 300px"><h3>16 Blöcke der Abfrage</h3><div class="blocks" id="iblocks"></div></div>
+  </div>
+  <p id="isum" aria-live="polite"></p>
+  <div id="ihits"></div>
+  <p class="see"><b>Was siehst du hier?</b> Der Clip ist das Original ab Sekunde 5. Frame i trifft deshalb Original i+5, dazu das Re-Encode und die Kompilation. Treffer außerhalb des Originals und des Re-Encodes tauchen erst bei sehr großem Radius auf.</p>
+</section>
+
+<section id="alignment" aria-labelledby="h-align">
+  <span class="num">5 · Alignment</span>
+  <h2 id="h-align">Wo im Original liegt der Clip?</h2>
+  <p>Jedes Treffer-Paar (Anfragezeit, Zielzeit) stimmt für einen Versatz Ziel minus Anfrage, gerechnet in Sekunden. Das Fenster von 2 s Breite mit den meisten Paaren ist eine Hypothese. Ihre Paare werden an Lücken über 3 s getrennt; ein Segment braucht mindestens 3 Treffer-Frames. Ein Anfrage-Frame gehört zu höchstens einem Segment.</p>
+  <fieldset><legend>Anfrage (gegen das Original)</legend><div class="seg" id="av"></div></fieldset>
+  <div class="row">
+    <div class="col"><label for="at">Schwelle</label><input id="at" type="range" min="0" max="128" value="31"><output id="ato" for="at">31</output></div>
+    <div class="col"><label for="ao">Versatz (Ziel minus Anfrage)</label><input id="ao" type="range" min="-17" max="19" value="5"><output id="aoo" for="ao">+5 s</output></div>
+    <button id="abest" type="button">Beste Ausrichtung</button>
+  </div>
+  <div class="row" style="align-items:flex-start">
+    <div class="col"><span class="note">Zeilen: Anfrage in Sekunden, Spalten: Original in Sekunden. Bernsteinrahmen: gewählte Diagonale.</span><canvas id="ah" role="img" aria-label="Treffer-Heatmap"></canvas></div>
+    <div class="col"><span class="note">Treffer je Versatz (Klick wählt den Versatz)</span><canvas id="ahist" role="img" aria-label="Histogramm Treffer je Versatz"></canvas></div>
+  </div>
+  <p id="adiag" aria-live="polite"></p>
+  <div id="aseg" aria-live="polite"></div>
+  <div id="atl"></div>
+  <p class="see"><b>Was siehst du hier?</b> <span id="see5"></span></p>
+</section>
+
+<section id="zeit" aria-labelledby="h-zeit">
+  <span class="num">6 · Zeitbasis</span>
+  <h2 id="h-zeit">Echte Zeitstempel statt Frame ÷ Bildrate</h2>
+  <p>Früher galt Zeit = Frame-Nummer ÷ Bildrate. Fehlen Frames oder wechselt die Bildrate, läuft diese Uhr gegenüber dem Video davon. Jetzt liest Oxiframe die Zeitstempel (PTS) der Frames. Die Regler unten sind eine Modellrechnung, keine Messung.</p>
+  <div class="row">
+    <div class="col"><label for="zl">Anteil verlorener Frames</label><input id="zl" type="range" min="0" max="5" step="0.1" value="1"><output id="zlo" for="zl">1,0 %</output></div>
+    <div class="col"><label for="zm">Videolänge</label><input id="zm" type="range" min="1" max="120" value="2"><output id="zmo" for="zm">2 min</output></div>
+    <label style="display:flex;gap:8px;align-items:center"><input id="zs" type="checkbox"> Bildrate wechselt in der Mitte von 25p auf 50p</label>
+  </div>
+  <div class="grid2">
+    <div class="card"><h3>Alte Methode (Frame ÷ Rate)</h3><div class="big" id="zold"></div><div id="zoldt" class="note"></div></div>
+    <div class="card"><h3>Neue Methode (Zeitstempel)</h3><div class="big" id="znew"></div><div class="note">Modell: Zeit stammt aus dem Video, kein Drift durch fehlende Frames oder Ratenwechsel.</div></div>
+  </div>
+  <p class="warn" id="zwarn" aria-live="polite"></p>
+  <p class="note">Modell: Die alte Uhr zählt gelieferte Frames und teilt durch die Nennrate 25. Verlorene Frames fehlen in der Zählung, bei 50p in der zweiten Hälfte läuft sie doppelt so schnell. Die Rechnung gilt für die Modellannahmen, nicht für beliebige Dateien.</p>
+  <h3>Gemessene Fälle (aus der Projekt-Dokumentation, 1 Hash/s)</h3>
+  <div class="scroll"><table><thead><tr><th>Fall</th><th>Früher</th><th>Jetzt</th></tr></thead><tbody>
+    <tr><td>1 % Frames gelöscht (2 min)</td><td>2 Segmente, Drift +1,0 s</td><td>1 Segment, Versatz +0,0 s</td></tr>
+    <tr><td>25p und 50p gemischt (2 min)</td><td>17 Segmente, letzter Hash bei 179 s</td><td>1 Segment, Versatz 0,00 s, letzter Hash bei 119,5 s</td></tr>
+  </tbody></table></div>
+  <p class="see"><b>Was siehst du hier?</b> Schon 1 % verlorene Frames ergeben bei 2 min etwa 1,2 s Drift (gemessen: 1,0 s). Bei 60 min wären es 36 s, viel mehr als das 2-s-Versatzfenster des Alignments.</p>
+</section>
+
+<section id="siglip" aria-labelledby="h-sig">
+  <span class="num">7 · SigLIP-Embeddings</span>
+  <h2 id="h-sig">Ähnlichkeit nach Bedeutung statt nach Pixeln</h2>
+  <p>SigLIP macht aus jedem Frame einen Vektor. Die Kosinus-Ähnlichkeit zweier Vektoren liegt zwischen 0 und 1. Hier sind 20×20 Ähnlichkeiten je Variante gegen das Original (Zeile: Original-Sekunde, Spalte: Sekunde der Variante), gemessen mit dem lokalen SigLIP-Modell.</p>
+  <fieldset><legend>Variante</legend><div class="seg" id="sv"></div></fieldset>
+  <div class="row">
+    <div class="col"><label for="st">Schwelle</label><input id="st" type="range" min="0.5" max="1" step="0.01" value="0.9"><output id="sto" for="st">0,90</output></div>
+    <button type="button" class="alt" id="s90">0,90</button><button type="button" class="alt" id="s97">0,97</button>
+  </div>
+  <div class="row" style="align-items:flex-start">
+    <div class="col"><canvas id="sc" tabindex="0" role="img" aria-label="SigLIP-Matrix, Pfeiltasten wählen ein Feld"></canvas><span class="note">Punkt: Treffer auf der Diagonale (gewollt). Kreuz: Treffer abseits (ungewollt).</span></div>
+    <div class="col" style="flex:1 1 260px">
+      <div class="big" id="sfound"></div><div class="big" id="soff"></div>
+      <div class="row" id="spair"></div><p id="sread" aria-live="polite"></p>
+    </div>
+  </div>
+  <p class="warn"><b>Ehrlich gesagt:</b> Der Zoom des Testvideos ist sich selbst ähnlich. Original gegen Original hat bei 0,90 schon 364 von 380 Paaren abseits der Diagonale, bei 0,97 noch 138. Hebt man die Schwelle auf 0,97, fällt das Re-Encode auf 1 von 20 gefundenen Frames. Wegen dieses Zielkonflikts sind die Schwellen nicht kalibriert; ein Embedding-Index fehlt noch.</p>
+  <p class="see"><b>Was siehst du hier?</b> Es gibt keine Schwelle, die zugleich alle Re-Encode-Frames findet und wenige ungewollte Paare liefert. Probiere 0,90 und 0,97 aus.</p>
+</section>
+
+<section id="vergleich" aria-labelledby="h-vgl">
+  <span class="num">8 · PDQ gegen SigLIP</span>
+  <h2 id="h-vgl">Zwei Werkzeuge, zwei Stärken</h2>
+  <p>Beide Verfahren wurden auf dieselben Frames angewendet. Die Tabelle zeigt, je Variante gegen das Original (gleiche Sekunde, 20 Frames), die echten Werte.</p>
+  <div class="scroll"><table id="vt"></table></div>
+  <div class="grid2">
+    <div class="card"><h3>PDQ</h3><ul class="l"><li>Schnell, kleiner Index (256 Bit je Frame).</li><li>Stark bei Re-Encode, Skalierung, Kompression.</li><li>Schwach bei Crop und Spiegelung (Distanz um 128, wie bei Fremdmaterial).</li></ul></div>
+    <div class="card"><h3>SigLIP</h3><ul class="l"><li>Etwa 0,45 s pro Frame auf der CPU.</li><li>Hohe Ähnlichkeit auch bei Crop und Spiegelung (Messwerte in der Tabelle).</li><li>Zoom-Videos sind selbstähnlich, Schwelle schwer zu wählen.</li></ul></div>
+  </div>
+  <p class="see"><b>Was siehst du hier?</b> PDQ trennt Fremdmaterial eindeutig und erkennt Re-Encodes sauber. Die Spiegelung liegt in PDQ bei über 100, in SigLIP bei hoher Ähnlichkeit.</p>
+</section>
+
+<section id="grenzen" aria-labelledby="h-gr">
+  <span class="num">9 · Stand und Grenzen</span>
+  <h2 id="h-gr">Was heute nicht klappt</h2>
+  <ul class="l">
+    <li><b>Geschwindigkeit ungleich 1</b> wird nicht erkannt (im Test 4 Segmente).</li>
+    <li><b>Mehr als 100 Versätze:</b> je Video gibt es höchstens 100 Hypothesen (im Test 100 von 150 gefunden).</li>
+    <li><b>Mehrfach vorkommende Stelle:</b> gefunden wurde 1 statt 3.</li>
+    <li>Kein Embedding-Index; die SigLIP-Schwellen sind nicht kalibriert.</li>
+    <li>Audio und Whisper fehlen.</li>
+    <li>Getestet wurde nur mit synthetischen Videos von 20 s.</li>
+  </ul>
+  <h2 id="selbst" style="margin-top:12px">Selbst ausprobieren</h2>
+  <div id="cmds" style="display:flex;flex-direction:column;gap:8px"></div>
+  <p class="see"><b>Was siehst du hier?</b> Fünf Befehle decken Vergleich, Index, Suche, Embeddings und Tests ab. Die Kopierfläche markiert den Text, falls der Browser das Kopieren blockiert.</p>
+</section>
+</main>
+<footer>Datenquelle: PDQ-Hashes und SigLIP-Matrizen aus den Testvideos in testdata (Mandelbrot-Zoom, Game of Life), 1 Hash pro Sekunde. Seite ohne Netzwerkzugriff.</footer>
+
+<script>
+const D={"h":{"o":["b19b9a9b9a66734c21994c76ccb3b99bb259c3364864b4db699e4b64b42ca499","9b4333196c6464a627998cd3ce669399336c4e36ece472cb27986d24d2f496d9","0e6cb39966f48ce6df99d97bc9661b2d330c2466cc8633cb5a19a4a44ae45ad9","3a18d2ce43936c66c92ea339b5e6b624b25976e6ccd24b8da979dcb429642959","21b9a1fb5f87d6b5d0ecdb199250724623596ec2acc28d1d773998f465a4b509","58e66fcc4b4e785693f8b54a3619b4cee5b9c4895c8618b9eb3199f2268652a9","19cfd3c2d639d0fb1ed1d681629f6ad48f94ec19a9d6f9b00731296261466a2d","8ed681c2e6313df935d6f41444fe25d2dd86d1b9d1269bb036313c2663ce262d","81f4ce6371bde078f98e07268c347fa3c10189b143f3f906f271206667ce667d","0ef1f718e01f399c7c66f8077e710181c38319b7e720822e027136efe68e767d","f9b07900411ff9e7f84088670f713fe1171fd866c224976ebbe9f646808e4671","7c0d38051e641e6c9061de39fe19f3004b1ecffe8be4be6e10c866470cde66f1","9828df30cfe0cf008b98079f041c07841fc6dde69fc0b26fb1c926cf7efc64d1","1e00ae40e7c7f7cff1dc37cfe0ecc0461006906e9b41327d33fd264f64fc46c1","83e7c3e783fc23bd31f029e06c270de4f80799e99b61323933f8360f64f86c81","65f364f0203f71d8307f3863886f8e7f931913799f6022793758264f66e8ec81","fefdfefd3b7c3bff1c411e671c009f3d130033399200e67b261826ce66c04c81","6c377c3b38197a1bfc43cc671e788738871833c392e0867e265c36ce64c6ccd9","e664e6641b0d1f05ce66dfe07f183f18c70ee3c790c69cec265c20ce64c64cdb","8c36dc36399b3bb2c6e2c7f02398239c07ce87c613c698e82678379c64ceccdb"],"r":["b1999a3bda6673886d994c7699b3b999b259c3364864b4db698e4b64b42ca499","9b4331396c64668634999cf3db669399336c4e36ece432cb25986d2492fc96d9","9e66f39166f4ccc6db99d97bcd661b29360c2466c4c623cb5a19a4a44af452d9","7a5852c343916c6ed92fa33994e6b634725976e6ccd24b89ab395cb42d642959","60b9a1ef5f87d6b4d0ecdb1912403a4e23596ec2acd28d1d773998f475a4b509","58e6674c584e7a5695f8b54a3619b4cee5b9cc89589619b9eb3199f2268652a9","99c7d682d639d0fb1e91de8d601f6ad48f94ac19a9d6f9b007312962654e6a2d","87d695d2e6313dd135c6f41405fe25d2dd82d1b9d1269bb07631362663ce262d","41f47c2371bde079798e0e668c347fa3c90189b14377f906e271206667ce667d","1ef1e318c01f3fbc5c67fc076e710181c3a319b6f720802e027136eee68e767d","f9a07900413ffce7e040866f3f713fc1071fd866c224976ebbe9f646808e4671","3c0d18051e6e1e6e9061df397e18f3800b3ecff683e4be6e10c8664f0cde66f1","9d38df20cfe08f00839807b4201c07c69fc6dde69fc1326fb1c9264f7efc64d1","0e00e644e7c7f7dff1dc37cfc06c40461806906f9b41327d33f9264f64fc46d1","83e7c3e783fc31bd31f019e07c270de4f80799799b61323933f8260f64f86c81","64e364f3201b71d9307f1c67886f8e7f931913799f7026393758264f66e0ec81","fffff97d19bd3bbf1c235e670c009f39130033f99200e67f261826ce66c04481","6c367c3b3819fe1bfe621e7206788738871833c396e0867e265c36ce64c6ccd9","e664c7441b8d1f07cf66df601f181f18c70fe3c790e69cec265c20ce64c64cdb","8c325c36399837fac6e287f82398339e07ce87c633c698e82678339e64ceccd3"],"c":["7939694fcf83b4a4d8ae933996e43656725966c68cd2ed8d353908b47564a549","9af143ec5a465a54d1782b5a3759a0cea579edcb9c861d9963b1b8f6208655a9","b8c6d786f42f90bb97f194ab341b56c6c6b14c9988d6b9b8a731515275466a29","8bcfe2c1ee39b9d939d3be14a45f25548d84f439f14691b016313f62614e662d","e6e21fa260b8fcb8718ea63e8eae77b2f80089b103a6bb027a31702667ce667d","07f06603f19f63fc180e7f071c71e98343b31915ff60900e2271226ff6ce667d","ef707900c13f39a6fc62000747711ff1070f99f6e324826e13f1f6e6c68e6671","7000f8013fff9e46a0409f7bff197300ff1e886483e49f6eb9c8664688de6671","381cdc7cdf60df688180c630681cc3940ffe8de69fe0362eb1c926cf3edc64d1","1e009e208f802796339c07dff43ce7c6dd86d8669a41327f33dd264f64fc64d1","8641c647c3fec38f01fc09e749e701e6190799ed9b61333933f8360f64f867c1","cff0e7f363b071b870a138e0c827ce6df00f9179937132393778244f66f86c81","60fff07c307f717d186f1c6f9c6d9f3d130813799e006679761826cf6ec04481","f837d83f391b3d1f7c037c779e388739e318b3039240867f265826ce64c6cc91","f670fe58ba08b600ce44ce681f189f18c708f7c79ec49eec664c34ce64c6ccdb","de46de0739193f03ee62cd30f3183318878ec3c710c69ce0267c379e6cce4cdb","f033e477f09937c8066687cc7399770d9ec69ec6b1c0b0e0a678231c64cfccd3","138dce46de0cf908dc66c8fec19961bf18e61cc613c033f83678661d64cfccd3","d83af099c0f2f19937d28ee737997399f8463843360133303678263d66cfccc3","703266033701ee06720df866f06d633dd0e638653e39e73136f0a67c66cfccc3"],"f":["e4ccce4ccf33261964cc192399e6eccee70c96631d31e18e34cb1e31e179f1cc","8e16664c393131f372ccd9869b33c6cc66391b63b9b1679e72cd387187a1c38c","5b39e6c423a199938ecd8c2c9c33ce786659713391d3649e0f4cf1f11fb10f8c","6f0d071f16c639331c7af66cc0b3e371e70c23b399871ed8fc2c89e178317c0c","75ecf4ae0ad283e185b98e4cc7156713760c3b97f997d8cc226ccda130f1e05c","0db332191c1b2d03c62de01f634ce19bb0ec91dc09d34decf664cc2777d307fc","4c928697836c85ae4fc48bd4374a3f81db81f94cfc83ace552645c3734137f78","db83d497b36468ac6097a14151ab708788d785ec8473cee563646973769b7378","d4a13b7624e8b52dacdb5273d9612af69554dce416e68c53a7247533329b3328","5ba4a24db54a6cc92933ad522b2454d4b6d64ce2a275d77b572463bab3db2328","ace52cd5146aa8b2ad15db325a24eab44a4a89339771c23beebca333dddb1324","2b586d504b334b39c5348a6caa4ca6551e6b9aabdeb1eb3b459d7312598b33a4","cd7d8a659a359a55d6cd52c2554956d14a938ab3ca95e73ae49c739a2ba93184","4b55fb15b292a29aa68b629ab5b995b34dd3c53bce96e62866a8631a33a93384","d2b292b2d6aa36e864a96ca5297258b1ac52ccacce34e76c66ad635a33ad33d4","70b631a5756a248d652a6d36dd3adb2ac64c462cca35776c620d731a33bd39d4","b5398d29446d4e685d55493259555a6c5655664cc755f32c735d739b339511d4","35662d6e6d4c2f4ea11699375b6dd24dd24d6614c7b5d3297309639b3193198c","b3b1b3314e584a50db339a354a4d6a4d925bb692c5b3c9b97329759b3193198e","d96309226c4e6cc693b792a5768d66c9529bd2934693c9bd732d66c9319b198e"],"x":["4b62520b01c5194ca5b4eb2b958e99faf4273d678c9d518c87c7aa6847abdf83","6e4f58ae0c5691c9cd938757472bd3b5d57108a99e1497a32d0f9b7813bba091","3eaf6c6f1b6d9348a0adea0a47e3c38d62fa27b9142cc734bbb772c00213983e","3b260cfe0729956884dc60d024fbc336329b669b224ee5683b86fc606eb3b9bf","83260b5904a5bba618dc3a4934e493321893ec9ab05f8b6ad9c60d98eff79b5f","c902a4dd8b259fc63b3d6819054993025abbec5eb05bdb3e98ce2d986b71869b","a6e0ae9f0bcc534ebb596f0063dccf12589bda6af9a6109f0cea01ea5a7186d2","3aca2e70adef7e623a7d2656675e6d0a810b1066cd8ec87b00ae21a8dbb1b2db","512a4e33e6df33247f092ac6113ef58e580b707e4916dcfb84be09cd7ba2c21a","ba31fe2a650c53446b954ed00334fe8379a9686e6817c05b25fe1ded5bf5a052","b032e5a3f52d1727fa995bd14334f6821d8b7a7eef96247c217a096f03478112","b831e7235125436edb591a619db4b68339ab51ec799ce458d1fa0cee23d8c513","3026ddf30674124afa18bbe1999cb68f38b1c4ed2a1e2d78c6fa5c6647cac519","312631aa8b71d343db499a619903f69714b2f9f92a1cb47cd5da4ce3679da504","a125ad86b553d0c3da582a499a55f2824ca2293d2b2e9478d7fb5eab239de536","83276948504999c34f64be499ac6f2834ea36d1e231e7478d7f95e2f039df036","8716c5c1712959475f141c4418c692c3dea7693e296ef578a6ff122f4399743b","b0066d6c1139d94a5b148ec45ad61a8356c3e53ba97e2d7828f5562f039e67b7","2234bfca6309d94e43238ed548f02a87db43c91ae468f5786abd16adc3bb21f3","672c2a7f9d0d0306572bdcd948e866429b87c49c646a5c7858dc13ade3be7563"],"k":["58e66fcc4b4e785693f8b54a3619b4cee5b9c4895c8618b9eb3199f2268652a9","19cfd3c2d639d0fb1e91d681629f6ad48f94ec19a9d6f9b02731296261466a2d","8ed681c2e6313df935d6f41404fe25d2dd86d1b9d1269bb036313c26e3ce262d","81f4ce6371bde078f98e47268c347fa3c00189b143f3f906f271206667ce667d","0ef1f718c01f399c7c66f8077e711181c38319b7e720822e027136efe68e767d","f9b07900411ff9e7f04088670f713fe1171fd866c224976ebbe9f646888e4671","7c0d18051e641e6c9061df39fe19f3004b1ecffe8be4be6e10c866470cde66f1","9828df30cfe0cf008b9807bf001c07841fc6dde69fc0b26fb1c926cf7efc64d1"],"m":["3a18d2ca43936c66c92ea339b5e6b624b25976e6ccd24b8dab79dcb429642959","21b9a1fb5f87d6b5d0ecdb199250724623596ec2acc28d1d773998f465a4b509","58e66fcc4b4e785693f8b54a3619b4cee5b9c4895c8618b9eb3199f2268652a9","19cfd3c2d639d0fb1e91d681629f6ad48f94ec19a9d6f9b007312b6261466a2d","8ed681c2e6313df935d6f41444fe25d2dd86d1b9d1269bb036313c2663ce262d","81f4ee6371bde078f98e07268c347fa3c10189b143f3d906f271206667ce667d","4b62520b01c5194ca5b4eb2b958e99faf4273d678c9d518c87c7aa6847abdf83","6e4f58ae0c5691c9cd938757472bd3b5d57108a99e1497a32d0f9b7813bba091","3eaf6c6f1b6d9348a0adea0a47e3c38d62fa27b9142cc734bbb772c00213983e","3b260cfe0729956884dc60d024fbc336329b669b224ee5683b86fc606eb3b9bf","83260b5904a5bba618dc3a4934e493321893ec9ab05f8b6ad9c60d98eff79b5f","c902a4dd8b259fc63b3d6819054993025abbec5eb05bdb3e98ce2d986b71869b","9838df30cfe0cf008b8807bf001c07841fc6dde69fc0b26fb1c926cf7efc64d1","1e00ae40e7c7f7cff3dc37cfe0ecc0461006906e9b41327d33f9264f64fc46c1","83e7c3e783f423bd31f829e06c270de4f80799e99b61323933f8360f64f86c81","25f364f0203f71d8307f3863886f8e7f931913799f7022793758264f66e8ec81","fefdfefd3b7c3bff1c411e671c009f3d130033399200e67b261826ce66c04c81","6c37783b38197a1bfc43cc671e788738871833c396e0867e265c36ce64c6ccd9"]},"s":{"o":[[1.0,0.97,0.97,0.97,0.96,0.94,0.93,0.93,0.94,0.94,0.9,0.92,0.91,0.91,0.91,0.91,0.88,0.87,0.88,0.89],[0.97,1.0,0.98,0.98,0.98,0.97,0.96,0.96,0.96,0.96,0.94,0.94,0.93,0.93,0.92,0.92,0.9,0.89,0.89,0.9],[0.97,0.98,1.0,0.98,0.99,0.98,0.97,0.96,0.96,0.97,0.95,0.95,0.94,0.94,0.93,0.93,0.9,0.89,0.9,0.91],[0.97,0.98,0.98,1.0,0.99,0.98,0.97,0.97,0.97,0.97,0.94,0.95,0.94,0.93,0.93,0.93,0.9,0.89,0.9,0.91],[0.96,0.98,0.99,0.99,1.0,0.98,0.98,0.98,0.98,0.98,0.95,0.96,0.95,0.94,0.93,0.93,0.9,0.9,0.9,0.91],[0.94,0.97,0.98,0.98,0.98,1.0,0.98,0.98,0.98,0.98,0.96,0.96,0.96,0.95,0.95,0.94,0.92,0.91,0.91,0.92],[0.93,0.96,0.97,0.97,0.98,0.98,1.0,0.99,0.98,0.98,0.98,0.96,0.96,0.95,0.94,0.93,0.91,0.9,0.9,0.91],[0.93,0.96,0.96,0.97,0.98,0.98,0.99,1.0,0.99,0.99,0.98,0.97,0.96,0.95,0.94,0.94,0.91,0.91,0.91,0.91],[0.94,0.96,0.96,0.97,0.98,0.98,0.98,0.99,1.0,0.99,0.97,0.97,0.98,0.96,0.95,0.95,0.92,0.91,0.92,0.93],[0.94,0.96,0.97,0.97,0.98,0.98,0.98,0.99,0.99,1.0,0.98,0.98,0.98,0.97,0.96,0.96,0.93,0.92,0.93,0.93],[0.9,0.94,0.95,0.94,0.95,0.96,0.98,0.98,0.97,0.98,1.0,0.97,0.96,0.96,0.95,0.94,0.92,0.91,0.91,0.92],[0.92,0.94,0.95,0.95,0.96,0.96,0.96,0.97,0.97,0.98,0.97,1.0,0.97,0.97,0.97,0.96,0.94,0.93,0.93,0.94],[0.91,0.93,0.94,0.94,0.95,0.96,0.96,0.96,0.98,0.98,0.96,0.97,1.0,0.98,0.97,0.97,0.94,0.94,0.94,0.95],[0.91,0.93,0.94,0.93,0.94,0.95,0.95,0.95,0.96,0.97,0.96,0.97,0.98,1.0,0.98,0.99,0.97,0.96,0.97,0.97],[0.91,0.92,0.93,0.93,0.93,0.95,0.94,0.94,0.95,0.96,0.95,0.97,0.97,0.98,1.0,0.98,0.97,0.96,0.97,0.97],[0.91,0.92,0.93,0.93,0.93,0.94,0.93,0.94,0.95,0.96,0.94,0.96,0.97,0.99,0.98,1.0,0.97,0.97,0.97,0.98],[0.88,0.9,0.9,0.9,0.9,0.92,0.91,0.91,0.92,0.93,0.92,0.94,0.94,0.97,0.97,0.97,1.0,0.99,0.97,0.97],[0.87,0.89,0.89,0.89,0.9,0.91,0.9,0.91,0.91,0.92,0.91,0.93,0.94,0.96,0.96,0.97,0.99,1.0,0.97,0.97],[0.88,0.89,0.9,0.9,0.9,0.91,0.9,0.91,0.92,0.93,0.91,0.93,0.94,0.97,0.97,0.97,0.97,0.97,1.0,0.99],[0.89,0.9,0.91,0.91,0.91,0.92,0.91,0.91,0.93,0.93,0.92,0.94,0.95,0.97,0.97,0.98,0.97,0.97,0.99,1.0]],"r":[[0.97,0.96,0.95,0.95,0.95,0.92,0.93,0.91,0.9,0.9,0.91,0.89,0.87,0.88,0.87,0.86,0.87,0.87,0.84,0.85],[0.94,0.94,0.94,0.94,0.94,0.93,0.93,0.92,0.92,0.91,0.93,0.9,0.89,0.88,0.85,0.86,0.87,0.87,0.85,0.85],[0.94,0.93,0.95,0.94,0.95,0.94,0.93,0.93,0.92,0.92,0.94,0.91,0.89,0.89,0.86,0.87,0.88,0.88,0.86,0.85],[0.93,0.94,0.95,0.94,0.95,0.94,0.94,0.94,0.93,0.93,0.94,0.91,0.89,0.9,0.86,0.87,0.89,0.88,0.86,0.86],[0.93,0.93,0.94,0.94,0.95,0.94,0.94,0.94,0.93,0.93,0.95,0.92,0.9,0.9,0.87,0.88,0.89,0.88,0.86,0.86],[0.9,0.9,0.92,0.92,0.93,0.94,0.93,0.94,0.94,0.92,0.94,0.91,0.9,0.89,0.84,0.86,0.89,0.87,0.86,0.85],[0.9,0.9,0.92,0.91,0.92,0.92,0.93,0.94,0.94,0.93,0.95,0.93,0.9,0.9,0.85,0.87,0.89,0.88,0.86,0.86],[0.88,0.88,0.9,0.9,0.91,0.91,0.92,0.94,0.93,0.92,0.95,0.92,0.9,0.9,0.84,0.87,0.89,0.87,0.85,0.85],[0.89,0.89,0.91,0.91,0.92,0.92,0.93,0.94,0.94,0.93,0.95,0.92,0.9,0.9,0.85,0.88,0.89,0.88,0.86,0.86],[0.91,0.91,0.92,0.92,0.93,0.93,0.94,0.94,0.95,0.94,0.96,0.94,0.92,0.92,0.88,0.9,0.91,0.9,0.88,0.88],[0.87,0.87,0.89,0.89,0.9,0.91,0.92,0.93,0.94,0.93,0.96,0.93,0.91,0.91,0.85,0.88,0.9,0.89,0.87,0.87],[0.89,0.89,0.9,0.9,0.91,0.91,0.92,0.93,0.93,0.93,0.96,0.94,0.92,0.92,0.87,0.89,0.91,0.9,0.88,0.88],[0.87,0.87,0.88,0.88,0.89,0.9,0.91,0.91,0.92,0.92,0.94,0.92,0.91,0.91,0.86,0.89,0.91,0.9,0.88,0.88],[0.88,0.88,0.89,0.89,0.9,0.91,0.91,0.92,0.92,0.92,0.94,0.92,0.92,0.93,0.89,0.91,0.93,0.92,0.91,0.91],[0.87,0.87,0.88,0.88,0.89,0.9,0.9,0.91,0.91,0.9,0.93,0.9,0.9,0.91,0.88,0.9,0.92,0.91,0.9,0.9],[0.88,0.88,0.89,0.89,0.9,0.9,0.91,0.91,0.91,0.91,0.93,0.91,0.91,0.92,0.9,0.92,0.94,0.93,0.92,0.92],[0.85,0.84,0.85,0.85,0.86,0.87,0.88,0.89,0.88,0.88,0.9,0.88,0.89,0.89,0.86,0.88,0.91,0.91,0.9,0.9],[0.85,0.84,0.85,0.85,0.85,0.87,0.88,0.88,0.87,0.87,0.9,0.87,0.88,0.88,0.86,0.88,0.91,0.92,0.91,0.9],[0.85,0.86,0.86,0.86,0.87,0.88,0.89,0.89,0.89,0.89,0.9,0.89,0.89,0.91,0.88,0.9,0.94,0.93,0.94,0.93],[0.86,0.86,0.87,0.87,0.88,0.89,0.89,0.89,0.89,0.89,0.91,0.89,0.89,0.91,0.88,0.9,0.93,0.93,0.93,0.93]],"c":[[0.94,0.94,0.95,0.93,0.92,0.92,0.92,0.92,0.93,0.91,0.91,0.92,0.89,0.88,0.88,0.9,0.89,0.88,0.9,0.9],[0.96,0.96,0.97,0.95,0.95,0.95,0.95,0.95,0.94,0.93,0.93,0.93,0.91,0.91,0.9,0.91,0.91,0.92,0.92,0.92],[0.97,0.97,0.97,0.96,0.95,0.95,0.95,0.95,0.95,0.94,0.94,0.93,0.92,0.9,0.9,0.91,0.92,0.91,0.92,0.92],[0.96,0.98,0.98,0.97,0.96,0.96,0.95,0.96,0.95,0.93,0.93,0.94,0.91,0.91,0.9,0.91,0.92,0.91,0.92,0.92],[0.96,0.98,0.98,0.97,0.96,0.96,0.96,0.96,0.96,0.94,0.94,0.94,0.92,0.91,0.9,0.91,0.92,0.91,0.92,0.92],[0.96,0.97,0.97,0.97,0.96,0.96,0.96,0.96,0.94,0.94,0.93,0.94,0.92,0.9,0.91,0.92,0.92,0.92,0.92,0.92],[0.95,0.97,0.97,0.98,0.97,0.97,0.97,0.97,0.96,0.95,0.94,0.94,0.92,0.93,0.9,0.91,0.93,0.92,0.92,0.92],[0.94,0.97,0.97,0.98,0.98,0.98,0.97,0.98,0.96,0.94,0.94,0.94,0.92,0.92,0.91,0.91,0.93,0.92,0.92,0.92],[0.94,0.96,0.97,0.98,0.97,0.98,0.97,0.97,0.96,0.95,0.94,0.95,0.92,0.92,0.91,0.92,0.93,0.93,0.93,0.93],[0.95,0.96,0.98,0.98,0.98,0.98,0.98,0.98,0.97,0.96,0.96,0.96,0.94,0.93,0.92,0.92,0.94,0.93,0.93,0.93],[0.93,0.95,0.96,0.97,0.97,0.97,0.98,0.98,0.96,0.95,0.95,0.95,0.94,0.94,0.92,0.92,0.94,0.93,0.93,0.93],[0.93,0.94,0.96,0.96,0.96,0.97,0.97,0.97,0.96,0.96,0.96,0.96,0.94,0.93,0.93,0.93,0.94,0.94,0.94,0.94],[0.91,0.92,0.95,0.95,0.95,0.95,0.95,0.96,0.96,0.96,0.95,0.97,0.94,0.93,0.93,0.93,0.94,0.94,0.94,0.94],[0.92,0.92,0.94,0.94,0.94,0.95,0.95,0.96,0.96,0.97,0.97,0.98,0.97,0.95,0.96,0.96,0.96,0.96,0.95,0.96],[0.91,0.92,0.93,0.93,0.93,0.94,0.94,0.95,0.94,0.96,0.96,0.98,0.96,0.94,0.96,0.96,0.96,0.96,0.96,0.96],[0.91,0.91,0.93,0.93,0.93,0.93,0.94,0.95,0.94,0.96,0.97,0.98,0.97,0.95,0.96,0.96,0.96,0.96,0.96,0.96],[0.88,0.89,0.9,0.9,0.91,0.92,0.91,0.92,0.91,0.93,0.94,0.96,0.95,0.95,0.97,0.97,0.95,0.96,0.95,0.95],[0.88,0.88,0.9,0.89,0.9,0.91,0.9,0.91,0.91,0.92,0.94,0.95,0.95,0.95,0.98,0.98,0.95,0.96,0.95,0.95],[0.88,0.89,0.9,0.9,0.9,0.91,0.9,0.92,0.91,0.93,0.93,0.96,0.96,0.95,0.97,0.95,0.96,0.95,0.95,0.96],[0.89,0.89,0.9,0.91,0.91,0.91,0.91,0.92,0.91,0.94,0.94,0.97,0.96,0.95,0.97,0.96,0.97,0.97,0.96,0.97]],"f":[[0.99,0.97,0.96,0.97,0.95,0.95,0.93,0.92,0.92,0.93,0.9,0.9,0.91,0.89,0.88,0.89,0.88,0.87,0.87,0.88],[0.96,0.99,0.98,0.98,0.97,0.98,0.96,0.95,0.94,0.95,0.94,0.93,0.93,0.9,0.9,0.91,0.89,0.89,0.88,0.9],[0.96,0.98,0.98,0.98,0.98,0.98,0.96,0.96,0.95,0.96,0.94,0.94,0.94,0.92,0.9,0.91,0.9,0.9,0.89,0.9],[0.96,0.98,0.98,0.99,0.99,0.98,0.98,0.96,0.95,0.97,0.94,0.94,0.94,0.92,0.9,0.91,0.9,0.9,0.9,0.9],[0.96,0.98,0.98,0.99,0.99,0.99,0.98,0.97,0.95,0.97,0.95,0.95,0.95,0.92,0.91,0.92,0.9,0.9,0.89,0.9],[0.93,0.96,0.98,0.98,0.98,0.99,0.98,0.98,0.97,0.98,0.96,0.96,0.95,0.93,0.92,0.93,0.91,0.91,0.91,0.91],[0.92,0.96,0.96,0.97,0.98,0.98,0.98,0.97,0.96,0.98,0.96,0.96,0.95,0.93,0.92,0.92,0.92,0.9,0.9,0.91],[0.91,0.95,0.96,0.96,0.98,0.98,0.99,0.98,0.97,0.99,0.97,0.97,0.96,0.94,0.92,0.93,0.92,0.91,0.91,0.91],[0.92,0.95,0.96,0.97,0.97,0.98,0.99,0.99,0.98,0.99,0.98,0.97,0.97,0.95,0.92,0.94,0.92,0.92,0.92,0.92],[0.93,0.96,0.96,0.97,0.97,0.98,0.98,0.98,0.97,0.99,0.98,0.97,0.98,0.96,0.94,0.95,0.93,0.92,0.92,0.92],[0.89,0.93,0.93,0.94,0.96,0.96,0.97,0.96,0.95,0.98,0.97,0.97,0.96,0.94,0.92,0.93,0.92,0.91,0.91,0.91],[0.91,0.93,0.94,0.95,0.95,0.96,0.96,0.97,0.97,0.98,0.98,0.98,0.98,0.96,0.94,0.95,0.94,0.93,0.93,0.93],[0.89,0.92,0.94,0.94,0.94,0.95,0.96,0.97,0.97,0.98,0.98,0.98,0.99,0.98,0.95,0.96,0.95,0.94,0.94,0.94],[0.9,0.92,0.93,0.94,0.93,0.95,0.95,0.96,0.95,0.97,0.97,0.97,0.98,0.98,0.97,0.98,0.97,0.96,0.96,0.96],[0.89,0.92,0.92,0.93,0.93,0.94,0.94,0.95,0.96,0.96,0.96,0.96,0.97,0.97,0.97,0.98,0.97,0.97,0.96,0.96],[0.9,0.92,0.92,0.93,0.93,0.94,0.93,0.94,0.94,0.95,0.95,0.95,0.97,0.97,0.97,0.99,0.97,0.97,0.97,0.97],[0.86,0.89,0.89,0.9,0.9,0.92,0.91,0.92,0.93,0.92,0.92,0.92,0.94,0.94,0.95,0.96,0.97,0.98,0.97,0.96],[0.86,0.88,0.89,0.9,0.89,0.91,0.91,0.91,0.92,0.92,0.91,0.92,0.94,0.94,0.95,0.96,0.96,0.98,0.97,0.97],[0.86,0.89,0.89,0.9,0.89,0.91,0.91,0.92,0.93,0.92,0.92,0.93,0.95,0.96,0.97,0.98,0.98,0.99,0.99,0.99],[0.87,0.9,0.9,0.91,0.9,0.92,0.91,0.93,0.93,0.93,0.93,0.94,0.95,0.96,0.97,0.98,0.98,0.98,0.99,0.99]],"x":[[0.65,0.69,0.69,0.68,0.71,0.68,0.69,0.71,0.7,0.71,0.69,0.69,0.7,0.69,0.69,0.7,0.72,0.73,0.71,0.7],[0.65,0.68,0.69,0.67,0.7,0.67,0.68,0.7,0.68,0.69,0.68,0.68,0.69,0.68,0.68,0.69,0.7,0.71,0.69,0.69],[0.65,0.68,0.68,0.66,0.69,0.67,0.68,0.7,0.68,0.69,0.68,0.68,0.68,0.68,0.67,0.69,0.7,0.71,0.69,0.68],[0.65,0.68,0.68,0.66,0.69,0.67,0.68,0.7,0.68,0.69,0.68,0.68,0.68,0.68,0.67,0.69,0.7,0.71,0.69,0.69],[0.65,0.68,0.69,0.67,0.7,0.67,0.68,0.7,0.68,0.69,0.68,0.68,0.69,0.68,0.68,0.69,0.7,0.71,0.69,0.69],[0.64,0.67,0.68,0.66,0.69,0.67,0.68,0.69,0.68,0.69,0.68,0.67,0.68,0.68,0.67,0.68,0.7,0.71,0.68,0.68],[0.64,0.67,0.67,0.65,0.68,0.65,0.66,0.68,0.66,0.67,0.67,0.66,0.67,0.66,0.66,0.67,0.68,0.69,0.67,0.67],[0.65,0.67,0.68,0.66,0.69,0.66,0.67,0.69,0.67,0.68,0.67,0.67,0.68,0.67,0.67,0.68,0.69,0.7,0.68,0.68],[0.66,0.68,0.68,0.66,0.69,0.67,0.68,0.7,0.68,0.69,0.68,0.68,0.68,0.68,0.67,0.69,0.7,0.71,0.69,0.69],[0.67,0.69,0.7,0.67,0.7,0.68,0.69,0.7,0.69,0.69,0.69,0.68,0.69,0.68,0.68,0.69,0.7,0.72,0.69,0.69],[0.65,0.67,0.68,0.66,0.68,0.66,0.67,0.68,0.66,0.67,0.67,0.66,0.67,0.66,0.66,0.67,0.68,0.69,0.67,0.67],[0.67,0.68,0.69,0.67,0.7,0.67,0.68,0.7,0.68,0.69,0.68,0.68,0.68,0.68,0.67,0.68,0.7,0.71,0.69,0.68],[0.65,0.66,0.67,0.65,0.68,0.66,0.67,0.69,0.67,0.67,0.67,0.67,0.67,0.67,0.66,0.68,0.69,0.7,0.68,0.67],[0.67,0.68,0.69,0.66,0.7,0.67,0.69,0.7,0.68,0.69,0.68,0.68,0.68,0.68,0.67,0.68,0.7,0.71,0.69,0.68],[0.66,0.68,0.69,0.67,0.7,0.67,0.69,0.7,0.69,0.7,0.68,0.69,0.69,0.68,0.68,0.69,0.7,0.71,0.7,0.69],[0.67,0.68,0.69,0.67,0.7,0.67,0.69,0.7,0.69,0.7,0.68,0.69,0.69,0.69,0.68,0.69,0.7,0.71,0.7,0.69],[0.64,0.66,0.67,0.64,0.68,0.65,0.66,0.67,0.66,0.67,0.66,0.66,0.66,0.66,0.65,0.66,0.68,0.68,0.67,0.67],[0.64,0.66,0.66,0.64,0.68,0.64,0.66,0.67,0.66,0.67,0.65,0.65,0.66,0.65,0.64,0.66,0.67,0.68,0.66,0.66],[0.64,0.66,0.67,0.64,0.69,0.65,0.67,0.68,0.67,0.68,0.66,0.66,0.67,0.67,0.66,0.67,0.68,0.69,0.67,0.67],[0.65,0.66,0.67,0.64,0.69,0.65,0.67,0.68,0.67,0.68,0.66,0.67,0.67,0.67,0.66,0.67,0.68,0.69,0.67,0.67]]}};
+const $=id=>document.getElementById(id);
+const fmt=(x,n=2)=>x.toFixed(n).replace('.',',');
+const VN={o:'Original',r:'Re-Encode',c:'Crop',f:'Spiegelung',x:'Fremd (Game of Life)',k:'Clip',m:'Kompilation'};
+function words(h){const w=[];for(let i=0;i<64;i+=8)w.push(parseInt(h.slice(i,i+8),16)>>>0);return w}
+const W={};for(const k in D.h)W[k]=D.h[k].map(words);
+function pop(x){x=x-((x>>>1)&0x55555555);x=(x&0x33333333)+((x>>>2)&0x33333333);return Math.imul((x+(x>>>4))&0x0f0f0f0f,0x01010101)>>>24}
+function ham(a,b){let s=0;for(let i=0;i<8;i++)s+=pop((a[i]^b[i])>>>0);return s}
+function bit(w,i){return (w[i>>5]>>>(31-(i&31)))&1}
+function img(k,s,cls,alt){const i=new Image();i.src='img/'+k+String(s).padStart(2,'0')+'.jpg';i.className=cls||'fr';i.alt=alt||(VN[k]+', Sekunde '+s);i.loading='lazy';return i}
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+function setup(c,w,h){c.width=w*2;c.height=h*2;c.style.aspectRatio=w+'/'+h;c.style.width=Math.min(w,9999)+'px';const x=c.getContext('2d');x.scale(2,2);return x}
+function radio(host,items,name,cur,cb){host.innerHTML='';for(const [v,t] of items){const l=document.createElement('label');l.innerHTML='<input type="radio" name="'+name+'" value="'+v+'"'+(v===cur?' checked':'')+'><span>'+t+'</span>';l.firstChild.addEventListener('change',()=>cb(v));host.appendChild(l)}}
+function meter(d,thr,max){max=max||256;return '<i class="'+(d<=thr?'ok':'no')+'" style="width:'+(100*d/max)+'%"></i><u style="left:calc('+(100*thr/max)+'% - 1px)" title="Schwelle"></u>'}
+const redraws=[];
+const redrawAll=()=>redraws.forEach(f=>f());
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',redrawAll);
+new MutationObserver(redrawAll).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+
+/* Hash-Raster: gesetzte Bits gefüllt, abweichende Bits mit Rahmen und Kreuz */
+function drawGrid(c,w,other,label){
+  const x=setup(c,256,256);const on=css('--teal'),off=css('--surface2'),line=css('--line'),am=css('--amber'),tx=css('--text');
+  for(let i=0;i<256;i++){const r=i>>4,q=i&15,b=bit(w,i);
+    x.fillStyle=b?on:off;x.fillRect(q*16+1,r*16+1,14,14);
+    if(other&&bit(other,i)!==b){x.strokeStyle=am;x.lineWidth=2;x.strokeRect(q*16+1.5,r*16+1.5,13,13);
+      x.strokeStyle=b?css('--on-teal'):tx;x.lineWidth=1.5;x.beginPath();x.moveTo(q*16+4,r*16+4);x.lineTo(q*16+12,r*16+12);x.moveTo(q*16+12,r*16+4);x.lineTo(q*16+4,r*16+12);x.stroke()}}
+  c.setAttribute('aria-label',label)}
+
+/* Matrix: val(i,j), hit(i,j), diag(i,j) */
+function drawMatrix(c,R,C,cell,val,vmax,hit,sel,extra){
+  const L=30,T=4,B=20;const x=setup(c,L+C*cell,T+R*cell+B);
+  const mute=css('--text'),on=css('--teal'),am=css('--amber'),onc=css('--on-teal'),fg=css('--muted');
+  x.font='11px system-ui';x.textAlign='right';x.textBaseline='middle';x.fillStyle=fg;
+  for(let i=0;i<R;i++){ if(i%(cell<20?2:1)===0||R<10)x.fillText(i,L-4,T+i*cell+cell/2)}
+  x.textAlign='center';x.textBaseline='top';
+  for(let j=0;j<C;j+=cell<20?2:1)x.fillText(j,L+j*cell+cell/2,T+R*cell+4);
+  for(let i=0;i<R;i++)for(let j=0;j<C;j++){
+    const v=val(i,j),px=L+j*cell,py=T+i*cell;
+    x.globalAlpha=.06+.34*Math.max(0,1-v/vmax);x.fillStyle=mute;x.fillRect(px+1,py+1,cell-2,cell-2);x.globalAlpha=1;
+    const h=hit(i,j);
+    if(h){const d=h===2;x.fillStyle=d?am:on;x.fillRect(px+1,py+1,cell-2,cell-2);x.strokeStyle=d?'#0F1A24':onc;x.lineWidth=1.6;x.beginPath();
+      if(d){x.moveTo(px+cell*.3,py+cell*.3);x.lineTo(px+cell*.7,py+cell*.7);x.moveTo(px+cell*.7,py+cell*.3);x.lineTo(px+cell*.3,py+cell*.7);x.stroke()}
+      else{x.fillStyle=onc;x.beginPath();x.arc(px+cell/2,py+cell/2,cell*.14,0,7);x.fill()}}}
+  if(extra)extra(x,L,T);
+  if(sel){x.strokeStyle=css('--focus');x.lineWidth=2.5;x.strokeRect(L+sel[1]*cell+.5,T+sel[0]*cell+.5,cell-1,cell-1)}
+  return {L,T,cell}}
+function matrixNav(c,R,C,geom,get,set){
+  const pick=e=>{const r=c.getBoundingClientRect(),k=c.width/2/r.width;const g=geom();const j=Math.floor(((e.clientX-r.left)*k-g.L)/g.cell),i=Math.floor(((e.clientY-r.top)*k-g.T)/g.cell);if(i>=0&&i<R&&j>=0&&j<C)set(i,j)};
+  c.addEventListener('click',pick);c.addEventListener('mousemove',e=>{if(e.buttons===0)pick(e)});
+  c.addEventListener('keydown',e=>{const s=get();let [i,j]=s;
+    if(e.key==='ArrowRight')j=Math.min(C-1,j+1);else if(e.key==='ArrowLeft')j=Math.max(0,j-1);else if(e.key==='ArrowDown')i=Math.min(R-1,i+1);else if(e.key==='ArrowUp')i=Math.max(0,i-1);else return;e.preventDefault();set(i,j)})}
+
+/* ---------- 1 Stepper ---------- */
+const STEPS=[
+ ['Dekodieren','ffmpeg liefert jede Sekunde einen Frame samt Zeitstempel. Die Bilder werden verkleinert und zu Graustufen.','Sechs Frames aus dem Original, einer je Sekunde. Mehr als diese Standbilder braucht der nächste Schritt nicht.'],
+ ['Hashen','Aus einem Frame wird ein 256-Bit-Hash (PDQ). Das Raster zeigt die Bits des Frames bei 5 s.','Links der Frame, rechts seine 256 Bit als 16×16-Raster.'],
+ ['Indexieren','Der Hash wird in 16 Blöcke zu 16 Bit geteilt. Jeder Block ist ein Schlüssel in einer eigenen Tabelle.','Die 16 Blöcke des Hashes bei 5 s, hexadezimal. Ein ähnlicher Hash stimmt in fast allen Blöcken überein.'],
+ ['Vergleichen','Die Hamming-Distanz zählt abweichende Bits. Höchstens 31 gilt als ähnlich.','Distanz des Original-Frames bei 5 s zu den Frames der Varianten bei 5 s. Nur das Re-Encode liegt unter der Schwelle.'],
+ ['Ausrichten','Treffer-Paare stimmen für einen Zeitversatz ab. Das häufigste Fenster wird zum Segment.','Der Clip (Sekunden 0 bis 7) passt mit Versatz +5 s ins Original. Das rechnet die Seite aus den Hashes aus.']];
+let stepI=0;
+function renderStep(){
+  const b=$('stepbody');b.innerHTML='';const [n,t,s]=STEPS[stepI];
+  const p=document.createElement('p');p.textContent=(stepI+1)+'. '+n+': '+t;b.appendChild(p);
+  $('see1').textContent=s;
+  const box=document.createElement('div');b.appendChild(box);
+  if(stepI===0){box.className='strip';for(let i=0;i<6;i++){const d=document.createElement('div');d.className='cell';d.appendChild(img('o',i,'','Original, Sekunde '+i));const l=document.createElement('span');l.textContent=i+' s';d.appendChild(l);box.appendChild(d)}}
+  if(stepI===1){box.className='row';box.appendChild(img('o',5));const c=document.createElement('canvas');c.className='hg';c.setAttribute('role','img');box.appendChild(c);drawGrid(c,W.o[5],null,'Hash-Raster Original 5 s');redraws.push(()=>{if(c.isConnected)drawGrid(c,W.o[5],null,'Hash-Raster Original 5 s')})}
+  if(stepI===2){box.className='blocks';const h=D.h.o[5];for(let i=0;i<16;i++){const d=document.createElement('div');d.className='blk';d.innerHTML='Block '+(i+1)+'<b>'+h.slice(i*4,i*4+4)+'</b>';box.appendChild(d)}}
+  if(stepI===3){box.className='col';for(const k of ['r','c','f','x']){const d=ham(W.o[5],W[k][5]);const e=document.createElement('div');e.innerHTML='<div>'+VN[k]+': <b>'+d+'</b> von 256 <span class="tag '+(d<=31?'ok':'no')+'">'+(d<=31?'ähnlich':'verschieden')+'</span></div><div class="meter">'+meter(d,31)+'</div>';box.appendChild(e)}}
+  if(stepI===4){const r=runAlign('k',31,{tol:2,gap:3,min:3});const s0=r[0];box.innerHTML='<div class="big">'+(s0?('Versatz +'+s0.off+' s, '+s0.matches+' Frames'):'kein Segment')+'</div><p class="note">Clip-Sekunden '+(s0?s0.qs+' bis '+s0.qe+' entsprechen Original-Sekunden '+s0.ts+' bis '+s0.te:'')+'.</p>'}
+}
+{const sb=$('steps');STEPS.forEach((s,i)=>{const b=document.createElement('button');b.type='button';b.role='tab';b.id='st'+i;b.textContent=(i+1)+' '+s[0];b.setAttribute('aria-selected',i===0);b.addEventListener('click',()=>{stepI=i;[...sb.children].forEach((x,j)=>x.setAttribute('aria-selected',j===i));renderStep()});sb.appendChild(b)})}
+
+/* ---------- 2 Explorer ---------- */
+const pS={v:'r'};
+function renderP(){
+  const a=+$('pa').value,b=+$('pb').value,t=+$('pt').value,v=pS.v;
+  $('pao').textContent=a+' s';$('pbo').textContent=b+' s';$('pto').textContent=t;
+  const wa=W.o[a],wb=W[v][b];
+  $('pia').replaceWith(Object.assign(img('o',a),{id:'pia'}));$('pib').replaceWith(Object.assign(img(v,b),{id:'pib'}));
+  $('pbt').textContent=VN[v]+' bei '+b+' s';
+  const d=ham(wa,wb);
+  drawGrid($('pga'),wa,null,'Hash-Raster Original, Sekunde '+a);
+  drawGrid($('pgb'),wb,wa,'Hash-Raster '+VN[v]+', Sekunde '+b+', '+d+' abweichende Bits markiert');
+  $('pd').textContent='Hamming-Distanz '+d+' von 256';
+  $('pm').innerHTML=meter(d,t);
+  const ok=d<=t;
+  $('pverdict').innerHTML='<span class="tag '+(ok?'ok':'no')+'">'+(ok?'ähnlich':'verschieden')+'</span> Distanz '+d+' ist '+(ok?'höchstens':'größer als')+' die Schwelle '+t+'. '+(ok?'Beide Frames zeigen nach PDQ denselben Inhalt.':'Nach PDQ sind das verschiedene Bilder.')+(v==='o'?' (Gleiches Video, daher Distanz 0 bei gleicher Sekunde.)':'');
+}
+radio($('pv'),['o','r','c','f','x'].map(k=>[k,VN[k]]),'pv','r',v=>{pS.v=v;renderP()});
+['pa','pb','pt'].forEach(i=>$(i).addEventListener('input',renderP));
+redraws.push(renderP);
+
+/* ---------- 3 PDQ Matrix ---------- */
+const mS={v:'r',sel:[5,5]};let mG;
+function renderM(){
+  const t=+$('mt').value,v=mS.v;$('mto').textContent=t;
+  const H=(i,j)=>ham(W.o[i],W[v][j]);
+  let hits=0,dg=0;for(let i=0;i<20;i++)for(let j=0;j<20;j++)if(H(i,j)<=t){hits++;if(i===j)dg++}
+  mG=drawMatrix($('mc'),20,20,22,H,128,(i,j)=>H(i,j)<=t?(i===j?1:2):0,mS.sel);
+  $('msum').textContent='Treffer: '+hits+' von 400, davon '+dg+' auf der Diagonale und '+(hits-dg)+' abseits.';
+  const [i,j]=mS.sel,d=H(i,j);const p=$('mpair');p.innerHTML='';
+  const c1=document.createElement('div');c1.className='card';c1.append('Original '+i+' s',img('o',i));
+  const c2=document.createElement('div');c2.className='card';c2.append(VN[v]+' '+j+' s',img(v,j));p.append(c1,c2);
+  $('mread').textContent='Distanz '+d+' von 256: '+(d<=t?'Treffer (ähnlich)':'kein Treffer');
+}
+radio($('mv'),['r','c','f','x'].map(k=>[k,VN[k]]),'mv','r',v=>{mS.v=v;renderM()});
+$('mt').addEventListener('input',renderM);
+matrixNav($('mc'),20,20,()=>mG,()=>mS.sel,(i,j)=>{mS.sel=[i,j];renderM()});
+redraws.push(renderM);
+
+/* ---------- 4 Index ---------- */
+const DB=[];for(const k of ['o','r','c','f','x','m'])W[k].forEach((w,s)=>DB.push({k,s,w}));
+const blk=(w,b)=>(w[b>>1]>>>((b&1)?0:16))&0xffff;
+function renderI(){
+  const q=+$('iq').value,r=+$('ir').value;$('iqo').textContent=q+' s';$('iro').textContent=r;
+  const qw=W.k[q],br=Math.floor(r/16);
+  const hi=$('iimg');hi.replaceWith(Object.assign(img('k',q,'fr','Abfrage-Frame, Clip Sekunde '+q),{id:'iimg'}));
+  $('ihash').textContent=D.h.k[q];
+  const hits=DB.map(e=>({...e,d:ham(qw,e.w)})).filter(e=>e.d<=r).sort((a,b)=>a.d-b.d||a.k.localeCompare(b.k)||a.s-b.s);
+  const cand=new Set();const per=[];
+  for(let b=0;b<16;b++){let n=0;const qb=blk(qw,b);DB.forEach((e,idx)=>{if(pop(qb^blk(e.w,b))<=br){n++;cand.add(idx)}});per.push(n)}
+  const bh=$('iblocks');bh.innerHTML='';
+  for(let b=0;b<16;b++){const d=document.createElement('div');d.className='blk';d.innerHTML='Block '+(b+1)+'<b>'+D.h.k[q].slice(b*4,b*4+4)+'</b>'+per[b]+' Kandidaten'+(r>47?' (nicht genutzt)':'');bh.appendChild(d)}
+  let msg;
+  if(r<=47){const inC=hits.filter(h=>cand.has(DB.indexOf(DB.find(e=>e.k===h.k&&e.s===h.s)))).length;
+    msg='Block-Radius ⌊'+r+'/16⌋ = '+br+'. Der Index prüft '+cand.size+' Kandidaten von '+DB.length+' Hashes und findet '+hits.length+' Treffer. Alle '+inC+' von '+hits.length+' Treffern stehen unter den Kandidaten (Schubfachprinzip), die Suche ist exakt.'}
+  else msg='Radius '+r+' liegt über 47: der Block-Radius wäre '+br+' und damit über 2. Der Index scannt dann linear alle '+DB.length+' Hashes und findet '+hits.length+' Treffer.';
+  $('isum').textContent=msg;
+  const h=$('ihits');h.innerHTML='';
+  hits.slice(0,24).forEach(e=>{const d=document.createElement('div');d.className='hit';d.appendChild(img(e.k,e.s,'fr',VN[e.k]+' '+e.s+' s'));const t=document.createElement('div');t.innerHTML='<b>'+VN[e.k]+'</b>, Sekunde '+e.s+'<br>Distanz '+e.d+' von 256';d.appendChild(t);h.appendChild(d)});
+  if(hits.length>24){const p=document.createElement('p');p.className='note';p.textContent='... und '+(hits.length-24)+' weitere Treffer.';h.appendChild(p)}
+  if(!hits.length){h.innerHTML='<p class="note">Keine Treffer im Radius.</p>'}
+}
+['iq','ir'].forEach(i=>$(i).addEventListener('input',renderI));
+
+/* ---------- 5 Alignment (Port von src/align.rs) ---------- */
+function alignPairs(pairs,times,cfg){
+  const p=pairs.map(([q,t])=>[q,t,t-q]).sort((a,b)=>a[2]-b[2]);const used=new Array(p.length).fill(false);const cands=[];
+  const st=[...times].sort((a,b)=>a-b);
+  for(let h=0;h<100;h++){
+    const live=[];for(let i=0;i<p.length;i++)if(!used[i])live.push(i);
+    if(live.length<cfg.min)break;
+    let best=[0,0],lo=0;
+    for(let hi=0;hi<live.length;hi++){while(p[live[hi]][2]-p[live[lo]][2]>cfg.tol)lo++;if(hi-lo>best[1]-best[0])best=[lo,hi]}
+    if(best[1]-best[0]+1<cfg.min)break;
+    const cl=live.slice(best[0],best[1]+1).map(i=>p[i]);live.slice(best[0],best[1]+1).forEach(i=>used[i]=true);
+    cl.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+    let start=0;
+    for(let end=1;end<=cl.length;end++){
+      if(end<cl.length&&cl[end][0]-cl[end-1][0]<=cfg.gap)continue;
+      const part=cl.slice(start,end);start=end;
+      const frames=[];part.forEach(x=>{if(!frames.length||frames[frames.length-1]!==x[0])frames.push(x[0])});
+      if(frames.length<cfg.min)continue;
+      const offs=part.map(x=>x[2]).sort((a,b)=>a-b);const qs=part[0][0],qe=part[part.length-1][0],off=offs[Math.floor(offs.length/2)];
+      let ts=Infinity,te=-Infinity;
+      for(let g=0;g<part.length;){let e=g;while(e<part.length&&part[e][0]===part[g][0])e++;let nb=part[g];for(let k=g;k<e;k++)if(Math.abs(part[k][2]-off)<Math.abs(nb[2]-off))nb=part[k];ts=Math.min(ts,nb[1]);te=Math.max(te,nb[1]);g=e}
+      const inr=st.filter(t=>t>=qs&&t<=qe).length;
+      cands.push({qs,qe,ts,te,off,matches:frames.length,density:frames.length/Math.max(inr,frames.length),frames});
+    }
+  }
+  cands.sort((a,b)=>b.matches-a.matches||a.qs-b.qs);
+  const claimed=new Set(),kept=[];
+  for(const c of cands){const un=c.frames.filter(f=>!claimed.has(f)).length;if(un>=cfg.min&&un*2>c.frames.length){c.frames.forEach(f=>claimed.add(f));kept.push(c)}}
+  return kept.sort((a,b)=>a.qs-b.qs)}
+function runAlign(qk,thr,cfg){
+  const pairs=[],times=[];W[qk].forEach((qw,i)=>{times.push(i);W.o.forEach((tw,j)=>{if(ham(qw,tw)<=thr)pairs.push([i,j])})});
+  return alignPairs(pairs,times,cfg)}
+const aS={q:'k',segs:[],geo:null};
+const CFG={tol:2,gap:3,min:3};
+const OFFS=[...Array(37).keys()].map(i=>i-17);
+function renderA(){
+  const qk=aS.q,thr=+$('at').value,off=+$('ao').value,Q=W[qk].length;
+  $('ato').textContent=thr;$('aoo').textContent=(off>0?'+':'')+off+' s';
+  const Hm=(i,j)=>ham(W[qk][i],W.o[j]);
+  let n=0;for(let i=0;i<Q;i++){const j=i+off;if(j>=0&&j<20&&Hm(i,j)<=thr)n++}
+  const cell=qk==='k'?24:22;
+  aS.geo=drawMatrix($('ah'),Q,20,cell,Hm,128,(i,j)=>Hm(i,j)<=thr?1:0,null,(x,L,T)=>{
+    x.strokeStyle=css('--amber');x.lineWidth=2;
+    for(let i=0;i<Q;i++){const j=i+off;if(j>=0&&j<20)x.strokeRect(L+j*cell+1,T+i*cell+1,cell-2,cell-2)}});
+  const hist=OFFS.map(o=>{let c=0;for(let i=0;i<Q;i++){const j=i+o;if(j>=0&&j<20&&Hm(i,j)<=thr)c++}return c});
+  const hc=$('ahist'),bw=14,hh=150,x=setup(hc,OFFS.length*bw+30,hh+34);const mx=Math.max(1,...hist);
+  x.font='11px system-ui';x.fillStyle=css('--muted');x.textAlign='right';x.fillText(mx,26,12);x.fillText(0,26,hh+2);
+  OFFS.forEach((o,k)=>{const h=hist[k]/mx*(hh-14);const px=30+k*bw;
+    x.fillStyle=o===off?css('--amber'):css('--teal');x.fillRect(px+1,hh-h,bw-2,h);
+    if(o===off){x.strokeStyle=css('--text');x.lineWidth=1.5;x.strokeRect(px+1,hh-h,bw-2,Math.max(h,2))}
+    if(hist[k]>0&&hist[k]===mx){x.fillStyle=css('--text');x.textAlign='center';x.fillText(hist[k],px+bw/2,hh-h-3)}
+    if(o%5===0){x.fillStyle=css('--muted');x.textAlign='center';x.fillText((o>0?'+':'')+o,px+bw/2,hh+14)}});
+  x.fillStyle=css('--muted');x.textAlign='left';x.fillText('Versatz in s',30,hh+30);
+  $('adiag').textContent='Versatz '+(off>0?'+':'')+off+' s: '+n+' Treffer auf dieser Diagonale (von '+Math.max(0,Math.min(Q,20-off)-Math.max(0,-off))+' möglichen Frames). Höchster Balken: '+Math.max(...hist)+' Treffer bei Versatz '+(OFFS[hist.indexOf(Math.max(...hist))]>0?'+':'')+OFFS[hist.indexOf(Math.max(...hist))]+' s.';
+  renderSegs(thr);
+}
+function renderSegs(thr){
+  const qk=aS.q,Q=W[qk].length;const segs=runAlign(qk,thr,CFG);aS.segs=segs;
+  const h=$('aseg');
+  h.innerHTML=segs.length?'<div class="scroll"><table><thead><tr><th>Segment</th><th>Anfrage</th><th>Ziel (Original)</th><th class="n">Versatz</th><th class="n">Frames</th><th class="n">Dichte</th></tr></thead><tbody>'+segs.map((s,i)=>'<tr><td><b>'+'AB'[i]+'</b></td><td>'+s.qs+' bis '+s.qe+' s</td><td>'+s.ts+' bis '+s.te+' s</td><td class="n">'+(s.off>0?'+':'')+s.off+' s</td><td class="n">'+s.matches+'</td><td class="n">'+Math.round(s.density*100)+' %</td></tr>').join('')+'</tbody></table></div>':'<p class="warn">Kein Segment: weniger als '+CFG.min+' Treffer-Frames in einem Versatzfenster. Erhöhe die Schwelle.</p>';
+  const tl=$('atl');tl.innerHTML='<h3>Zeitleiste Anfrage</h3>';
+  const sOf=t=>segs.findIndex(s=>t>=s.qs&&t<=s.qe);
+  const strip=document.createElement('div');strip.className='strip';strip.style.setProperty('--tw',qk==='k'?'72px':'56px');
+  for(let i=0;i<Q;i++){const s=segs.findIndex(s=>{ // Frame gehört zu Segment, wenn er einen Treffer im Versatzfenster hat
+      return W.o.some((tw,j)=>ham(W[qk][i],tw)<=thr&&Math.abs((j-i)-s.off)<=CFG.tol)&&i>=s.qs&&i<=s.qe});
+    const c=document.createElement('div');c.className='cell'+(s>=0?' on':'');c.appendChild(img(qk,i,'','Anfrage '+i+' s'));
+    const b=document.createElement('span');b.className='badge b'+(s>=0?s:2);b.textContent=s>=0?'Segment '+'AB'[s]:'Lücke';c.appendChild(b);
+    const l=document.createElement('span');l.textContent=i+' s';c.appendChild(l);strip.appendChild(c)}
+  tl.appendChild(strip);
+  const t2=document.createElement('h3');t2.textContent='Zeitleiste Original';tl.appendChild(t2);
+  const s2=document.createElement('div');s2.className='strip';s2.style.setProperty('--tw','56px');
+  for(let j=0;j<20;j++){const si=segs.findIndex(s=>j>=s.ts&&j<=s.te);const c=document.createElement('div');c.className='cell'+(si>=0?' on':'');c.appendChild(img('o',j,'','Original '+j+' s'));
+    const b=document.createElement('span');b.className='badge b'+(si>=0?si:2);b.textContent=si>=0?'Segment '+'AB'[si]:'';c.appendChild(b);const l=document.createElement('span');l.textContent=j+' s';c.appendChild(l);s2.appendChild(c)}
+  tl.appendChild(s2);
+  $('see5').textContent=qk==='k'?'Beim Clip zeigt das Histogramm einen klaren Gipfel bei +5 s: ein Segment, 8 Frames, ohne Lücke.':'Die Kompilation hat zwei Gipfel (+3 s und 0 s). Das fremde Stück in der Mitte (Anfrage 6 bis 11 s) bleibt Lücke.';
+}
+radio($('av'),[['k','Clip (Original ab 5 s, 8 s lang)'],['m','Kompilation (Original, Fremd, Original)']],'av','k',v=>{aS.q=v;const s0=runAlign(v,+$('at').value,CFG)[0];$('ao').value=s0?s0.off:0;renderA()});
+['at','ao'].forEach(i=>$(i).addEventListener('input',renderA));
+$('abest').addEventListener('click',()=>{const s=aS.segs[0];if(s){$('ao').value=s.off;renderA();$('atl').scrollIntoView({block:'nearest'})}});
+$('ahist').addEventListener('click',e=>{const c=$('ahist'),r=c.getBoundingClientRect(),k=c.width/2/r.width;const idx=Math.floor(((e.clientX-r.left)*k-30)/14);if(idx>=0&&idx<OFFS.length){$('ao').value=OFFS[idx];renderA()}});
+redraws.push(renderA);
+
+/* ---------- 6 Zeit ---------- */
+function renderZ(){
+  const p=+$('zl').value/100,m=+$('zm').value,sw=$('zs').checked,L=m*60;
+  $('zlo').textContent=fmt(p*100,1)+' %';$('zmo').textContent=m+' min';
+  const old=sw?1.5*(1-p)*L:(1-p)*L,dr=old-L;
+  $('zold').textContent=(dr>=0?'+':'−')+fmt(Math.abs(dr),1)+' s Drift';
+  $('zoldt').textContent='Zeit am Videoende laut alter Uhr: '+fmt(old,1)+' s statt '+fmt(L,1)+' s'+(sw?' (zweite Hälfte mit 50p läuft doppelt so schnell)':' (fehlende Frames werden nicht gezählt)')+'.';
+  $('znew').textContent='0,0 s Drift (Modell)';
+  $('zwarn').innerHTML=Math.abs(dr)>2?'<b>Über dem Versatzfenster:</b> '+fmt(Math.abs(dr),1)+' s Drift sind mehr als die 2 s Toleranz des Alignments. Ein durchgehender Treffer-Streifen müsste in mehrere Segmente zerfallen.':'<b>Unter dem Versatzfenster:</b> '+fmt(Math.abs(dr),1)+' s Drift liegen innerhalb der 2 s Toleranz. Bei längerem Video oder mehr Verlust ändert sich das.';
+}
+['zl','zm','zs'].forEach(i=>$(i).addEventListener('input',renderZ));renderZ();
+
+/* ---------- 7 SigLIP ---------- */
+const gS={v:'r',sel:[5,5]};let gG;
+function renderG(){
+  const t=+$('st').value,v=gS.v,M=D.s[v];$('sto').textContent=fmt(t,2);
+  let dg=0,off=0;for(let i=0;i<20;i++)for(let j=0;j<20;j++)if(M[i][j]>=t-1e-9){if(i===j)dg++;else off++}
+  gG=drawMatrix($('sc'),20,20,22,(i,j)=>1-M[i][j],0.5,(i,j)=>M[i][j]>=t-1e-9?(i===j?1:2):0,gS.sel);
+  $('sfound').textContent='Gefundene Frames: '+dg+' von 20';
+  $('soff').textContent='Ungewollte Paare abseits: '+off+' von 380';
+  const [i,j]=gS.sel;const p=$('spair');p.innerHTML='';
+  const c1=document.createElement('div');c1.className='card';c1.append('Original '+i+' s',img('o',i));
+  const c2=document.createElement('div');c2.className='card';c2.append(VN[v]+' '+j+' s',img(v,j));p.append(c1,c2);
+  $('sread').textContent='Ähnlichkeit '+fmt(M[i][j],2)+': '+(M[i][j]>=t-1e-9?'über der Schwelle':'unter der Schwelle')+(i===j?' (gleiche Sekunde)':' (andere Sekunde, wäre ungewollt)');
+}
+radio($('sv'),['o','r','c','f','x'].map(k=>[k,k==='o'?'Original gegen Original':VN[k]]),'sv','r',v=>{gS.v=v;renderG()});
+$('st').addEventListener('input',renderG);
+$('s90').addEventListener('click',()=>{$('st').value=.9;renderG()});$('s97').addEventListener('click',()=>{$('st').value=.97;renderG()});
+matrixNav($('sc'),20,20,()=>gG,()=>gS.sel,(i,j)=>{gS.sel=[i,j];renderG()});
+redraws.push(renderG);
+
+/* ---------- 8 Vergleich ---------- */
+{const rows=['r','c','f','x'].map(k=>{const ds=W.o.map((w,i)=>ham(w,W[k][i])),ss=W.o.map((w,i)=>D.s[k][i][i]);
+  const avg=a=>a.reduce((x,y)=>x+y,0)/a.length;
+  return '<tr><td>'+VN[k]+'</td><td class="n">'+Math.min(...ds)+' bis '+Math.max(...ds)+' (Mittel '+fmt(avg(ds),0)+')</td><td>'+(avg(ds)<=31?'ähnlich':'verschieden')+'</td><td class="n">'+fmt(Math.min(...ss),2)+' bis '+fmt(Math.max(...ss),2)+' (Mittel '+fmt(avg(ss),2)+')</td></tr>'});
+  $('vt').innerHTML='<thead><tr><th>Variante</th><th class="n">PDQ-Distanz je Frame (von 256)</th><th>PDQ-Urteil (Schwelle 31)</th><th class="n">SigLIP-Ähnlichkeit je Frame</th></tr></thead><tbody>'+rows.join('')+'</tbody>'}
+
+/* ---------- 9 Befehle ---------- */
+const CMDS=['oxiframe compare orig.mp4 clip.mp4 --align','oxiframe index build videos.idx *.mp4','oxiframe index query videos.idx clip.mp4 --align','oxiframe embed-compare a.mp4 b.mp4 --model models/siglip --align','scripts/run-tests.sh'];
+CMDS.forEach((c,i)=>{const d=document.createElement('div');d.className='cmd';d.innerHTML='<code id="cmd'+i+'" tabindex="0"></code>';d.firstChild.textContent=c;const b=document.createElement('button');b.type='button';b.className='alt';b.textContent='Kopieren';b.setAttribute('aria-label','Befehl kopieren: '+c);
+  b.addEventListener('click',async()=>{const el=d.firstChild;const r=document.createRange();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);try{await navigator.clipboard.writeText(c);b.textContent='Kopiert'}catch(e){b.textContent='Markiert, Strg+C'}setTimeout(()=>b.textContent='Kopieren',1800)});d.appendChild(b);$('cmds').appendChild(d)});
+
+/* ---------- Navigation ---------- */
+const SEC=[['einstieg','Einstieg'],['pdq','PDQ-Hash'],['matrix','Matrix'],['index','Index-Suche'],['alignment','Alignment'],['zeit','Zeitbasis'],['siglip','SigLIP'],['vergleich','PDQ vs. SigLIP'],['grenzen','Grenzen']];
+SEC.forEach(([id,t])=>{const li=document.createElement('li');li.innerHTML='<a href="#'+id+'">'+t+'</a>';$('nav').appendChild(li)});
+const io=new IntersectionObserver(es=>{es.forEach(e=>{if(e.isIntersecting)document.querySelectorAll('nav a').forEach(a=>a.setAttribute('aria-current',a.getAttribute('href')==='#'+e.target.id))})},{rootMargin:'-40% 0px -55% 0px'});
+SEC.forEach(([id])=>io.observe($(id)));
+
+renderStep();renderP();renderM();renderI();renderA();renderG();
+</script>
+</body>
+</html>
