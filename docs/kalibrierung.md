@@ -427,3 +427,12 @@ min 3: 3, mit min 5: 0); bei d <= 69 mit min_matches >= 3 gibt es keine (mit min
   sind; (c) die Clips sind um bis zu 2 Frames gegen die nominelle Zeit versetzt (ungeklärt: `-ss` oder Neukodierung);
   (d) das Verhalten mit einem Index von 1 s Abstand statt jedem Frame (hier nicht gemessen).
 * Die Dateien unter `testdata/corpus/eval/` (alter Lauf) bleiben zum Vergleich liegen; neue Ergebnisse in `eval-allframes/`.
+
+## 10. Standardwert `max_gap` = 5 s
+
+Folge aus Abschnitt 9: `AlignConfig::default().max_gap` steht jetzt auf 5 s (vorher 3 s). Die Lückentoleranz für Tempo-Geraden
+und die Verkettung bleibt bewusst fest bei 6 s (`SLOPE_GAP`): Mit `2·max_gap` = 10 s las die Suche eine Stufe im Versatz
+(Schnitt) als Tempo-Rampe (Test `step_in_offset_is_not_a_ramp` schlug fehl, Segment mit Tempo 1,17).
+Messung (Index mit jedem Frame, Schwelle d≤31, Merge aus, `testdata/corpus/eval-gap5`): Alignment-Recall 0,6285 (vorher 0,5946),
+Segmente je erkennbarem Positiv 1,00 (vorher 1,09), 0 falsche Segmente auf 3 480 Negativen, Startfehler med 0,03 s / p95 0,20 s.
+Der Test `large_gap_splits_segments` nutzt jetzt eine Lücke von 6 s.

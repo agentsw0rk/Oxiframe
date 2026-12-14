@@ -166,7 +166,7 @@ verändert wurden.
 - Gerechnet wird in echten Sekunden, nicht in Frame-Indizes. Unterschiedliche Bildraten und Abtastphasen stören nicht
   (geprüft: 25 fps gegen 30 fps gibt Versatz 0).
 - Parameter: `--offset-tolerance` (Standard 2 s, sollte mindestens der Abstand gehashter Frames sein), `--max-gap`
-  (Standard 3 s) und `--min-matches` (Standard 3). Die Standardwerte sind für 1 Frame pro Sekunde gedacht und nicht
+  (Standard 5 s) und `--min-matches` (Standard 3). Die Standardwerte sind für 1 Frame pro Sekunde gedacht und nicht
   an echten Daten kalibriert. Es gibt keine Option für das Tempo; erkannt wird 0,8 bis 1,25.
 - **Gewichtete Stimmen:** Jedes Paar zählt `1/sqrt(deg_q·deg_t)` (`deg` = Zahl der Paare des Anfrage- bzw. Ziel-Frames).
   Eine Diagonale aus eindeutigen Frames bringt etwa 1 je Frame, ein Standbild-Block (k×k gleiche Frames, k² Paare)
@@ -182,10 +182,10 @@ verändert wurden.
   `offset` ist der Versatz `Ziel − Anfrage` bei `query_start`; die Zuordnung ist
   `Ziel(q) = query_start + offset + speed·(q − query_start)`. Zwei Wege: (1) Abstimmung in gescherten Koordinaten
   `Ziel − s·Anfrage` für die Standardsteigungen 25/23,976 (PAL-Speedup), 25/24, 30/25, 1001/1000 und deren Kehrwerte;
-  dort gilt die doppelte Lückentoleranz (`2·max_gap`, bei echtem Material fehlen an Szenenwechseln 4–5 s Treffer),
+  dort gilt eine feste Lückentoleranz von 6 s (`SLOPE_GAP`, unabhängig von `max_gap`; bei echtem Material fehlen an Szenenwechseln 4–5 s Treffer),
   und ein Segment mit Tempo ≠ 1 wird nur angenommen, wenn es mindestens 6 Frames hat und die Gerade mindestens
   1,5-mal so viele Paare erklärt wie das beste Fenster mit Steigung 1. (2) Verkettung aufeinanderfolgender Segmente
-  (Lücke höchstens `2·max_gap`), wenn eine Ausgleichsgerade (Steigung 0,8 bis 1,25, 95 % der Paare innerhalb
+  (Lücke höchstens `SLOPE_GAP` = 6 s), wenn eine Ausgleichsgerade (Steigung 0,8 bis 1,25, 95 % der Paare innerhalb
   `offset_tolerance/2`) die Streuung auf höchstens das 0,6-Fache der Stücke mit Steigung 1 senkt; ein Schnitt (Stufe im
   Versatz) bleibt so getrennt. Steigungen 0,5 oder 2 werden nicht erzwungen. Das Tempo ist die Ausgleichsgerade
   (z. B. 1,0432 statt 1,0427 bei 1 Hash/s); `index query --align` und `compare --align` zeigen es als „Tempo ×1,043“.

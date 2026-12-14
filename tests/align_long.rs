@@ -59,7 +59,7 @@ struct Expected {
 
 /// Diagonale: Anfrage-Sekunden `q0..q0+len`, Ziel `q + offset`. Je Sekunde ein Paar.
 /// `dropout`: Ausfallwahrscheinlichkeit, höchstens 2 Ausfälle hintereinander (Standard-`max_gap` ist
-/// 3 s, mehr würde das Segment legitim trennen); erstes und letztes Paar bleiben erhalten.
+/// 5 s, mehr würde das Segment legitim trennen); erstes und letztes Paar bleiben erhalten.
 /// `jitter`: Versatz je Paar gleichverteilt in +-jitter.
 fn diagonal(
     rng: &mut Rng,

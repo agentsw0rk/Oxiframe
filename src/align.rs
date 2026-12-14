@@ -80,6 +80,10 @@ const WINDOW: i64 = 4;
 const THRESHOLD_SHARE: f64 = 0.5;
 /// Geneigte Hypothesen brauchen mindestens so viele Frames.
 const SLOPED_MIN_FRAMES: f64 = 6.0;
+/// Lückentoleranz (Sekunden) für Tempo-Geraden und die Verkettung von Segmenten. Bewusst fest und
+/// unabhängig von `max_gap`: Mit größerer Toleranz liest die Suche einen Schnitt (Stufe im Versatz)
+/// als Tempo-Rampe (Test `step_in_offset_is_not_a_ramp`).
+const SLOPE_GAP: f64 = 6.0;
 /// Die Gerade muss so viel mehr Paare erklären als Steigung 1.
 const SLOPED_GAIN: f64 = 1.5;
 /// Steigungen näher an 1 gelten als 1.
@@ -102,7 +106,7 @@ impl Default for AlignConfig {
     fn default() -> Self {
         Self {
             offset_tolerance: 2.0,
-            max_gap: 3.0,
+            max_gap: 5.0,
             min_matches: 3,
         }
     }
@@ -535,7 +539,7 @@ impl State {
     fn sloped_stage(&mut self, items: &mut Vec<Item>) -> Result<()> {
         let tol = self.config.offset_tolerance;
         let width = tol / WINDOW as f64;
-        let max_gap = self.config.max_gap;
+        let max_gap = SLOPE_GAP / 2.0;
         let min_frames = SLOPED_MIN_FRAMES.max(2.0 * self.config.min_matches as f64);
         let mut dead = vec![false; items.len()];
         let mut any = false;
@@ -657,7 +661,7 @@ impl State {
     fn chain(&mut self) {
         let mut kept = std::mem::take(&mut self.kept);
         kept.sort_by(|a, b| a.segment.query_start.total_cmp(&b.segment.query_start));
-        let link = 2.0 * self.config.max_gap;
+        let link = SLOPE_GAP;
         let mut out = Vec::with_capacity(kept.len());
         let mut i = 0;
         while i < kept.len() {
@@ -826,7 +830,7 @@ mod tests {
 
     #[test]
     fn small_gap_is_bridged_and_lowers_density() {
-        // Sekunden 8 und 9 fehlen (veränderte Stelle), Lücke 3 s <= max_gap.
+        // Sekunden 8 und 9 fehlen (veränderte Stelle), Lücke 2 s <= max_gap.
         let s = align_pairs(&diagonal(20, 0.0, &[8, 9]), &times(20), cfg()).unwrap();
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].matches, 18);
@@ -835,10 +839,15 @@ mod tests {
 
     #[test]
     fn large_gap_splits_segments() {
-        let s = align_pairs(&diagonal(20, 0.0, &[8, 9, 10, 11]), &times(20), cfg()).unwrap();
+        let s = align_pairs(
+            &diagonal(20, 0.0, &[8, 9, 10, 11, 12, 13]),
+            &times(20),
+            cfg(),
+        )
+        .unwrap();
         assert_eq!(s.len(), 2);
         assert_eq!((s[0].query_start, s[0].query_end), (0.0, 7.0));
-        assert_eq!((s[1].query_start, s[1].query_end), (12.0, 19.0));
+        assert_eq!((s[1].query_start, s[1].query_end), (14.0, 19.0));
     }
 
     #[test]
