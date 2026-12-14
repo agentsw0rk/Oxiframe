@@ -389,9 +389,10 @@ fn f11_150_clips_with_150_offsets() {
     assert_eq!(r.phantoms, 0, "{r:?}");
 }
 
-/// F1: Dieselbe Anfrage-Stelle kommt 3x im Ziel vor. Gewünscht: 3 Segmente (je Kopie eins).
+/// F1: Dieselbe Anfrage-Stelle kommt 3x im Ziel vor: 3 Segmente (je Kopie eins, gleiche
+/// Anfragezeiten, verschiedene Versätze). Früher 1 Segment, weil ein Anfrage-Frame nur einem
+/// Segment gehörte.
 #[test]
-#[ignore = "bekannte Lücke (F1): ein Anfrage-Frame gehört nur einem Segment, gemessen: 1 statt 3 Segmente (2 Kopien fehlen); nicht Teil der Steigungs-/Gewichtungsarbeit"]
 fn f1_same_query_passage_three_times_in_target() {
     let mut rng = Rng::new(1);
     let mut pairs = Vec::new();
@@ -404,6 +405,221 @@ fn f1_same_query_passage_three_times_in_target() {
     println!("F1: {r:?}");
     assert_eq!(found.len(), 3, "{r:?}");
     assert_eq!(r.matched, 3, "{r:?}");
+    assert!(r.max_boundary_error <= 2.0, "{r:?}");
+    assert!(found.iter().all(|s| s.speed == 1.0), "{found:?}");
+}
+
+/// F1: 2 und 3 Kopien (mit Rauschen im Hintergrund, mehrere Seeds): je Kopie genau ein Segment,
+/// keine Phantome.
+#[test]
+fn f1_two_and_three_copies_with_noise() {
+    for copies in [2usize, 3] {
+        for seed in 1..=10 {
+            let mut rng = Rng::new(100 * copies as u64 + seed);
+            let mut pairs = Vec::new();
+            let mut expected = Vec::new();
+            for k in 0..copies {
+                let offset = 2000.0 + 2500.0 * k as f64 + rng.range(0.0, 500.0).floor();
+                expected.push(diagonal(&mut rng, &mut pairs, 0.0, 60, offset, 0.05, 0.5));
+            }
+            noise(&mut rng, &mut pairs, 60 * 4, 60.0, 10_800.0);
+            let found = align_pairs(&pairs, &query_times(0.0, 60.0), cfg()).unwrap();
+            let r = evaluate(&found, &expected);
+            assert_eq!(
+                r.matched, copies,
+                "{copies} Kopien, Seed {seed}: {r:?} {found:?}"
+            );
+            assert_eq!(
+                r.phantoms, 0,
+                "{copies} Kopien, Seed {seed}: {r:?} {found:?}"
+            );
+            assert!(r.max_boundary_error <= 2.0, "Seed {seed}: {r:?}");
+        }
+    }
+}
+
+/// F1: Kopien unterschiedlicher Länge, in der Anfrage teilweise überlappend (A deckt 0-60, B 40-100):
+/// beide Segmente bleiben vollständig erhalten.
+#[test]
+fn f1_partially_overlapping_copies_keep_both_segments() {
+    for (a_off, b_off) in [(1000.0, 3000.0), (3000.0, 1000.0)] {
+        let mut rng = Rng::new(5);
+        let mut pairs = Vec::new();
+        let a = diagonal(&mut rng, &mut pairs, 0.0, 61, a_off, 0.02, 0.5);
+        let b = diagonal(&mut rng, &mut pairs, 40.0, 61, b_off, 0.02, 0.5);
+        let found = align_pairs(&pairs, &query_times(0.0, 101.0), cfg()).unwrap();
+        let r = evaluate(&found, &[a, b]);
+        assert_eq!(found.len(), 2, "{r:?} {found:?}");
+        assert_eq!(r.matched, 2, "{r:?}");
+        assert!(r.max_boundary_error <= 2.0, "{r:?} {found:?}");
+    }
+    // Starke Überlappung (B deckt 10-100 innerhalb A 0-100): der Großteil der Frames von B ist
+    // vergeben, die Kopie bleibt trotzdem erhalten.
+    let mut rng = Rng::new(6);
+    let mut pairs = Vec::new();
+    let a = diagonal(&mut rng, &mut pairs, 0.0, 101, 1000.0, 0.02, 0.5);
+    let b = diagonal(&mut rng, &mut pairs, 10.0, 91, 4000.0, 0.02, 0.5);
+    let found = align_pairs(&pairs, &query_times(0.0, 101.0), cfg()).unwrap();
+    let r = evaluate(&found, &[a, b]);
+    assert_eq!((found.len(), r.matched), (2, 2), "{r:?} {found:?}");
+}
+
+/// F1: Eine Kopie mit Tempo != 1 (PAL-Speedup als Standardsteigung, 1,1 über die Verkettung) und
+/// eine Kopie mit Tempo 1: zwei Segmente mit dem jeweiligen Tempo.
+#[test]
+fn f1_copy_with_tempo_plus_copy_with_tempo_one() {
+    for slope in [25.0 / 23.976, 1.1] {
+        let mut rng = Rng::new(8);
+        let mut pairs = Vec::new();
+        let n = 300usize;
+        for i in 0..n {
+            let q = i as f64;
+            pairs.push((q, 1000.0 + slope * q + rng.range(-0.3, 0.3)));
+        }
+        let sloped = Expected {
+            q0: 0.0,
+            q1: (n - 1) as f64,
+            t0: 1000.0,
+            t1: 1000.0 + slope * (n - 1) as f64,
+        };
+        let flat = diagonal(&mut rng, &mut pairs, 0.0, n, 5000.0, 0.02, 0.5);
+        let found = align_pairs(&pairs, &query_times(0.0, n as f64), cfg()).unwrap();
+        let r = evaluate(&found, &[sloped, flat]);
+        assert_eq!(found.len(), 2, "Tempo {slope}: {r:?} {found:?}");
+        assert_eq!(r.matched, 2, "Tempo {slope}: {r:?} {found:?}");
+        let s = found.iter().find(|s| s.target_start < 3000.0).unwrap();
+        assert!((s.speed - slope).abs() < 0.005, "{s:?}");
+        let f = found.iter().find(|s| s.target_start >= 3000.0).unwrap();
+        assert_eq!(f.speed, 1.0, "{f:?}");
+    }
+}
+
+/// F1: Rauschen (20 zufällige Partner je Anfrage-Frame) bildet auf den Frames einer Einzelkopie
+/// keine zusätzlichen "Kopien": mit der Kopie gibt es genau ein Segment. Reines Rauschen liefert
+/// gelegentlich ein Zufallssegment aus 3 Frames (wie vor F1, freie Frames); auf den vergebenen
+/// Frames der Kopie reicht dessen Gewicht (etwa 3 / sqrt(21)) nicht für `min_matches`.
+#[test]
+fn f1_noise_gives_no_extra_segments() {
+    let mut chance = 0;
+    for seed in 1..=20 {
+        let mut rng = Rng::new(500 + seed);
+        let mut pairs = Vec::new();
+        noise(&mut rng, &mut pairs, 120 * 20, 120.0, 10_800.0);
+        let found = align_pairs(&pairs, &query_times(0.0, 120.0), cfg()).unwrap();
+        assert!(
+            found.iter().all(|s| s.matches <= 4),
+            "Seed {seed}: {found:?}"
+        );
+        chance += found.len();
+
+        let e = diagonal(&mut rng, &mut pairs, 0.0, 120, 4321.0, 0.05, 0.5);
+        let found = align_pairs(&pairs, &query_times(0.0, 120.0), cfg()).unwrap();
+        let r = evaluate(&found, &[e]);
+        assert_eq!((found.len(), r.matched), (1, 1), "Seed {seed}: {found:?}");
+    }
+    println!("F1 Rauschen: {chance} Zufallssegmente ohne Kopie in 20 Seeds");
+}
+
+/// F1: Standbilder liefern keine Kopien: quadratischer Block (k x k), rechteckiger Block (Anfrage-Standbild
+/// kürzer als im Ziel) und dasselbe Standbild an drei Stellen im Ziel geben je höchstens ein Segment,
+/// neben echten Kopien bleiben genau die Kopien plus höchstens ein Block-Segment.
+#[test]
+fn f1_still_blocks_give_no_copies() {
+    // (Anfrage-Frames, Ziel-Frames je Stelle, Stellen)
+    for (k, big_k, places) in [
+        (50, 50, 1),
+        (10, 60, 1),
+        (30, 200, 1),
+        (20, 20, 3),
+        (40, 10, 3),
+    ] {
+        let mut pairs = Vec::new();
+        for p in 0..places {
+            for q in 0..k {
+                for t in 0..big_k {
+                    pairs.push((q as f64, 1000.0 + 500.0 * p as f64 + t as f64));
+                }
+            }
+        }
+        let found = align_pairs(&pairs, &query_times(0.0, k as f64), cfg()).unwrap();
+        assert!(
+            found.len() <= 1,
+            "{k}x{big_k} an {places} Stellen: {found:?}"
+        );
+
+        // Dazu zwei echte Kopien einer anderen Anfrage-Stelle.
+        let mut rng = Rng::new(9);
+        let a = diagonal(&mut rng, &mut pairs, 100.0, 50, 2000.0, 0.02, 0.5);
+        let b = diagonal(&mut rng, &mut pairs, 100.0, 50, 7000.0, 0.02, 0.5);
+        let found = align_pairs(&pairs, &query_times(0.0, 150.0), cfg()).unwrap();
+        let r = evaluate(&found, &[a, b]);
+        assert_eq!(r.matched, 2, "{k}x{big_k}: {r:?} {found:?}");
+        assert!(r.phantoms <= 1, "{k}x{big_k}: {r:?} {found:?}");
+    }
+}
+
+/// F1: Eine Einzelkopie (ohne Wiederholung im Ziel) gibt unverändert genau ein Segment mit
+/// unveränderten Grenzen (Werte wie vor der Änderung).
+#[test]
+fn f1_single_copy_unchanged() {
+    let mut rng = Rng::new(2);
+    let mut pairs = Vec::new();
+    let e = diagonal(&mut rng, &mut pairs, 10.0, 80, 777.0, 0.0, 0.0);
+    let found = align_pairs(&pairs, &query_times(0.0, 100.0), cfg()).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let s = &found[0];
+    assert_eq!((s.query_start, s.query_end), (e.q0, e.q1));
+    assert_eq!((s.target_start, s.target_end), (e.t0, e.t1));
+    assert_eq!(
+        (s.offset, s.speed, s.matches, s.density),
+        (777.0, 1.0, 80, 1.0)
+    );
+}
+
+/// F1: Eine weitere Kopie auf vergebenen Frames braucht eigenständige Belege: mindestens
+/// `2 * min_matches` Frames und eigenes Gewicht >= `min_matches`. Vereinzelte Treffer an einer anderen
+/// Zielstelle (jeder zweite Frame) ergeben mit 3 oder 5 Frames keine Kopie, mit 8 Frames schon, außer
+/// ihre Ziel-Frames passen auch zu vielen anderen Anfrage-Frames (Gewicht 8 / sqrt(2 * 5) = 2,5).
+/// Auf freien Frames genügen wie bisher 3 Treffer.
+#[test]
+fn f1_short_echo_on_claimed_frames_needs_own_evidence() {
+    // (Treffer, weitere Partner je Ziel-Frame, erwartete Segmente)
+    for (frames, partners, want) in [(3usize, 0usize, 1usize), (5, 0, 1), (8, 4, 1), (8, 1, 2)] {
+        let mut pairs: Vec<(f64, f64)> = (0..120).map(|q| (q as f64, q as f64 + 1000.0)).collect();
+        for i in 0..frames {
+            let t = 5010.0 + 2.0 * i as f64;
+            pairs.push((10.0 + 2.0 * i as f64, t));
+            // Weitere Anfrage-Frames (weit verstreut, ohne gemeinsamen Versatz) mit demselben Ziel-Frame.
+            for j in 0..partners {
+                pairs.push(((300 + 50 * (i * partners + j)) as f64, t));
+            }
+        }
+        let found = align_pairs(&pairs, &query_times(0.0, 2000.0), cfg()).unwrap();
+        assert_eq!(
+            found.len(),
+            want,
+            "{frames} Treffer, {partners} Partner: {found:?}"
+        );
+    }
+    // 3 Treffer auf freien Frames (Anfrage 200-204) bleiben ein Segment.
+    let mut pairs: Vec<(f64, f64)> = (0..120).map(|q| (q as f64, q as f64 + 1000.0)).collect();
+    pairs.extend((0..3).map(|i| (200.0 + 2.0 * i as f64, 5200.0 + 2.0 * i as f64)));
+    let found = align_pairs(&pairs, &query_times(0.0, 210.0), cfg()).unwrap();
+    assert_eq!(found.len(), 2, "{found:?}");
+}
+
+/// F1: Ein "Schatten" desselben Abschnitts (jeder Anfrage-Frame gleicht auch einem Ziel-Frame
+/// 10 bis 50 s später innerhalb desselben Abschnitts, z. B. wiederkehrende ruhige Einstellung) ist
+/// keine Kopie: die Zielbereiche überlappen, es bleibt ein Segment.
+#[test]
+fn f1_shadow_with_overlapping_target_is_no_copy() {
+    for shift in [10.0, 25.0, 50.0] {
+        let mut pairs: Vec<(f64, f64)> = (0..100).map(|q| (q as f64, q as f64 + 1000.0)).collect();
+        pairs.extend((0..100).map(|q| (q as f64, q as f64 + 1000.0 + shift)));
+        let found = align_pairs(&pairs, &query_times(0.0, 100.0), cfg()).unwrap();
+        assert_eq!(found.len(), 1, "Abstand {shift}: {found:?}");
+        assert_eq!((found[0].query_start, found[0].query_end), (0.0, 99.0));
+    }
 }
 
 /// F7: Geschwindigkeitsänderung (PAL-Speedup +4,27 %): die Paare liegen auf einer Geraden mit

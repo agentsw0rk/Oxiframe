@@ -437,6 +437,13 @@ Messung (Index mit jedem Frame, Schwelle d≤31, Merge aus, `testdata/corpus/eva
 Segmente je erkennbarem Positiv 1,00 (vorher 1,09), 0 falsche Segmente auf 3 480 Negativen, Startfehler med 0,03 s / p95 0,20 s.
 Der Test `large_gap_splits_segments` nutzt jetzt eine Lücke von 6 s.
 
+Nachtrag F1 (mehrere Kopien je Anfrage-Stelle, `docs/technik.md` Abschnitt 6): gleicher Lauf mit `--align-grid` vorher/nachher.
+Alle Zeilen mit Standardparametern (Toleranz 2 / `max_gap` 5 / `min_matches` 3, jede Schwelle) sind identisch (Recall 0,6285,
+0 falsche Segmente auf 3 480 Negativen, Segmente je Positiv 0,66). In allen 1701 Rasterzeilen bleiben Recall, falsche Segmente
+und Negative mit Segment gleich, auch bei `samefilm`; nur Segmente je Positiv steigen in 300 Zeilen leicht (`min_matches` 2 oder
+d <= 69/80, z. B. 0,67 -> 0,68), also zusätzliche Kopien im eigenen Film. Eine Variante mit `min_matches` statt `2·min_matches`
+Frames als Grenze brachte bei d <= 80 auf `samefilm` 1 bis 3 zusätzliche Segmente; deshalb die strengere Grenze.
+
 ## 11. Filmindex mit 1 s Abstand (Betriebsfall) und dichtere Anfrage
 
 Frage: Der Standard `--seconds-per-hash 1` baut Filmindizes mit einem Frame je Sekunde. Wie viel Trefferquote geht gegenüber

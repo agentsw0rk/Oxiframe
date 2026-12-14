@@ -173,9 +173,20 @@ verändert wurden.
   `offset_tolerance/2`) die Streuung auf höchstens das 0,6-Fache der Stücke mit Steigung 1 senkt; ein Schnitt (Stufe im
   Versatz) bleibt so getrennt. Steigungen 0,5 oder 2 werden nicht erzwungen. Das Tempo ist die Ausgleichsgerade
   (z. B. 1,0432 statt 1,0427 bei 1 Hash/s); `index query --align` und `compare --align` zeigen es als „Tempo ×1,043“.
-- Ein Anfrage-Frame gehört höchstens zu einem Abschnitt (der mit dem höheren Gewicht gewinnt; Teile, die nur im
-  Fenster eines viel gewichtigeren Abschnitts mitgekommen sind, kommen erst zuletzt dran). Mehrfach vorkommende Kopien
-  derselben Stelle im Ziel werden deshalb nicht einzeln aufgeführt (F1, offen).
+- Ein Anfrage-Frame gehört normalerweise höchstens zu einem Abschnitt (der mit dem höheren Gewicht gewinnt; Teile, die
+  nur im Fenster eines viel gewichtigeren Abschnitts mitgekommen sind, kommen erst zuletzt dran).
+- **Mehrere Kopien (F1):** Kommt dieselbe Anfrage-Stelle mehrfach im Ziel vor, erhält jede Kopie ein eigenes Segment
+  (gleiche Anfragezeiten, verschiedene Versätze). Ein weiteres Segment darf vergebene Anfrage-Frames nur mitbenutzen,
+  wenn (a) sein Zielbereich von dem jedes Segments, dessen Frames es mitbenutzt, um mehr als `offset_tolerance`
+  getrennt ist (andere Stelle im Ziel, kein Rand oder Schatten desselben Abschnitts) und (b) es eigenständige Belege hat:
+  eigene Gewichtssumme ≥ `min_matches` (doppelte Suchschwelle) und ≥ `2·min_matches` Frames, die frei oder nur von
+  anderen Kopien belegt sind. Standbild-Blöcke liefern so keine Kopien (k×k: Zielbereiche überlappen; k×K mit k < K:
+  Gewicht je Fenster höchstens etwa `2·sqrt(k/K)`), Rauschen auf den Frames einer Kopie ebenfalls nicht. Ohne
+  mitbenutzte Frames gilt die alte Regel unverändert; die Verkettung (Tempo) überspringt Stücke einer anderen Kopie,
+  statt die Kette abzubrechen. Kürzere Wiederholungen (3 bis 5 Frames bei `min_matches` 3) bleiben unberücksichtigt
+  (Beispiel im Korpus: vermutlich eine wiederholte 3-s-Einstellung in Sintel bei 40 s und 432 s, nicht visuell
+  geprüft; mit nur `min_matches` Frames als Grenze kamen solche Segmente auch auf `samefilm`-Negativen bei d ≤ 80
+  hinzu). Keine neuen Parameter, API und CLI unverändert.
 - Bei vielen gleichen Frames (Standbilder) entstehen quadratisch viele Paare. Über 50 Mio. Paare bricht das Alignment
   mit einem Hinweis auf `--merge-distance` ab.
 - `compare --align` bildet alle Paare per Brute Force (O(n·m)). `index query --align` nutzt die Treffer der Indexsuche
@@ -253,11 +264,10 @@ scripts/run-tests.sh --help
 
 `quick` führt auch die schnellen Tests für lange Videos aus (`tests/align_long.rs`: Schnittliste 2 h, 30-s-Clip in
 3-h-Ziel, Standbild-Block; `tests/time_base.rs`: Zeitbasis mit `ffmpeg`, übersprungen ohne `ffmpeg`).
-Die Stufe `long` führt die ignorierten Tests aus: Skalierung des Alignments (bis 5·10^7 Paare), Index mit 36 Mio.
-Hashes (ca. 6,6 GB RAM, 4,4 GB Datei; `OXIFRAME_BENCH_FRAMES` ändert die Zahl) und die **bekannten Lücken**. Diese
-prüfen die gewünschte Eigenschaft und schlagen heute absichtlich fehl; ihr `#[ignore = "..."]`-Text nennt die
-gemessene Abweichung. Heute ist nur noch F1 offen (siehe Abschnitt 14); die Stufe führt ihn gesondert aus, zeigt das
-Ergebnis und zählt ihn nicht als FEHLER. Einzeln:
+Die Stufe `long` führt die ignorierten Tests aus: Skalierung des Alignments (bis 5·10^7 Paare) und Index mit 36 Mio.
+Hashes (ca. 6,6 GB RAM, 4,4 GB Datei; `OXIFRAME_BENCH_FRAMES` ändert die Zahl). Bekannte Lücken (Tests, die die
+gewünschte Eigenschaft prüfen und mit `#[ignore = "bekannte Lücke: ..."]` markiert sind) gibt es derzeit keine; die
+letzte, F1 (dieselbe Stelle mehrfach im Ziel), ist geschlossen und läuft mit `quick` (Tests `f1_*`). Einzeln:
 `cargo test --release --test align_long -- --ignored --nocapture --test-threads=1`.
 
 ## 11. Korpus erzeugen
@@ -335,8 +345,14 @@ Grundgerüst (Phase 0) und großer Teil von Phase 1.
 
 Noch offen:
 
-- Bestätigte Lücke des Alignments (gemessen mit `tests/align_long.rs`):
-  - **Ein Segment je Anfrage-Frame:** dieselbe Stelle 3x im Ziel gibt 1 statt 3 Segmente (F1, Test bleibt `#[ignore]`).
+- Lücken des Alignments (gemessen mit `tests/align_long.rs`):
+  - Geschlossen: **Mehrere Kopien (F1):** dieselbe Stelle 3x im Ziel gibt 3 statt 1 Segment (Abschnitt 6); dazu Tests
+    für 2 und 3 Kopien mit Rauschen, teilweise überlappende Kopien, Kopie mit Tempo neben Kopie mit Tempo 1, Rauschen,
+    Standbilder, Schatten und Einzelkopie. Korpus (Index mit jedem Frame, Standard-Align): alle Zeilen mit
+    Standardparametern unverändert (Recall 0,6285, 0 falsche Segmente auf 3480 Negativen); im Align-Raster bleiben
+    Recall und falsche Segmente (auch `samefilm`) in allen 1701 Zeilen gleich, nur Segmente je Positiv steigen bei
+    `min_matches` 2 oder d ≤ 69/80 leicht (z. B. 0,67 → 0,68).
+  - Kurze Wiederholungen unter `2·min_matches` Frames werden nicht als eigene Kopie gemeldet (bewusst, siehe Abschnitt 6).
   - Geschlossen (Phase 2 des Alignments): Steigung ≠ 1 (PAL-Speedup per `ffmpeg`: 1 statt 4 Segmenten, Tempo 1,0432;
     synthetisch, 30 min: 1 statt 39), mehr als 100 Versätze (150 von 150 statt 100), große Standbild-Blöcke (100 von 100
     echten Segmenten neben einem Block 1500×1500 statt 0).

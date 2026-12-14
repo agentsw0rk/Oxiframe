@@ -88,7 +88,8 @@ Details, Formate und Messwerte: [docs/technik.md](docs/technik.md).
 ## Stand
 
 - Fertig: PDQ-Hashing (bit-identisch zu Metas Referenz, bis auf `test-padded-dimensions`), Binärindex, Alignment mit Tempo, Zeitbasis aus PTS, Embeddings, Embedding-Index, Eval-Werkzeug.
-- Offen: F1 (dieselbe Stelle mehrfach im Ziel ergibt nur ein Segment).
+- Geschlossen: F1 (dieselbe Stelle mehrfach im Ziel ergibt je Kopie ein eigenes Segment; Wiederholungen unter
+  `2·min_matches` Frames werden nicht gemeldet).
 - Offen: Alle Schwellen sind unkalibriert (u. a. Embedding-Schwelle 0,90, Alignment-Standardwerte).
 - Offen: Dekodieren mit `ffmpeg` im C-Pfad ist der Engpass, eine Parallelisierung fehlt.
 - Offen: Der Aufbau eines Embedding-Index braucht etwa 0,45 s je Frame (nur CPU).

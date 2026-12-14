@@ -19,8 +19,19 @@
 //!    bricht das Alignment mit einem Fehler ab (statt still zu kürzen).
 //! 3. Die Paare einer Hypothese werden nach Anfragezeit sortiert und an Lücken größer als
 //!    `max_gap` getrennt. Jeder Teil mit mindestens `min_matches` verschiedenen Anfrage-Frames
-//!    ist ein [`Segment`]. Ein Anfrage-Frame gehört höchstens zu einem Segment (wer zuerst
-//!    kommt, also das höhere Gewicht hat, gewinnt).
+//!    ist ein [`Segment`]. Ein Anfrage-Frame gehört normalerweise höchstens zu einem Segment
+//!    (wer zuerst kommt, also das höhere Gewicht hat, gewinnt).
+//!
+//!    **Mehrere Kopien (F1).** Kommt dieselbe Anfrage-Stelle mehrfach im Ziel vor, darf ein
+//!    weiteres Segment bereits vergebene Anfrage-Frames mitbenutzen, wenn (a) sein Zielbereich
+//!    von dem jedes Segments, dessen Frames es mitbenutzt, um mehr als `offset_tolerance`
+//!    getrennt ist (eine andere Stelle im Ziel, kein Rand oder Schatten desselben Abschnitts)
+//!    und (b) es eigenständige Belege hat: eigene Gewichtssumme mindestens `min_matches`
+//!    (doppelte Schwelle der Hypothesensuche) und mindestens `2 * min_matches` Frames, die frei
+//!    oder nur von anderen Kopien belegt sind. Bei Standbild-Blöcken überlappen die Zielbereiche
+//!    (k x k) oder das Gewicht bleibt unter etwa `2 * sqrt(k / K)` (k x K, k < K); sie liefern
+//!    so keine Kopien. Kürzere Wiederholungen (3 bis 5 Frames) bleiben wie bisher unberücksichtigt.
+//!    Ohne mitbenutzte Frames gilt die alte Regel unverändert.
 //! 4. **Standbild gegen Standbild:** Liefert die gewichtete Suche gar kein Segment (die
 //!    Gewichtssumme eines reinen Standbild-Blocks liegt bei etwa `offset_tolerance` + 1 und kann
 //!    unter der Schwelle liegen), wird aus den ungewichteten Paaren genau ein Segment gebildet.
@@ -40,13 +51,16 @@
 //!   Ziel monoton) werden zu einer Geraden zusammengefasst, wenn eine Ausgleichsgerade
 //!   (Steigung im Bereich, mindestens 95 % der Paare innerhalb `offset_tolerance / 2`) die Paare
 //!   deutlich besser beschreibt als die einzelnen Stücke mit Steigung 1 (Rest-Streuung höchstens
-//!   0,6-mal so groß). Eine Stufe im Versatz (Schnitt) bleibt dadurch getrennt.
+//!   0,6-mal so groß). Eine Stufe im Versatz (Schnitt) bleibt dadurch getrennt. Stücke einer
+//!   anderen Kopie (Segmente mit mitbenutzten Frames und weit entferntem Versatz) werden dabei
+//!   übersprungen statt die Kette abzubrechen.
 //!
 //! Die Zeiten sind echte Sekunden (Frame-Nummer / Bildrate), nicht Frame-Indizes. Dadurch
 //! stören unterschiedliche Bildraten und Abtastphasen nicht.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BinaryHeap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 
 use anyhow::{Result, bail, ensure};
@@ -78,6 +92,12 @@ pub const STANDARD_SPEEDS: [f64; 8] = [
 const WINDOW: i64 = 4;
 /// Schwelle der Hypothesensuche als Anteil von `min_matches` (Gewichtssumme).
 const THRESHOLD_SHARE: f64 = 0.5;
+/// Ein Segment, das vergebene Anfrage-Frames einer anderen Kopie mitbenutzt, braucht eine eigene
+/// Gewichtssumme von mindestens diesem Anteil von `min_matches`.
+const REUSE_SHARE: f64 = 1.0;
+/// ... und mindestens so viele mal `min_matches` Frames (gemessen am Korpus: mit 1x kommen auf
+/// `samefilm`-Negativen bei d <= 80 kurze 3-Frame-Segmente hinzu, mit 2x nicht).
+const REUSE_FRAMES: usize = 2;
 /// Geneigte Hypothesen brauchen mindestens so viele Frames.
 const SLOPED_MIN_FRAMES: f64 = 6.0;
 /// Lückentoleranz (Sekunden) für Tempo-Geraden und die Verkettung von Segmenten. Bewusst fest und
@@ -205,6 +225,8 @@ struct Item {
 struct Kept {
     segment: Segment,
     reps: Vec<(f64, f64)>,
+    /// Teilt Anfrage-Frames mit einer anderen Kopie (Segment mit getrenntem Zielbereich).
+    shared: bool,
 }
 
 struct Candidate {
@@ -240,7 +262,8 @@ pub fn align_pairs(
     let mut state = State {
         config,
         sorted_times,
-        claimed: HashSet::default(),
+        claimed: HashMap::default(),
+        more_claims: HashMap::default(),
         kept: Vec::new(),
         deferred: Vec::new(),
     };
@@ -399,8 +422,10 @@ fn search(
 struct State {
     config: AlignConfig,
     sorted_times: Vec<f64>,
-    /// Bereits vergebene Anfrage-Frames (als Bits).
-    claimed: HashSet<u64, Bits>,
+    /// Bereits vergebene Anfrage-Frames (als Bits) mit dem ersten Segment (Index in `kept`).
+    claimed: HashMap<u64, u32, Bits>,
+    /// Weitere Segmente je Anfrage-Frame (nur bei mehreren Kopien, sonst leer).
+    more_claims: HashMap<u64, Vec<u32>, Bits>,
     kept: Vec<Kept>,
     /// Teile mit viel kleinerem Gewicht als ihre Hypothese; sie kommen erst nach allen anderen dran.
     deferred: Vec<Candidate>,
@@ -445,15 +470,34 @@ impl State {
         Ok(())
     }
 
-    /// Ein Anfrage-Frame gehört höchstens zu einem Segment: Wer zuerst kommt, behält ihn.
+    /// Ein Anfrage-Frame gehört höchstens zu einem Segment: Wer zuerst kommt, behält ihn. Ausnahme
+    /// (F1, siehe Moduldoku): eine weitere Kopie an einer getrennten Stelle im Ziel mit eigenem
+    /// Gewicht von mindestens `REUSE_SHARE * min_matches` und mindestens `REUSE_FRAMES * min_matches`
+    /// nutzbaren Frames darf vergebene Frames mitbenutzen.
     fn keep(&mut self, c: Candidate) -> Result<bool> {
         let min = self.config.min_matches;
-        let unclaimed = c
-            .frames
-            .iter()
-            .filter(|f| !self.claimed.contains(*f))
-            .count();
-        if unclaimed < min || unclaimed * 2 <= c.frames.len() {
+        let enough = |n: usize| n >= min && n * 2 > c.frames.len();
+        // `unclaimed`: freie Frames wie bisher; `free`: zusätzlich Frames, deren Segmente alle einen
+        // getrennten Zielbereich haben (andere Kopie); `partners`: diese Segmente.
+        let (mut unclaimed, mut free) = (0, 0);
+        let mut partners: Vec<u32> = Vec::new();
+        for f in &c.frames {
+            let Some(&first) = self.claimed.get(f) else {
+                unclaimed += 1;
+                free += 1;
+                continue;
+            };
+            let more = self.more_claims.get(f).map_or(&[][..], Vec::as_slice);
+            let owners = || std::iter::once(&first).chain(more);
+            if owners().all(|&k| self.apart(k, &c.segment)) {
+                free += 1;
+                partners.extend(owners());
+            }
+        }
+        let reuse = !enough(unclaimed);
+        let own =
+            enough(free) && free >= REUSE_FRAMES * min && c.weight >= REUSE_SHARE * min as f64;
+        if reuse && !own {
             return Ok(false);
         }
         if self.kept.len() >= MAX_SEGMENTS {
@@ -462,12 +506,34 @@ impl State {
                  Material hin (erhöhen Sie --min-matches oder --merge-distance)"
             );
         }
-        self.claimed.extend(c.frames.iter().copied());
+        let idx = self.kept.len() as u32;
+        for &f in &c.frames {
+            match self.claimed.entry(f) {
+                Entry::Vacant(e) => {
+                    e.insert(idx);
+                }
+                Entry::Occupied(_) => self.more_claims.entry(f).or_default().push(idx),
+            }
+        }
+        partners.sort_unstable();
+        partners.dedup();
+        for &p in &partners {
+            self.kept[p as usize].shared = true;
+        }
         self.kept.push(Kept {
             segment: c.segment,
             reps: c.reps,
+            shared: !partners.is_empty(),
         });
         Ok(true)
+    }
+
+    /// Liegen die Zielbereiche des behaltenen Segments `k` und von `s` um mehr als
+    /// `offset_tolerance` auseinander (andere Stelle im Ziel)?
+    fn apart(&self, k: u32, s: &Segment) -> bool {
+        let o = &self.kept[k as usize].segment;
+        let tol = self.config.offset_tolerance;
+        s.target_start > o.target_end + tol || o.target_start > s.target_end + tol
     }
 
     /// Teilt die nach Anfragezeit sortierten Paare einer Hypothese an Lücken und macht Kandidaten daraus.
@@ -662,33 +728,49 @@ impl State {
         let mut kept = std::mem::take(&mut self.kept);
         kept.sort_by(|a, b| a.segment.query_start.total_cmp(&b.segment.query_start));
         let link = SLOPE_GAP;
+        // Stück einer anderen Kopie: teilt Frames mit einer Kopie und hat einen weit entfernten
+        // Versatz. Es wird übersprungen (bleibt für seine eigene Kette), statt die Kette abzubrechen.
+        let other_copy = |prev: &Segment, k: &Kept| {
+            let s = &k.segment;
+            k.shared
+                && ((s.target_start - s.query_start) - (prev.target_end - prev.query_end)).abs()
+                    > link
+        };
+        let mut used = vec![false; kept.len()];
         let mut out = Vec::with_capacity(kept.len());
-        let mut i = 0;
-        while i < kept.len() {
-            let (mut merged, mut next) = (None, i + 1);
-            let mut j = i + 1;
-            while j < kept.len()
-                && kept[j].segment.query_start - kept[j - 1].segment.query_end <= link
-                && kept[j].segment.target_start >= kept[j - 1].segment.target_start
-            {
-                match self.fit_chain(&kept[i..=j]) {
+        for i in 0..kept.len() {
+            if used[i] {
+                continue;
+            }
+            used[i] = true;
+            let mut pieces = vec![&kept[i]];
+            let mut merged = None;
+            for j in i + 1..kept.len() {
+                let prev = &pieces[pieces.len() - 1].segment;
+                if used[j] || other_copy(prev, &kept[j]) {
+                    continue;
+                }
+                let s = &kept[j].segment;
+                if s.query_start - prev.query_end > link || s.target_start < prev.target_start {
+                    break;
+                }
+                pieces.push(&kept[j]);
+                match self.fit_chain(&pieces) {
                     Some(m) => {
                         merged = Some(m);
-                        next = j + 1;
-                        j += 1;
+                        used[j] = true;
                     }
                     None => break,
                 }
             }
             out.push(merged.unwrap_or_else(|| kept[i].clone()));
-            i = next;
         }
         self.kept = out;
     }
 
     /// Ausgleichsgerade über die Paare der Kette; `None`, wenn sie die Paare nicht deutlich besser
     /// erklärt als die einzelnen Stücke mit Steigung 1.
-    fn fit_chain(&self, pieces: &[Kept]) -> Option<Kept> {
+    fn fit_chain(&self, pieces: &[&Kept]) -> Option<Kept> {
         let tol = self.config.offset_tolerance;
         let all: Vec<(f64, f64)> = pieces.iter().flat_map(|p| p.reps.iter().copied()).collect();
         let (a, s) = fit_line(&all)?;
@@ -752,7 +834,12 @@ impl State {
             matches: inl.len(),
             density: self.density(query_start, query_end, inl.len()),
         };
-        Some(Kept { segment, reps: inl })
+        let shared = pieces.iter().any(|p| p.shared);
+        Some(Kept {
+            segment,
+            reps: inl,
+            shared,
+        })
     }
 }
 
