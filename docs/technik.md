@@ -322,6 +322,14 @@ Die Logik (`src/eval.rs`) trennt Datenlieferanten und Auswertung: ein Lieferant 
 (`EvalCtx::evaluate_clip`), `sweep_frames`, `sweep_pairs`, `eval_align`, `recommend` und `analyze` sind unabhängig von
 der Scorequelle.
 
+**Hilfsprogramme** (`examples/`, mit `cargo run --release --example <name> -- …`):
+
+- `reindex OUT.idx MERGE|aus IN.idx…`: fügt Indizes zusammen und fasst optional Frames zusammen (Distanz `d`), ohne neu zu hashen.
+  Aus einem Index mit jedem Frame entstehen so die Merge-Indizes; das Ergebnis ist byte-identisch zu `films-all-16.idx` (geprüft).
+- `phase_check CORPUS FILMINDEX.idx CLIP…`: Diagnose zum Rasterfehler (Abschnitt 9 in `docs/kalibrierung.md`): PDQ-Distanz des
+  Clip-Frames zum zeitgleichen Film-Frame, zum nächsten 0,2-s-Rasterframe und zum Minimum in ±0,6 s. Die Rasterschritte gelten
+  für die vier Blender-Filme.
+
 ## 13. Aufbau der Quelldateien
 
 | Datei | Inhalt |
