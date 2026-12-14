@@ -8,4 +8,3 @@ pub mod hash;
 pub mod index;
 pub mod ingest;
 pub mod matching;
-pub mod yuv;
