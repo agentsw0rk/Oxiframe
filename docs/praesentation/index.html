@@ -196,7 +196,7 @@ footer{max-width:1040px;margin:0 auto;padding:8px 16px 40px;color:var(--muted);f
 <section id="alignment" aria-labelledby="h-align">
   <span class="num">5 · Alignment</span>
   <h2 id="h-align">Wo im Original liegt der Clip?</h2>
-  <p>Jedes Treffer-Paar (Anfragezeit, Zielzeit) stimmt für einen Versatz Ziel minus Anfrage, gerechnet in Sekunden. Das Fenster von 2 s Breite mit der größten Stimmensumme ist eine Hypothese. Ihre Paare werden an Lücken über 5 s getrennt (Standard <span class="mono">max_gap</span>, früher 3 s; die Lückentoleranz für Tempo-Geraden und die Verkettung liegt fest bei 6 s, sonst würde ein Schnitt im Versatz als Tempo-Rampe gelesen); ein Segment braucht mindestens 3 Treffer-Frames. Ein Anfrage-Frame gehört zu höchstens einem Segment.</p>
+  <p>Jedes Treffer-Paar (Anfragezeit, Zielzeit) stimmt für einen Versatz Ziel minus Anfrage, gerechnet in Sekunden. Das Fenster von 2 s Breite mit der größten Stimmensumme ist eine Hypothese. Ihre Paare werden an Lücken über 5 s getrennt (Standard <span class="mono">max_gap</span>, früher 3 s; die Lückentoleranz für Tempo-Geraden und die Verkettung liegt fest bei 6 s, sonst würde ein Schnitt im Versatz als Tempo-Rampe gelesen); ein Segment braucht mindestens 3 Treffer-Frames. In dieser Demo gehört ein Anfrage-Frame zu höchstens einem Segment. In oxiframe selbst darf ein schon vergebener Anfrage-Frame mitbenutzt werden, wenn der Zielbereich mehr als <span class="mono">offset_tolerance</span> neben dem des ersten Segments liegt und der Kandidat eigene Belege hat (Gewichtssumme ≥ <span class="mono">min_matches</span>, mindestens 2·<span class="mono">min_matches</span> freie Frames). So bekommt jede Kopie derselben Stelle ein eigenes Segment.</p>
   <p><b>Gewichtete Stimmen (Alignment Phase 2):</b> Eine Stimme zählt nicht 1, sondern <span class="mono">w = 1/√(deg_q · deg_t)</span>. Dabei ist deg die Zahl der Partner, die ein Frame hat. Ein eindeutiges Paar bringt etwa 1, ein Paar aus einem Standbild-Block (k×k gleiche Frames, k² Paare) nur etwa 1/k. Standbilder und Rauschen dämpfen sich so selbst und verdrängen echte Abschnitte nicht mehr.</p>
   <ul class="l">
     <li><b>Keine Obergrenze mehr für Hypothesen</b> (früher 100): Die Versätze werden einmal sortiert und in Klassen der Breite <span class="mono">offset_tolerance/4</span> zusammengefasst; ein Heap liefert die Fenster nach Gewicht. Erst ab 10 000 Segmenten bricht das Alignment mit einem Fehler ab, nie mit stillem Kürzen.</li>
@@ -504,7 +504,8 @@ footer{max-width:1040px;margin:0 auto;padding:8px 16px 40px;color:var(--muted);f
   <span class="num">13 · Stand und Grenzen</span>
   <h2 id="h-gr">Was heute nicht klappt</h2>
   <ul class="l">
-    <li><b>Mehrfach vorkommende Stelle (F1):</b> Dieselbe Stelle mehrfach im Ziel ergibt 1 statt 3 Segmente, weil ein Anfrage-Frame zu höchstens einem Segment gehört.</li>
+    <li><b>Mehrfach vorkommende Stelle, Grenzen:</b> Wiederholungen unter 6 Frames werden nicht gemeldet. Kopien mit überlappenden Zielbereichen (Schleifen kürzer als die Stelle) bleiben ein Segment.</li>
+    <li><b>Scheintempo bei Schatten:</b> Ein Schatten bei +3 s über die ganze Länge zerfällt in 6 Segmente mit Scheintempo 1,17.</li>
     <li><b>Kurze Geraden mit Tempo ≠ 1:</b> Unter 6 Frames (oder bei zu wenig Vorsprung vor Steigung 1) bleibt es bei Tempo 1.</li>
     <li><b>Stabilität der Schwellen nicht belegt:</b> Kalibriert wurde auf 4 Filmen (3 animiert, nur Kinomaterial). Beim Weglassen eines Films verschiebt sich die Empfehlung um bis zu 4 Bit (PDQ, Clip-Ebene) bzw. 0,015 (Embeddings), mehr als erlaubt. Deshalb blieben die Standardwerte, nur <span class="mono">max_gap</span> wurde auf 5 s gesetzt (Abschnitt 9).</li>
     <li><b>Offen bei der Abtastung:</b> Der Embedding-Abstand der Anfrage wurde nicht gemessen (Embeddings immer 1 s). Die Fehlalarm-Rate einer dichten PDQ-Anfrage gegen große Indizes ist nicht gemessen (Abschnitt 10).</li>
@@ -516,6 +517,7 @@ footer{max-width:1040px;margin:0 auto;padding:8px 16px 40px;color:var(--muted);f
   </ul>
   <h3 style="margin-top:6px">Gelöst</h3>
   <ul class="l">
+    <li><span class="tag ok">gelöst</span> <b>Mehrfach vorkommende Stelle (F1):</b> Jede Kopie bekommt ein eigenes Segment statt nur eines für alle; Korpus unverändert (Recall 0,6285, 0 falsche Segmente auf 3 480 Negativen). Grenzen siehe oben.</li>
     <li><span class="tag ok">gelöst</span> <b>Tempo ≠ 1:</b> PAL-Speedup per ffmpeg (115 s) ergibt 1 Segment mit Tempo ×1,043 statt 4 Segmenten.</li>
     <li><span class="tag ok">gelöst</span> <b>Mehr als 100 Versätze:</b> 300 von 300 statt 100 von 300 gefunden.</li>
     <li><span class="tag ok">gelöst</span> <b>Standbild-Blöcke:</b> Ein Block 1500×1500 neben 100 echten Segmenten stört nicht mehr (100 von 100 statt 0).</li>
