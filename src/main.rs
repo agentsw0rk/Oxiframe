@@ -1,8 +1,12 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use oxiframe::align::{AlignConfig, Segment, align};
+use oxiframe::embed::{
+    DIMENSIONS, Embedder, FrameEmbedding, cached_embed_video, default_cache_dir, embed_video,
+};
+use oxiframe::embindex::{self, Dtype, EmbIndex, EmbIndexWriter};
 use oxiframe::hash::hash_video;
 use oxiframe::index::{AlignedMatch, Index, IndexBuilder};
 use oxiframe::ingest::Sampling;
@@ -56,6 +60,72 @@ enum Command {
     /// Binärindex über viele Videos
     #[command(subcommand)]
     Index(IndexCommand),
+    /// Index über SigLIP-Embeddings (exakte Suche, findet auch Crop und Spiegelung)
+    #[command(subcommand)]
+    EmbedIndex(EmbedIndexCommand),
+}
+
+/// Elementtyp der Vektoren im Embedding-Index.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum DtypeArg {
+    I8,
+    F32,
+}
+
+#[derive(Subcommand)]
+enum EmbedIndexCommand {
+    /// Videos einbetten und einen Embedding-Index schreiben
+    Build {
+        /// Zieldatei des Index
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Ordner mit model.safetensors (siglip-base-patch16-224)
+        #[arg(long, env = "OXIFRAME_MODEL_DIR")]
+        model: PathBuf,
+        /// Elementtyp der gespeicherten Vektoren
+        #[arg(long, value_enum, default_value_t = DtypeArg::I8)]
+        dtype: DtypeArg,
+        /// Ordner für den Embedding-Cache (Standard: $XDG_CACHE_HOME/oxiframe/emb)
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+        /// Cache nicht benutzen
+        #[arg(long)]
+        no_cache: bool,
+        #[arg(required = true)]
+        videos: Vec<PathBuf>,
+    },
+    /// Mehrere Embedding-Indizes zu einem zusammenfügen
+    Merge {
+        /// Zieldatei
+        #[arg(short, long)]
+        output: PathBuf,
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+    },
+    /// Ein Video gegen den Embedding-Index suchen
+    Query {
+        index: PathBuf,
+        video: PathBuf,
+        /// Ordner mit model.safetensors (siglip-base-patch16-224)
+        #[arg(long, env = "OXIFRAME_MODEL_DIR")]
+        model: PathBuf,
+        /// Mindest-Kosinus-Ähnlichkeit für einen Treffer (unkalibriert)
+        #[arg(long, default_value_t = 0.90)]
+        threshold: f32,
+        /// Nur Videos ausgeben, bei denen mindestens ein Anteil diesen Wert erreicht (0..=1)
+        #[arg(long, default_value_t = 0.1)]
+        min_share: f64,
+        /// Ordner für den Embedding-Cache (Standard: $XDG_CACHE_HOME/oxiframe/emb)
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+        /// Cache nicht benutzen
+        #[arg(long)]
+        no_cache: bool,
+        #[command(flatten)]
+        align: AlignArgs,
+    },
+    /// Den gesamten Inhalt einer Embedding-Indexdatei prüfen (liest die ganze Datei)
+    Verify { index: PathBuf },
 }
 
 #[derive(clap::Args)]
@@ -259,20 +329,167 @@ fn main() -> Result<()> {
                     })
                     .collect()
             };
-            if matches.is_empty() {
-                println!("keine Treffer");
-                return Ok(());
+            print_matches(&matches);
+        }
+        Command::EmbedIndex(cmd) => {
+            run_embed_index(cmd, cli.seconds_per_hash, align_config)?;
+        }
+    }
+    Ok(())
+}
+
+/// Ausgabe der Videotreffer (Index und Embedding-Index).
+fn print_matches(matches: &[AlignedMatch]) {
+    if matches.is_empty() {
+        println!("keine Treffer");
+        return;
+    }
+    println!("Query in Target | Target in Query | Video");
+    for m in matches {
+        println!(
+            "{:>14.1} % | {:>13.1} % | {}",
+            m.video.query_in_target * 100.0,
+            m.video.target_in_query * 100.0,
+            m.video.video
+        );
+        print_segments("    ", &m.segments);
+    }
+}
+
+/// Embeddings eines Videos, mit Cache, falls ein Ordner gegeben ist.
+fn embed_with_cache(
+    embedder: &Embedder,
+    video: &Path,
+    step: f64,
+    cache: Option<&Path>,
+) -> Result<Vec<FrameEmbedding>> {
+    match cache {
+        Some(dir) => cached_embed_video(embedder, video, step, dir),
+        None => embed_video(embedder, video, step),
+    }
+}
+
+/// Cache-Ordner: `--no-cache` schaltet ihn ab, sonst `--cache-dir` oder der Standardordner.
+fn cache_dir(given: &Option<PathBuf>, no_cache: bool) -> Option<PathBuf> {
+    if no_cache {
+        None
+    } else {
+        given.clone().or_else(default_cache_dir)
+    }
+}
+
+fn run_embed_index(
+    cmd: &EmbedIndexCommand,
+    step: f64,
+    align_config: impl Fn(&AlignArgs) -> AlignConfig,
+) -> Result<()> {
+    match cmd {
+        EmbedIndexCommand::Build {
+            output,
+            model,
+            dtype,
+            cache_dir: cache_arg,
+            no_cache,
+            videos,
+        } => {
+            let embedder = Embedder::load(model)?;
+            let cache = cache_dir(cache_arg, *no_cache);
+            let dtype = match dtype {
+                DtypeArg::I8 => Dtype::I8,
+                DtypeArg::F32 => Dtype::F32,
+            };
+            let mut writer =
+                EmbIndexWriter::create(output, DIMENSIONS, dtype, embedder.model_id())?;
+            let (mut failed, mut frames_total, mut added) = (0, 0, 0);
+            for (i, video) in videos.iter().enumerate() {
+                eprintln!("[{}/{}] {}", i + 1, videos.len(), video.display());
+                let result = embed_with_cache(&embedder, video, step, cache.as_deref())
+                    .and_then(|frames| writer.add_video(&video.to_string_lossy(), step, &frames));
+                match result {
+                    Ok(n) => {
+                        added += 1;
+                        frames_total += n;
+                        eprintln!("  {n} Frames indexiert");
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        eprintln!("  übersprungen: {e:#}");
+                    }
+                }
             }
-            println!("Query in Target | Target in Query | Video");
-            for m in matches {
-                println!(
-                    "{:>14.1} % | {:>13.1} % | {}",
-                    m.video.query_in_target * 100.0,
-                    m.video.target_in_query * 100.0,
-                    m.video.video
-                );
-                print_segments("    ", &m.segments);
+            if failed == videos.len() {
+                bail!("kein Video konnte verarbeitet werden");
             }
+            writer.finish()?;
+            println!(
+                "{added} Videos, {frames_total} Frames -> {}",
+                output.display()
+            );
+            if failed > 0 {
+                bail!("{failed} Video(s) übersprungen");
+            }
+        }
+        EmbedIndexCommand::Merge { output, inputs } => {
+            let paths: Vec<&Path> = inputs.iter().map(PathBuf::as_path).collect();
+            embindex::merge(&paths, output)?;
+            let merged = EmbIndex::load(output)?;
+            println!(
+                "{} Videos, {} Frames -> {}",
+                merged.video_count(),
+                merged.len(),
+                output.display()
+            );
+        }
+        EmbedIndexCommand::Verify { index } => {
+            let loaded = EmbIndex::load(index)?;
+            loaded.verify()?;
+            println!(
+                "in Ordnung: {} Videos, {} Frames",
+                loaded.video_count(),
+                loaded.len()
+            );
+        }
+        EmbedIndexCommand::Query {
+            index,
+            video,
+            model,
+            threshold,
+            min_share,
+            cache_dir: cache_arg,
+            no_cache,
+            align: align_args,
+        } => {
+            let index = EmbIndex::load(index)?;
+            let embedder = Embedder::load(model)?;
+            index.check_model(embedder.model_id())?;
+            let cache = cache_dir(cache_arg, *no_cache);
+            let query = embed_with_cache(&embedder, video, step, cache.as_deref())?;
+            let matches = if align_args.align {
+                let needed = step.max(index.max_step());
+                if align_args.offset_tolerance < needed {
+                    eprintln!(
+                        "Warnung: --offset-tolerance {} s ist kleiner als der Abtastabstand ({needed} s); \
+                         Abschnitte können zerfallen",
+                        align_args.offset_tolerance
+                    );
+                }
+                index.query_video_aligned(
+                    &query,
+                    *threshold,
+                    *min_share,
+                    align_config(align_args),
+                )?
+            } else {
+                index
+                    .query_video(&query, *threshold, *min_share)?
+                    .into_iter()
+                    .map(|video| AlignedMatch {
+                        video,
+                        segments: Vec::new(),
+                    })
+                    .collect()
+            };
+            print_matches(&matches);
         }
     }
     Ok(())

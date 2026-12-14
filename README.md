@@ -46,6 +46,38 @@ OXIFRAME_MODEL_DIR=models/siglip cargo run --release -- embed-compare <query> <t
 OXIFRAME_SIGLIP_DIR=models/siglip cargo test --release --test embed
 ```
 
+### Embedding-Index (`src/embindex.rs`)
+
+Exakter Index über SigLIP-Embeddings vieler Videos (Format `OXIEMB01`, little-endian, per mmap durchsuchbar):
+Kopf 64 Byte (Kennung, Frames, Videos, Flags, `dim`, `dtype` 0 = f32 / 1 = int8, `model_id`), danach die Vektormatrix
+(Frames je Video zusammenhängend, ab Offset 64), Metadaten 16 Byte je Frame (Sekunden f64, Video u32, Skala f32),
+Videoliste (Name, Frames, Abtastabstand). int8: Skala je Vektor `max|x|/127`; je Frame 784 Byte statt 3088 (f32).
+Die `model_id` (FNV-1a-128 über `model.safetensors`) verhindert Anfragen mit einem anderen Modell.
+
+```sh
+M=models/siglip   # oder OXIFRAME_MODEL_DIR
+cargo run --release -- embed-index build -o x.emb --model $M [--dtype i8|f32] [--cache-dir D] [--no-cache] <videos...>
+cargo run --release -- embed-index merge -o alle.emb a.emb b.emb       # byte-identisch zum Aufbau aus der Vereinigung
+cargo run --release -- embed-index query x.emb <video> --model $M [--threshold 0.90] [--min-share 0.1] [--align]
+cargo run --release -- embed-index verify x.emb
+```
+
+Der Abtastabstand ist das globale `--seconds-per-hash` (Standard 1 s, im Index je Video gespeichert); bei `--align` warnt
+die CLI, wenn `--offset-tolerance` kleiner als der Abtastabstand ist. Embeddings werden je Video zwischengespeichert
+(`$XDG_CACHE_HOME/oxiframe/emb` bzw. `$HOME/.cache/oxiframe/emb`, Schlüssel: Pfad, Größe, Änderungszeit, Modell, Abstand;
+`--no-cache` schaltet ab). Semantik der Suche wie `embed-compare`, aber je Video: je Anfrage-Frame zählt der beste
+Frame des Videos ab der Schwelle. Gemessen (Release, 6 Kerne, 1 Mio. synthetische Frames int8, 1000 Videos zu 1000
+Frames, `cargo test --release --lib -- --ignored --nocapture --test-threads=1 bench_embindex`): Datei 747 MB (784 Byte je Frame),
+Schreiben im Streaming (Vektoren direkt in `.tmp`, Spitze 24 MB RAM) 9,1 s inklusive Erzeugen der Daten, Laden 0,14 ms, Anfrage
+mit 100 Frames 1,8 s (kalt) und 1,3 s (warm), `verify` 1,0 s. Der Quantisierungsfehler der Ähnlichkeit liegt bei höchstens 0,0016
+(über 10^5 Paare).
+
+Grenzen: Der Aufbau wird vom Embedden dominiert (etwa 0,45 s je Frame auf CPU, der Index selbst ist dagegen vernachlässigbar).
+Die Schwelle 0,90 ist unkalibriert. Die Suche ist ein exakter Scan (Aufwand linear in Frames mal Anfrage-Frames; ein einzelnes
+sehr langes Video läuft in einem Thread). Falls der Scan bei sehr großen Beständen zu langsam wird, wäre Phase 2 ein
+Binär-Vorfilter (Vorzeichenbits, Hamming-Distanz) vor dem exakten Nachrechnen; das ist noch nicht gebaut und nur bei
+Bedarf vorgesehen.
+
 ## Präsentation
 
 Eine interaktive Erklärseite (ohne Netz lauffähig, eigenständig) liegt in `docs/praesentation/`: `index.html` im Browser
@@ -86,6 +118,7 @@ Ergebnis und zählt ihn nicht als FEHLER. Einzeln:
 | `src/matching.rs` | vPDQ-Matching in beide Richtungen, Zusammenfassen gleicher Frames |
 | `src/align.rs` | Alignment: gemeinsame Abschnitte, Zeitversatz, Länge |
 | `src/embed.rs` | SigLIP-Bild-Embeddings (candle, rein Rust), Vergleich per Kosinus-Ähnlichkeit |
+| `src/embindex.rs` | Embedding-Index (OXIEMB01, int8/f32, mmap), exakte Videosuche, Merge |
 | `src/index.rs` | Binärindex (Multi-Index-Hashing), Videosuche, Speichern/Laden |
 | `src/main.rs` | CLI |
 | `testdata/` | lokale Testvideos (nicht versioniert) |
@@ -226,4 +259,4 @@ Noch offen:
 - Parallelisierung (Dekodieren im C-Pfad ist der Engpass)
 - Die Schwelle 0,90 ist nicht kalibriert (Kalibrierung auf echten Daten steht aus). Der beste Treffer je Anfrage-Frame
   entschärft die Mehrdeutigkeit bei selbstähnlichem Material (Zoom-Testvideo), ersetzt die Kalibrierung aber nicht.
-- Noch kein Embedding-Index, nur Brute-Force-Vergleich zweier Videos. Nur CPU, Audio-Embeddings und Whisper fehlen noch.
+- Embedding-Index: exakter Scan, kein ANN. Nur CPU, Audio-Embeddings und Whisper fehlen noch.

@@ -17,7 +17,7 @@ Verwendung: scripts/run-tests.sh [Optionen] [Stufe ...]
 Stufen (kombinierbar, Standard: quick):
   quick       fmt, clippy und cargo test --release
   video       Smoke-Tests mit echten Videos (erzeugt fehlende Testvideos per ffmpeg)
-  model       SigLIP-Tests (nur mit Modell, sonst übersprungen)
+  model       SigLIP-Tests inkl. Embedding-Index (nur mit Modell, sonst übersprungen)
   reference   Abgleich mit Metas Referenz-Hashes (nur mit THREATEXCHANGE_DIR)
   long        Langläufer und bekannte Lücken (ignorierte Tests): Alignment-Skalierung
               (tests/align_long.rs), Index mit 36 Mio. Hashes (bis zu mehreren GB RAM und Platte;
@@ -336,6 +336,30 @@ stage_model() {
     v=$(qit "$out")
     if [ $rc -eq 0 ] && [ -n "$v" ] && le "$v" 10; then ok "embed-compare orig other: Query in Target $v % (<= 10 %)"
     else fail "embed-compare orig other: Query in Target '${v:-?}' % (erwartet <= 10 %, Exit $rc)"; fi
+
+    # Embedding-Index: Tests mit Modell, dann die CLI (build, verify, query --align)
+    echo "cargo test --release --test embed_index -- --nocapture"
+    if cargo test --release --test embed_index -- --nocapture; then ok "cargo test --test embed_index"
+    else fail "cargo test --test embed_index"; fi
+
+    local eidx="$WORK/test.emb" ecache="$WORK/embcache" first
+    out=$("$BIN" --seconds-per-hash 1 embed-index build -o "$eidx" --model "$MODEL_DIR" --cache-dir "$ecache" "$d/orig.mp4" "$d/other.mp4"); rc=$?
+    echo "$out"
+    if [ $rc -eq 0 ] && [ -s "$eidx" ]; then ok "embed-index build orig, other"
+    else fail "embed-index build (Exit $rc)"; fi
+
+    out=$("$BIN" embed-index verify "$eidx"); rc=$?
+    echo "$out"
+    if [ $rc -eq 0 ] && grep -q '^in Ordnung' <<<"$out"; then ok "embed-index verify: in Ordnung"
+    else fail "embed-index verify (Exit $rc, 'in Ordnung' fehlt)"; fi
+
+    out=$("$BIN" --seconds-per-hash 1 embed-index query --align "$eidx" "$d/clip.mp4" --model "$MODEL_DIR" --cache-dir "$ecache" --offset-tolerance 2); rc=$?
+    echo "$out"
+    first=$(sed -n '2p' <<<"$out")
+    v=$(offsets "$out" | head -n 1)
+    if [ $rc -eq 0 ] && grep -q 'orig\.mp4' <<<"$first" && [ -n "$v" ] && ge "$v" 4 && le "$v" 6; then
+        ok "embed-index query --align clip: orig.mp4, Versatz $v s (5 +- 1)"
+    else fail "embed-index query --align clip: Versatz '${v:-?}' (erwartet 5 +- 1 s bei orig.mp4, Exit $rc)"; fi
     [ "$CHECK_FAILS" -eq 0 ]
 }
 
