@@ -425,7 +425,7 @@ min 3: 3, mit min 5: 0); bei d <= 69 mit min_matches >= 3 gibt es keine (mit min
 * Offen: (a) warum Elephants-Dream-Clips bei d <= 10 nur 0,911 erreichen und im Align zerfallen (VFR-Vermutung, nicht per
   Frame-PTS-Abgleich belegt); (b) ob die Nicht-Treffer bei eq (0,6 %) und noise (2 %) dunkle Frames mit niedriger Qualität
   sind; (c) die Clips sind um bis zu 2 Frames gegen die nominelle Zeit versetzt (ungeklärt: `-ss` oder Neukodierung);
-  (d) das Verhalten mit einem Index von 1 s Abstand statt jedem Frame (hier nicht gemessen).
+  (d) das Verhalten mit einem Index von 1 s Abstand statt jedem Frame (siehe Abschnitt 11).
 * Die Dateien unter `testdata/corpus/eval/` (alter Lauf) bleiben zum Vergleich liegen; neue Ergebnisse in `eval-allframes/`.
 
 ## 10. Standardwert `max_gap` = 5 s
@@ -436,3 +436,114 @@ und die Verkettung bleibt bewusst fest bei 6 s (`SLOPE_GAP`): Mit `2·max_gap` =
 Messung (Index mit jedem Frame, Schwelle d≤31, Merge aus, `testdata/corpus/eval-gap5`): Alignment-Recall 0,6285 (vorher 0,5946),
 Segmente je erkennbarem Positiv 1,00 (vorher 1,09), 0 falsche Segmente auf 3 480 Negativen, Startfehler med 0,03 s / p95 0,20 s.
 Der Test `large_gap_splits_segments` nutzt jetzt eine Lücke von 6 s.
+
+## 11. Filmindex mit 1 s Abstand (Betriebsfall) und dichtere Anfrage
+
+Frage: Der Standard `--seconds-per-hash 1` baut Filmindizes mit einem Frame je Sekunde. Wie viel Trefferquote geht gegenüber
+dem Index mit jedem Frame (Abschnitt 9) verloren, und hilft eine dichter abgetastete Anfrage? Alle Läufe: Merge aus,
+Qualität 50, Wahrheit +-0,5 s, 1206 Clips (1152 positiv), Alignment mit Standard (Toleranz 2 / max_gap 5 / min 3). Keine
+Standardwerte im Code geändert; neu ist nur das Hilfsprogramm `examples/phase_window.rs`.
+
+### 11.1 Aufbau
+
+* Filmindex 1 s: `films-1s-aus.idx`, Frames bei Film-Zeit 0, 1, 2, ... (635 / 665 / 888 / 735 Frames, zusammen **2 923 Frames,
+  4,57 MB**, rund 1 560 Byte/Frame inkl. Kopf; Index mit jedem Frame: 73 262 Frames, 13,57 MB). Bau seriell:
+  133 s Wandzeit, 443 s Nutzer-CPU, 184 MB Spitzenspeicher (Index mit jedem Frame: 44 min CPU).
+* Anfrage 1 s (A): vorhandener Cache `testdata/corpus/pdq/` (Clip-Start auf 0,1-s-Raster, danach 1 s Abstand).
+* Anfrage 0,2 s (B) und 0,5 s (D): Clips neu gehasht in getrennten Korpus-Ordnern `testdata/corpus-q02/` und
+  `testdata/corpus-q05/` (Symlinks auf manifest/holdouts/films/clips, eigener `pdq/`-Cache), damit der 1-s-Cache bleibt.
+  Frames (Qualität 50): A 20 542 (alle Qualitäten), B 114 753, D 41 566. Hash-Zeit der Clips: B 1 239 s Wandzeit (6 Threads,
+  einschließlich Eval), D 643 s; A 2 s (Cache).
+* (C) Referenz: Index mit jedem Frame, Anfrage 1 s: `testdata/corpus/eval-gap5` (Abschnitt 10), nur zitiert.
+* Ergebnisse: `testdata/corpus/eval-1s-A|B|D/` (nicht im Git).
+
+### 11.2 Ergebnisse (Schwelle d <= 31 / d <= 47)
+
+| Größe | (C) Index jeder Frame, Anfrage 1 s | (A) Index 1 s, Anfrage 1 s | (B) Index 1 s, Anfrage 0,2 s | (D) Index 1 s, Anfrage 0,5 s |
+|---|---|---|---|---|
+| Indexgröße | 73 262 Frames, 13,6 MB | 2 923 Frames, 4,6 MB | wie A | wie A |
+| Frame-TPR 31 / 47 | 0,633 / 0,652 | 0,269 / 0,338 | 0,226 / 0,307 | 0,245 / 0,325 |
+| FPR cross 31 / 47 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| Clip-Recall, min_share 0,1 (31 / 47) | 0,660 / 0,674 | 0,490 / 0,531 | 0,589 / 0,660 | 0,530 / 0,606 |
+| Clip-Recall, min_share 0,3 (31 / 47) | 0,648 / 0,662 | 0,392 / 0,456 | 0,338 / 0,469 | 0,379 / 0,520 |
+| Clip-FPR (beide min_share) | 0 | 0 | 0 | 0 |
+| Align-Recall gesamt (31) | 0,6285 | 0,280 | 0,566 | 0,359 |
+| Align-Recall `copy` (31) | 0,984 | 0,469 | 0,891 | 0,594 |
+| Startfehler med / p95 [s] (31, gesamt) | 0,03 / 0,20 | 0,14 / 0,70 | 0,07 / 0,60 | 0,10 / 0,60 |
+| Segmente je Positiv (gesamt / `copy`) | 0,66 / 1,00 | 0,48 / 0,73 | 0,69 / 1,11 | 0,61 / 0,92 |
+| falsche Segmente (3 480 Negative) | 0 | 0 | 0 | 0 |
+| Hash-Zeit der Anfrage | 1x | 1x | 5x | 2x |
+
+Hinweise: (1) Die Frame-TPR ist bei dichterer Anfrage nicht vergleichbar, weil die Zahl der Anfrage-Frames 5x wächst, aber nur
+etwa jeder 5. Frame einen nahen Indexframe findet; maßgeblich sind Clip-Recall und Alignment. (2) Der Alignment-Recall bei
+d <= 47 wurde nicht ausgewertet (der Eval wertet das Alignment nur bei 31 und den empfohlenen Schwellen aus). (3) Bei
+`min_share` 0,3 ist B bei d <= 31 schlechter als A (0,338 gegen 0,392), weil der Anteil bezogen auf 5x mehr Anfrage-Frames
+sinkt (nur ein Teil der Frames hat einen nahen Indexframe); bei 0,1 gewinnt B klar. (4) Clip-FPR und FPR cross sind
+überall null, ein dünnerer Index erzeugt keine falschen Treffer. FPR same ist klein (A 4,1e-4, B 0,0011, D 0,0014 bei 31).
+
+### 11.3 Phasenverlust direkt: Distanz zum besten Frame im Fenster +-0,6 s (64 `copy`-Clips, Qualität >= 50)
+
+| Sicht | Median | p90 | Anteil <= 10 | Anteil <= 31 | n |
+|---|---|---|---|---|---|
+| (A) Anfrage-Frame -> bester Indexframe | 38 | 124 | 0,238 | 0,457 | 1 082 |
+| (B) Anfrage-Frame -> bester Indexframe | 48 | 122 | 0,157 | 0,374 | 6 173 |
+| (D) Anfrage-Frame -> bester Indexframe | 44 | 124 | 0,176 | 0,401 | 2 177 |
+| (A) Indexframe -> bester Anfrage-Frame | 36 | 124 | 0,248 | 0,462 | 1 027 |
+| (B) Indexframe -> bester Anfrage-Frame | **10** | 42 | 0,511 | **0,828** | 1 091 |
+| (D) Indexframe -> bester Anfrage-Frame | 24 | 78 | 0,313 | 0,586 | 1 062 |
+
+Zum Vergleich Abschnitt 9.1 (Index jeder Frame): Median 2, p90 6, alle <= 10. Die Hypothese ist bestätigt: Bei 1 s
+Abstand liegt ein Frame bis 0,5 s neben dem nächsten Indexframe, der Median der besten Distanz ist 36-38 (also oberhalb der
+Schwelle 31), nur 46 % der Frames liegen bei <= 31. Die erste Sicht (je Anfrage-Frame) ist für dichte Anfragen nicht
+aussagekräftig, weil 4 von 5 Anfrage-Frames zwischen den Indexframes liegen; die Suche arbeitet aber aus Sicht der
+Indexframes, die gemeinsam mit einem zeitnahen Anfrage-Frame getroffen werden müssen. Dort bringt 0,2 s den Median von
+36 auf 10 (p90 124 -> 42), 0,5 s auf 24. Dass auch bei 0,2 s nicht alle <= 31 sind (83 %), liegt am Restversatz bis 0,1 s
+sowie an Bewegung im Bild.
+
+### 11.4 Fazit und Empfehlung (nur Vorschlag, Defaults unverändert)
+
+* **Index 1 s mit Anfrage 1 s verliert viel**: Align-Recall der erkennbaren Kopien 0,47 statt 0,98 (Index jeder Frame),
+  Clip-Recall (0,1) 0,49 statt 0,66, Startfehler p95 0,70 s statt 0,20 s. Dafür ist der Index 16x kleiner. Falsche Treffer
+  gibt es nicht (FPR 0), der Verlust ist reiner Recall-Verlust; der Betrieb bleibt "sicher, aber blind für jeden zweiten Clip".
+* **Anfrage dichter als Index hilft deutlich**: Anfrage 0,2 s hebt Align-Recall `copy` auf 0,89 (gesamt 0,566 gegen 0,628 beim
+  Index jeder Frame), Clip-Recall (0,1; d <= 47) auf 0,660 (Index jeder Frame: 0,674). Anfrage 0,5 s bringt nur 0,59 / 0,606,
+  also etwa die Hälfte des Gewinns bei 2x Hash-Zeit. Kosten: Hash-Zeit der Anfrage 5x (hier 20 min CPU-Wandzeit für den Korpus
+  mit 6 Threads) und etwas mehr Segmentzerfall (Segmente je `copy`-Positiv 1,11).
+* **Schwelle**: Bei 1 s Index ist d <= 47 besser als 31 (Clip-Recall +4 bis +7 Punkte bei B, FPR weiter null); Abschnitt 9.7
+  hatte 31 oder 47 offen gelassen, die neue Messung spricht für 47, sofern der Index mit jedem Frame nicht größer wird
+  (dort steigt die FPR cross erst ab 56). Auch für B bleibt FPR cross bei 47 null (109 000 Frames gegen 2 923).
+* **Empfehlung**: Wer einen 1-s-Index betreibt (Standard), sollte die Anfrage dichter hashen (0,2 s, wenn die Hash-Zeit es
+  zulässt, sonst 0,5 s) und d <= 47 nutzen; als Standard für die Anfrage ist das wegen der 5x Hash-Zeit eine Entscheidung nach
+  Kosten, nicht zwingend. Alternativ ein dichterer Index (0,2 s: Restversatz bis 0,1 s, siehe 9.1, TPR 0,52-0,59; nicht neu gemessen) oder jeder Frame: größte Trefferquote, 16x Index, aber die Hash-Zeit fällt einmal beim Bau an, nicht je Anfrage.
+  Eine Kombination "Index 1 s, Anfrage 0,2 s" liegt in Trefferquote nahe am Index jeder Frame und ist die
+  speicherärmste Variante; sie ist nicht gemessen für die FPR bei großen Indizes.
+* Ein `--query-seconds`-Schalter (getrennt von `--seconds-per-hash` des Index) würde das bequem machen; hier nicht
+  umgesetzt (der Eval nutzt `--seconds-per-hash` für die Anfrage-Clips, der Index trägt sein eigenes Raster).
+
+### 11.5 Vorbehalte
+
+* Nur 4 Filme, 3 animiert, nur Kinomaterial; nur Qualität 50 und Merge aus. Die Clip-Starts liegen auf einem 0,1-s-Raster,
+  für 1-s-Indexframes bei Film-Zeit 0, 1, 2 ist damit die Phase der Clips gleichmäßig verteilt; andere Rasteranordnung (z. B.
+  Szenenwechsel als Index-Frames) wurde nicht untersucht.
+* Die Frame-Ebene (11.2) ist bei dichter Anfrage nicht mit A vergleichbar; Wilson-Intervalle sind zu eng (Frames desselben Clips).
+* Bei B und D unterscheidet sich der Anteil `min_share` (Bruchteil der Anfrage-Frames mit Treffer); die Werte bei 0,3 sind
+  daher kein Qualitätsmaß für die Dichte. Alignment d <= 47 ungemessen.
+* Der Verlust im 1-s-Fall ist teilweise Phase (Bewegung innerhalb 0,5 s), teilweise Sinn der Sache: Clips unter 3 s sind
+  mit 1 s Abstand ohnehin kaum auffindbar (min_matches 3).
+* Zeiten: Wandzeit mit 6 Threads, kein sauberer Benchmark (zeitgleich lief ein fremder Cargo-Build).
+
+### 11.6 Reproduktion
+
+```
+B=$CARGO_TARGET_DIR/release/oxiframe; C=testdata/corpus
+$B --seconds-per-hash 1.0 index build $C/films-1s-aus.idx --min-quality 0 testdata/blender/*.{mp4,mov,mkv}   # Filme wie in films.tsv
+$B --seconds-per-hash 1.0 eval --corpus $C --pdq-index $C/films-1s-aus.idx --out $C/eval-1s-A --align-grid        # (A)
+for n in q02:0.2 q05:0.5; do d=testdata/corpus-${n%%:*}; mkdir -p $d/pdq
+  for f in manifest.tsv holdouts.tsv films.tsv; do ln -sf ../corpus/$f $d/$f; done; ln -sfn ../corpus/clips $d/clips; done
+$B --seconds-per-hash 0.2 eval --corpus testdata/corpus-q02 --pdq-index $C/films-1s-aus.idx --out $C/eval-1s-B --align-grid   # (B)
+$B --seconds-per-hash 0.5 eval --corpus testdata/corpus-q05 --pdq-index $C/films-1s-aus.idx --out $C/eval-1s-D --align-grid   # (D)
+cargo run --release --example phase_window -- testdata/corpus-q02 $C/films-1s-aus.idx <64 copy-Clips aus manifest.tsv>
+```
+
+`scripts/run-eval.sh --index-seconds 1.0` baut den Index unter `films-aus.idx` (Namenskollision mit dem 0,2-s-Index, deshalb hier
+der direkte Aufruf). Die Filmpfade (`testdata/blender/...`) stehen in `films.tsv`.
