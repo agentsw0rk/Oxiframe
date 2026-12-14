@@ -109,7 +109,7 @@ mit anderer Zielgröße als der Quellgröße, Drehung (Display Matrix) oder ande
 Bricht der YUV-Weg mitten im Lauf ab (ffmpeg-Fehler, Größen-/Formatwechsel im Strom), läuft die alte Kette von vorn und
 liefert nur die noch fehlenden Frames. `OXIFRAME_LEGACY_DECODE=1` erzwingt die alte Kette. Nicht erkannt wird ein Wechsel nur von
 Farbmatrix oder Bereich mitten im Strom bei gleicher Größe. Tests: `tests/decode_paths.rs` (Byte-Gleichheit beider Wege, Wahl des Wegs).
-Gemessen auf `tears_of_steel.mov` (12 min, 735 Hashes, Median aus 3 Läufen, Fremdlast load1 3 bis 7): CPU 59,9 s (user+sys) statt 123,0 s, Wanduhr 13,8 s statt 24,7 s.
+Gemessen auf `tears_of_steel.mov` (12 min, 735 Hashes, Median aus 3 Läufen, Fremdlast load1 3 bis 7): CPU 59,9 s (user+sys) statt 123,0 s, Wanduhr 13,8 s statt 24,7 s. Bei dichter Abtastung (0,2 s, CPU-Zeit): tears_of_steel 126,8 s statt 186,3 s, big_buck_bunny 310,6 s statt 418,9 s, sintel 411,9 s statt 530,6 s; elephants_dream (beide Läufe alte Kette) 54,2 s statt 54,3 s. Der Gewinn schrumpft, weil dort die PDQ-Berechnung dominiert.
 
 Gemessen (1 Hash/s, Ziel dicht gehasht): 1 % gelöschte Frames 1 Segment, Versatz +0,0 (früher +1,0 s Drift nach
 2 min); 25p+50p gemischt 1 Segment, Versatz 0,00, letzter Hash bei 119,5 s (früher 17 Segmente, 179 s); mpegts mit
