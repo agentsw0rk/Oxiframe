@@ -1,309 +1,105 @@
-# oxiframe (Arbeitstitel)
+# oxiframe
 
-Inhaltsbasiertes Video-Fingerprinting in Rust. Konzept und Roadmap: [Work.md](Work.md).
+Inhaltsbasiertes Video-Fingerprinting in Rust: findet dasselbe Video wieder, auch nach Re-Encode oder Tempoänderung.
 
-## Voraussetzungen
+Was es kann:
 
-- Rust (Edition 2024)
-- `ffmpeg` und `ffprobe` im `PATH` (zur Laufzeit; zum Bauen und für die Unit-Tests nicht nötig)
+- **Wiederfinden:** gleiches Video trotz Re-Encode und Tempoänderung (PDQ-Hashes, kompatibel zu Metas vPDQ; Skalierung wird noch kalibriert).
+- **Lokalisieren:** zeigt, welcher Zeitabschnitt wo im anderen Video liegt (Zeitversatz, Tempo, Dichte).
+- **Skalieren:** durchsuchbarer Index für viele Videos, direkt von der Platte (mmap).
+- **Crop und Spiegelung:** SigLIP-Embeddings finden auch, was PDQ nicht erkennt.
 
-## Benutzung
+## Beispiel
 
-```sh
-cargo run --release -- hash video.mp4 > video.json
-cargo run --release -- compare clip.mp4 film.mp4
-cargo run --release -- compare clip.mp4 film.mp4 --align   # dazu Abschnitte mit Zeitversatz
-cargo test
+Ein 8-s-Ausschnitt (`clip.mp4`) wird im Originalvideo gesucht:
 
-# Binärindex über viele Videos bauen und ein Video dagegen suchen
-cargo run --release -- index build db.idx videos/*.mp4
-cargo run --release -- index query db.idx clip.mp4 --min-share 0.1 --align
-cargo run --release -- index verify db.idx
-
-# optional: Abgleich mit Metas Referenz-Hashes (Checkout von facebook/ThreatExchange mit vpdq und tmk)
-THREATEXCHANGE_DIR=/pfad/zu/ThreatExchange cargo test --release --test reference -- --nocapture
+```console
+$ oxiframe compare testdata/clip.mp4 testdata/orig.mp4 --align
+Query in Target: 100.0 %
+Target in Query: 40.0 %
+Query 0.0–7.0 s ↔ Target 5.0–12.0 s (Versatz +5.0 s, 8 Frames, Dichte 100 %)
 ```
 
-Optionen:
+Der Ausschnitt liegt vollständig im Original, beginnend bei Sekunde 5. Dasselbe über einen Index (hier eine Neukodierung `reenc.mkv`):
 
-- `--seconds-per-hash <s>`: Standard 1, 0 = jeder Frame
-- `--downsample <N>`: auf N×N skalieren
-- `--merge-distance <d>`: aufeinanderfolgende Frames mit höchstens `d` Bit Abstand zusammenfassen (Standard: aus)
+```console
+$ oxiframe index build db.idx testdata/orig.mp4 testdata/other.mp4 testdata/flip.mp4
+3 Videos, 60 Frames -> db.idx
+$ oxiframe index query db.idx testdata/reenc.mkv --align
+Query in Target | Target in Query | Video
+         100.0 % |         100.0 % | testdata/orig.mp4
+    Query 0.0–19.0 s ↔ Target 0.0–19.0 s (Versatz +0.0 s, 20 Frames, Dichte 100 %)
+```
 
-### Embeddings (SigLIP)
+## Installation
 
-Das Modell `google/siglip-base-patch16-224` (Apache-2.0) wird einmalig geladen (ca. 813 MB, liegt nicht im Git):
+1. Rust installieren (Edition 2024) und bauen: `cargo build --release`. Das Binary liegt in `target/release/oxiframe`.
+2. `ffmpeg` und `ffprobe` im `PATH` bereitstellen (nur zur Laufzeit nötig, nicht zum Bauen).
+3. Optional, nur für Embeddings: das Modell SigLIP (`google/siglip-base-patch16-224`, Apache-2.0, ca. 813 MB) laden:
 
 ```sh
 mkdir -p models/siglip && curl -L -o models/siglip/model.safetensors https://huggingface.co/google/siglip-base-patch16-224/resolve/main/model.safetensors
-
-cargo run --release -- embed-compare <query> <target> --model models/siglip [--threshold 0.90] [--align]
-
-# alternativ den Modellordner per Umgebungsvariable setzen
-OXIFRAME_MODEL_DIR=models/siglip cargo run --release -- embed-compare <query> <target>
-
-# Tests mit Modell
-OXIFRAME_SIGLIP_DIR=models/siglip cargo test --release --test embed
 ```
 
-### Embedding-Index (`src/embindex.rs`)
+Das Modell wird mit `--model models/siglip` oder `OXIFRAME_MODEL_DIR=models/siglip` angegeben.
 
-Exakter Index über SigLIP-Embeddings vieler Videos (Format `OXIEMB01`, little-endian, per mmap durchsuchbar):
-Kopf 64 Byte (Kennung, Frames, Videos, Flags, `dim`, `dtype` 0 = f32 / 1 = int8, `model_id`), danach die Vektormatrix
-(Frames je Video zusammenhängend, ab Offset 64), Metadaten 16 Byte je Frame (Sekunden f64, Video u32, Skala f32),
-Videoliste (Name, Frames, Abtastabstand). int8: Skala je Vektor `max|x|/127`; je Frame 784 Byte statt 3088 (f32).
-Die `model_id` (FNV-1a-128 über `model.safetensors`) verhindert Anfragen mit einem anderen Modell.
+## Befehle
 
-```sh
-M=models/siglip   # oder OXIFRAME_MODEL_DIR
-cargo run --release -- embed-index build -o x.emb --model $M [--dtype i8|f32] [--cache-dir D] [--no-cache] <videos...>
-cargo run --release -- embed-index merge -o alle.emb a.emb b.emb       # byte-identisch zum Aufbau aus der Vereinigung
-cargo run --release -- embed-index query x.emb <video> --model $M [--threshold 0.90] [--min-share 0.1] [--align]
-cargo run --release -- embed-index verify x.emb
+| Befehl | Wofür | Beispiel |
+|---|---|---|
+| `hash` | PDQ-Hashes eines Videos als JSON | `oxiframe hash video.mp4 > video.json` |
+| `compare` | zwei Videos vergleichen | `oxiframe compare clip.mp4 film.mp4 --align` |
+| `index build` | Binärindex über viele Videos bauen | `oxiframe index build db.idx videos/*.mp4` |
+| `index query` | Video gegen den Index suchen | `oxiframe index query db.idx clip.mp4 --min-share 0.1 --align` |
+| `index verify` | Indexdatei vollständig prüfen | `oxiframe index verify db.idx` |
+| `embed-compare` | zwei Videos per SigLIP vergleichen (findet Crop, Spiegelung) | `oxiframe embed-compare a.mp4 b.mp4 --model models/siglip --align` |
+| `embed-index build` / `merge` / `query` / `verify` | Embedding-Index bauen, zusammenführen, durchsuchen, prüfen | `oxiframe embed-index query x.emb clip.mp4 --model models/siglip` |
+| `eval` | Schwellen-Kalibrierung auf einem Korpus | `oxiframe eval --corpus testdata/corpus --pdq-index films.idx --out out` |
+
+Globale Optionen: `--seconds-per-hash <s>` (Standard 1, 0 = jeder Frame), `--downsample <N>`, `--merge-distance <d>`.
+Alle Optionen zeigt `oxiframe --help` und `oxiframe <befehl> --help`.
+
+## So funktioniert es
+
+```mermaid
+flowchart LR
+    V["Video"] --> F["ffmpeg: Frames"]
+    F --> P["PDQ-Hash (256 Bit)"]
+    F --> S["SigLIP-Embedding"]
+    P --> I1["Index: Multi-Index-Hashing"]
+    S --> I2["Index: exakter Scan"]
+    I1 --> A["Alignment"]
+    I2 --> A
+    A --> T["Treffer mit Zeitversatz und Tempo"]
 ```
 
-Der Abtastabstand ist das globale `--seconds-per-hash` (Standard 1 s, im Index je Video gespeichert); bei `--align` warnt
-die CLI, wenn `--offset-tolerance` kleiner als der Abtastabstand ist. Embeddings werden je Video zwischengespeichert
-(`$XDG_CACHE_HOME/oxiframe/emb` bzw. `$HOME/.cache/oxiframe/emb`, Schlüssel: Pfad, Größe, Änderungszeit, Modell, Abstand;
-`--no-cache` schaltet ab). Semantik der Suche wie `embed-compare`, aber je Video: je Anfrage-Frame zählt der beste
-Frame des Videos ab der Schwelle. Gemessen (Release, 6 Kerne, 1 Mio. synthetische Frames int8, 1000 Videos zu 1000
-Frames, `cargo test --release --lib -- --ignored --nocapture --test-threads=1 bench_embindex`): Datei 747 MB (784 Byte je Frame),
-Schreiben im Streaming (Vektoren direkt in `.tmp`, Spitze 24 MB RAM) 9,1 s inklusive Erzeugen der Daten, Laden 0,14 ms, Anfrage
-mit 100 Frames 1,8 s (kalt) und 1,3 s (warm), `verify` 1,0 s. Der Quantisierungsfehler der Ähnlichkeit liegt bei höchstens 0,0016
-(über 10^5 Paare).
+| | PDQ | SigLIP |
+|---|---|---|
+| Re-Encode | ja | ja (Ähnlichkeit 0,92–0,97) |
+| Skalierung | Teil des Kalibrierungs-Korpus, Ergebnis steht aus | nicht gemessen |
+| Crop | nein | ja (0,94–0,97) |
+| Spiegelung | nein | ja (0,98–0,99) |
+| Tempo (0,8 bis 1,25) | ja, über das Alignment | über dasselbe Alignment |
+| Kosten | ca. 126 Byte je Frame im Index | ca. 0,45 s je Frame auf CPU; Modell 813 MB; 784 Byte je Frame (int8) |
+| Suche | Anfrage Radius 31 etwa 0,4 ms bei 1 Mio. Hashes | exakter Scan, 100 Frames gegen 1 Mio. Frames 1,3–1,8 s |
 
-Grenzen: Der Aufbau wird vom Embedden dominiert (etwa 0,45 s je Frame auf CPU, der Index selbst ist dagegen vernachlässigbar).
-Die Schwelle 0,90 ist unkalibriert. Die Suche ist ein exakter Scan (Aufwand linear in Frames mal Anfrage-Frames; ein einzelnes
-sehr langes Video läuft in einem Thread). Falls der Scan bei sehr großen Beständen zu langsam wird, wäre Phase 2 ein
-Binär-Vorfilter (Vorzeichenbits, Hamming-Distanz) vor dem exakten Nachrechnen; das ist noch nicht gebaut und nur bei
-Bedarf vorgesehen.
-
-## Präsentation
-
-Eine interaktive Erklärseite (ohne Netz lauffähig, eigenständig) liegt in `docs/praesentation/`: `index.html` im Browser
-öffnen. Sie zeigt echte Hashes, Matrizen und Standbilder aus den Testvideos und enthält eine JS-Nachbildung von
-`align_pairs` zum Ausprobieren (Stand: vor Alignment Phase 2).
-
-## Tests ausführen
-
-`scripts/run-tests.sh` führt die Prüfungen stufenweise aus, schreibt je Stufe ein Log nach `/tmp/oxiframe-tests`
-(änderbar mit `OXIFRAME_TEST_LOG_DIR`) und zeigt am Ende eine Tabelle. Der Exit-Code ist ≠ 0, wenn eine Stufe fehlschlägt.
-
-```sh
-scripts/run-tests.sh                 # quick: fmt, clippy, cargo test --release
-scripts/run-tests.sh video           # Smoke-Tests mit Videos (fehlende Testvideos in testdata/ werden per ffmpeg erzeugt)
-OXIFRAME_SIGLIP_DIR=models/siglip scripts/run-tests.sh model        # SigLIP-Tests
-THREATEXCHANGE_DIR=/pfad/zu/ThreatExchange scripts/run-tests.sh reference
-scripts/run-tests.sh all --bench     # alles, dazu der Index-Benchmark
-scripts/run-tests.sh long             # Langläufer und bekannte Lücken (ignorierte Tests, siehe unten)
-scripts/run-tests.sh all --long      # alles inklusive long
-scripts/run-tests.sh --help
-```
-
-`quick` führt auch die schnellen Tests für lange Videos aus (`tests/align_long.rs`: Schnittliste 2 h, 30-s-Clip in
-3-h-Ziel, Standbild-Block; `tests/time_base.rs`: Zeitbasis mit `ffmpeg`, übersprungen ohne `ffmpeg`).
-Die Stufe `long` führt die ignorierten Tests aus: Skalierung des Alignments (bis 5·10^7 Paare), Index mit 36 Mio.
-Hashes (ca. 6,6 GB RAM, 4,4 GB Datei; `OXIFRAME_BENCH_FRAMES` ändert die Zahl) und die **bekannten Lücken**. Diese
-prüfen die gewünschte Eigenschaft und schlagen heute absichtlich fehl; ihr `#[ignore = "..."]`-Text nennt die
-gemessene Abweichung. Heute ist nur noch F1 offen (siehe unten); die Stufe führt ihn gesondert aus, zeigt das
-Ergebnis und zählt ihn nicht als FEHLER. Einzeln:
-`cargo test --release --test align_long -- --ignored --nocapture --test-threads=1`.
-
-## Korpus erzeugen
-
-`scripts/make-corpus.sh` baut aus lokalen Filmen (Standard: `testdata/blender/`, Film-ID = Dateistamm) einen Korpus für die
-Schwellen-Kalibrierung: je Film 16 Basis-Clips (Positive) in 18 Veränderungen (Rekodierung, Skalierung, Zuschnitt,
-Letterbox, Spiegelung, Farbe, Logo, Rauschen, PAL-Tempo 1,04271, 15 fps, Kombinationen), je 4 Hold-out-Fenster à 20 s
-(Gleichfilm-Negative; kein Positiv liegt näher als 15 s daran, das Skript prüft das und bricht sonst ab) und synthetische
-Negative. Nur Bash, `ffmpeg`/`ffprobe` und Coreutils/awk.
-
-```sh
-scripts/make-corpus.sh --size smoke            # 1 Film, 2 Basis-Clips, 3 Varianten (ca. 1 Minute)
-scripts/make-corpus.sh --size full -j 3        # voller Korpus (Standard)
-scripts/make-corpus.sh --seed 2 --out testdata/corpus2 --films /pfad/zu/filmen
-```
-
-Ausgaben unter `testdata/corpus/` (gitignored): `clips/*.mp4`, `manifest.tsv` (`clip kind film start len tempo transform
-group emb`, Tab-getrennt, Zeiten in Sekunden mit Punkt), `films.tsv` (`film pfad dauer fps`), `holdouts.tsv`
-(`film start ende`). Die Zufallsauswahl hängt nur von `--seed` ab (gleicher Seed = identische TSV-Dateien); vorhandene
-Clips werden nicht neu kodiert, defekte Filme übersprungen. `full` erzeugt rund 1200 Clips (ca. 20 000 s Video, rund 11
-GB) und braucht mit `-j 3` knapp eine Stunde, `smoke` etwa eine Minute.
-
-## Kalibrierung / eval
-
-`oxiframe eval` misst, wie gut Schwellenwerte (PDQ-Distanz, später Embedding-Kosinus) Positive von Negativen trennen,
-auf einem Korpus aus Clips mit bekannter Wahrheit (`scripts/make-corpus.sh`, Manifest-Format siehe dort:
-`clip kind film start len tempo transform group emb`) gegen einen **dichten Filmindex** (0,2 s, `--min-quality 0`).
-Je Anfrage-Frame wird einmal mit Radius 47 gesucht; alle Schwellen d = 0..47 und die Qualitätsstufen 0, 10, ..., 80
-(gilt für Anfrage- und Ziel-Frame) werden daraus nachträglich gerechnet. Score = 256 - d, Treffer = Score >= Schwelle.
-Treffer in den Hold-out-Fenstern (+-10 s) des eigenen Films werden ausgeblendet.
-
-```sh
-scripts/run-eval.sh --corpus testdata/corpus --merge "aus 4 8 16" --align-grid   # Index bauen und Eval je Merge-Distanz
-oxiframe --seconds-per-hash 1.0 eval --corpus testdata/corpus --pdq-index films.idx --out out [--max-fpr 1e-3] \
-    [--min-quality 50] [--align-grid] [-j 6]
-```
-
-Ausgabe in `--out`: `frames_pdq.csv` (je Frame und Stufe), `roc_pdq.csv` (TPR, FPR gegen fremde Filme / eigenen Film mit
-Wilson-Intervall je Kategorie), `pairs_pdq.csv` (Clip-Ebene je Schwelle und `min_share`), `align_pdq.csv`, `report.md`
-(Empfehlung bei FPR <= Ziel und bei maximalem F1, Qualitätsraster, Tabellen je Kategorie, Alignment, Raster). Der
-Clip-Hash-Cache liegt in `<corpus>/pdq/<clip>.json`. `--emb-index`, `--model`, `--cache-dir` sind für den
-Embedding-Teil vorgesehen und melden heute "noch nicht implementiert". `scripts/run-tests.sh calib` führt einen
-Eval-Lauf mit dem Smoke-Korpus aus (nur explizit; braucht die Filme in `testdata/blender`).
-
-Die Logik (`src/eval.rs`) trennt Datenlieferanten und Auswertung: ein Lieferant erzeugt `FrameObs`/`PairRec`
-(`EvalCtx::evaluate_clip`), `sweep_frames`, `sweep_pairs`, `eval_align`, `recommend` und `analyze` sind unabhängig von
-der Scorequelle.
-
-## Aufbau
-
-| Datei | Inhalt |
-|---|---|
-| `src/ingest.rs` | Frames über `ffmpeg`-Unterprozess |
-| `src/hash.rs` | PDQ pro Frame (Crate `pdqhash`) |
-| `src/matching.rs` | vPDQ-Matching in beide Richtungen, Zusammenfassen gleicher Frames |
-| `src/align.rs` | Alignment: gemeinsame Abschnitte, Zeitversatz, Länge |
-| `src/embed.rs` | SigLIP-Bild-Embeddings (candle, rein Rust), Vergleich per Kosinus-Ähnlichkeit |
-| `src/embindex.rs` | Embedding-Index (OXIEMB01, int8/f32, mmap), exakte Videosuche, Merge |
-| `src/index.rs` | Binärindex (Multi-Index-Hashing), Videosuche, Speichern/Laden |
-| `src/eval.rs` | Eval für die Schwellen-Kalibrierung (`oxiframe eval`) |
-| `src/main.rs` | CLI |
-| `testdata/` | lokale Testvideos (nicht versioniert) |
+Details, Formate und Messwerte: [docs/technik.md](docs/technik.md).
 
 ## Stand
 
-Grundgerüst (Phase 0) und großer Teil von Phase 1. Die Frame-Auswahl folgt Metas vPDQ
-(jeder N-te native Frame, ein einziger `swscale`-Schritt nach RGB24).
+- Fertig: PDQ-Hashing (bit-identisch zu Metas Referenz, bis auf `test-padded-dimensions`), Binärindex, Alignment mit Tempo, Zeitbasis aus PTS, Embeddings, Embedding-Index, Eval-Werkzeug.
+- Offen: F1 (dieselbe Stelle mehrfach im Ziel ergibt nur ein Segment).
+- Offen: Alle Schwellen sind unkalibriert (u. a. Embedding-Schwelle 0,90, Alignment-Standardwerte).
+- Offen: Dekodieren mit `ffmpeg` im C-Pfad ist der Engpass, eine Parallelisierung fehlt.
+- Offen: Der Aufbau eines Embedding-Index braucht etwa 0,45 s je Frame (nur CPU).
+- Offen: Embedding-Suche ist ein exakter Scan (kein ANN); Audio-Embeddings und Whisper fehlen.
 
-**Bit-Kompatibilität mit Metas Referenz-Hashes** (alle Beispielvideos aus ThreatExchange, jeder Frame,
-Originalgröße und 128×128, geprüft mit `tests/reference.rs`):
+Alle Messwerte und Grenzen: [docs/technik.md](docs/technik.md). Konzept und Roadmap: [Work.md](Work.md).
 
-- Originalgröße: **bit-identisch** bei allen Videos außer `test-padded-dimensions` (höchstens 4 Bit Abweichung).
-- 128×128: bit-identisch bis auf vereinzelte Frames mit 2 Bit Abweichung.
-- Die PDQ-Berechnung selbst (`pdqhash`) liefert auf denselben RGB-Frames exakt dieselben Hashes wie Metas C++-Code.
-  Abweichungen können also nur aus Dekodierung und Skalierung stammen.
+## Präsentation
 
-Was dafür nötig war (alles in `src/ingest.rs`):
+Eine eigenständige Erklärseite mit echten Hashes und Standbildern liegt unter [docs/praesentation/index.html](docs/praesentation/index.html). Lokal im Browser öffnen, sie braucht kein Netz.
 
-- `ffmpeg -cpuflags 0`: `swscale` im reinen C-Pfad. Die SIMD-Pfade runden anders (nur ca. 40 % der Frames identisch).
-  Nebeneffekt: Hashes hängen nicht vom Prozessor ab, dafür dekodiert `ffmpeg` langsamer.
-- `scale=…:flags=lanczos` statt `area`: Die 128×128-Referenzen wurden offenbar mit Lanczos erzeugt
-  (`area` wich bis zu 28 Bit ab). Ohne Skalierung ist das Ergebnis dasselbe.
-- Die Referenz von `test-padded-dimensions` stimmt dagegen nur mit den SIMD-Pfaden bit-genau überein, vermutlich
-  wurde sie auf anderer Hardware oder mit anderer `ffmpeg`-Version erzeugt. Mit dem C-Pfad bleibt sie 4 Bit entfernt.
-- Getestet mit `ffmpeg` 8.1.2 (`libswscale` 9.5). Andere Versionen können anders runden.
+## Lizenz und Credits
 
-Zusammenfassen gleicher Frames (`matching::merge_similar`): aufeinanderfolgende Frames, die höchstens `d` Bit vom
-**ersten** Frame der Gruppe abweichen, werden zu einem Frame mit Zähler `run`. Beim Vergleich zählt eine Gruppe einmal,
-Standbilder und Folien dominieren das Ergebnis dann nicht mehr (Beispiel: Standbild-Clip in 35 s Video: „Target in Query“
-45,7 % → 5,0 %). Standardmäßig aus, weil Metas vPDQ alle Frames zählt; der Wert `d` ist noch nicht an echten Daten kalibriert.
-
-**Binärindex (Phase 2, `src/index.rs`):** Multi-Index-Hashing in reinem Rust. Der 256-Bit-Hash wird in 16 Blöcke zu
-16 Bit geteilt, je Block eine Tabelle. Nach dem Schubfachprinzip liefert die Suche **alle** Treffer bis Radius 47
-exakt (kein Recall-Verlust), darüber scannt sie linear. `Index::query_video` zählt Stimmen pro Video und liefert dieselben
-Anteile wie `compare`.
-
-- **Auf der Platte durchsuchbar:** Die Indexdatei (Format `OXIIDX02`, Aufbau im Kopf von `src/index.rs`) enthält Hashes,
-  Metadaten und die Suchtabellen. `index query` blendet sie per `mmap` ein und liest nur, was die Suche braucht. Der Index
-  muss nicht in den Arbeitsspeicher passen, und das Öffnen dauert Millisekunden. Beim Öffnen wird nur der Kopf geprüft
-  (Größen, Offset-Tabellen, Videoliste), `index verify` prüft den gesamten Inhalt.
-- **Dateigröße:** etwa 126 Byte je Frame (Hash 32, Metadaten 32, 16 Tabelleneinträge je 4 Byte) plus feste 4,2 MB
-  (16 Tabellen mit je 65 537 Offsets). Für sehr kleine Bestände ist das unverhältnismäßig.
-- **Messung mit 1 Mio. zufälligen Hashes** (`cargo test --release -- --ignored --nocapture bench`): Aufbau 0,41 s,
-  Speichern 43 ms (126 MB), Laden 3,4 ms, Anfrage Radius 31 etwa 0,4 ms (linearer Scan: etwa 11 ms). Gemessen mit
-  Datei im Seitencache des Betriebssystems; von kalter Platte dauern die ersten Anfragen länger. Zufallsdaten sind
-  günstig, bei echten Daten mit vielen ähnlichen Frames gibt es mehr Kandidaten.
-- **Aufbau braucht RAM:** `index build` baut den Index im Arbeitsspeicher und schreibt ihn danach. Das Bauen sehr großer
-  Bestände (Milliarden Frames) geht so nicht; dafür wäre ein Aufbau in Teilen mit anschließendem Zusammenführen nötig.
-- **Unveränderlich:** Neue Videos bedeuten Neuaufbau. `save` schreibt unter `<name>.tmp` und benennt um, damit ein
-  laufender Prozess, der die alte Datei eingeblendet hat, nicht abstürzt. Die Datei darf nicht von außen gekürzt
-  werden, solange sie eingeblendet ist (das ist bei jedem `mmap` so).
-- Das Format wurde gegenüber der ersten Fassung (`OXIIDX01`) geändert, alte Dateien müssen neu gebaut werden.
-- Frames mit Qualität unter `--min-quality` werden nicht indexiert. Wer beim Aufbau `--merge-distance` nutzt,
-  sollte es auch bei der Suche setzen.
-- Er liefert Kandidaten und Anteile; Zeitversatz und Trefferlänge liefert das Alignment (Phase 3, `--align`).
-
-**Zeitbasis (PTS, `src/ingest.rs`):** `seconds` eines Hashes ist der Zeitstempel des Frames (Frame 0 = 0 s, wie bei
-Meta), nicht mehr `Frame-Nummer / Bildrate`. `ffmpeg` liefert die Zeiten im selben Lauf (`-enc_time_base -1
--stats_enc_pre`, Datei erst nach dem Lauf gelesen); der Bildstrom und damit die Hashes sind unverändert (md5 des
-PPM-Stroms identisch). Die Frame-Auswahl (jeder N-te Frame) bleibt wie bei Meta. Defekte Zeitstempel werden
-repariert (Stillstand, Rücksprung oder Sprung > max(60 s, 20 Schritte) wird durch den Sollabstand ersetzt). Müssen
-mehr als 10 % der Schritte repariert werden, fehlt die Zeitstempeldatei oder passt sie nicht, gilt
-`Frame/Bildrate` mit einer Warnung auf stderr. Die Bildrate (und damit N) ist wie bei Meta `avg_frame_rate`,
-ersatzweise `r_frame_rate` (bei `avg > 2·r`, z. B. AVI mit B-Frames, gilt `r`); bei VFR-Dateien ändert das N
-gegenüber früher (`ffprobe` gibt immer erst `r_frame_rate`, dann `avg_frame_rate` aus, der alte Code las sie vertauscht).
-Gemessen (1 Hash/s, Ziel dicht gehasht): 1 % gelöschte Frames 1 Segment, Versatz +0,0 (früher +1,0 s Drift nach
-2 min); 25p+50p gemischt 1 Segment, Versatz 0,00, letzter Hash bei 119,5 s (früher 17 Segmente, 179 s); mpegts mit
-33-Bit-Überlauf, Vor- und Rücksprung, mkv mit +3600-s-Sprung, rohes `.h264` und AVI mit B-Frames je 1 Segment.
-Die Indexdatei trägt im Kopf (Byte 24, Bit 0) die Kennzeichnung „Zeit aus PTS“; ältere Indizes bleiben ladbar, `index
-query` warnt dann, dass bei VFR-Material neu gebaut werden sollte. Der Rest-Zerfall bei dünner Abtastung (Abtastphase bis zu N/2 Frames, F5/F6 mit 1 Hash/s gegen 1 Hash/s)
-ist kein Zeitbasisfehler; die Tests hashen das Ziel deshalb dicht (0,2 s).
-
-**Alignment (Phase 3, `src/align.rs`):** Wo und mit welchem Zeitversatz hängen zwei Videos zusammen? Ein echter
-gemeinsamer Abschnitt ist in der Ähnlichkeitsmatrix eine Diagonale (Steigung 1, bei geänderter Geschwindigkeit eine
-andere Steigung). Statt die Matrix aufzubauen, werden nur die Treffer-Paare `(Anfrage-Zeit, Ziel-Zeit)` betrachtet, und
-jedes stimmt für einen Zeitversatz. Das Versatzfenster mit der größten Gewichtssumme ist eine Hypothese, deren Paare an
-Lücken getrennt werden. Ergebnis je Abschnitt: Anfrage- und Zielbereich, Versatz, Tempo, Zahl der Frames und Dichte
-(Anteil der Anfrage-Frames im Bereich mit Treffer). Eine Dichte unter 100 % zeigt Stellen, die eingefügt, entfernt oder
-verändert wurden.
-
-- Gerechnet wird in echten Sekunden, nicht in Frame-Indizes. Unterschiedliche Bildraten und Abtastphasen stören nicht
-  (geprüft: 25 fps gegen 30 fps gibt Versatz 0).
-- Parameter: `--offset-tolerance` (Standard 2 s, sollte mindestens der Abstand gehashter Frames sein), `--max-gap`
-  (Standard 3 s) und `--min-matches` (Standard 3). Die Standardwerte sind für 1 Frame pro Sekunde gedacht und nicht
-  an echten Daten kalibriert. Es gibt keine Option für das Tempo; erkannt wird 0,8 bis 1,25.
-- **Gewichtete Stimmen:** Jedes Paar zählt `1/sqrt(deg_q·deg_t)` (`deg` = Zahl der Paare des Anfrage- bzw. Ziel-Frames).
-  Eine Diagonale aus eindeutigen Frames bringt etwa 1 je Frame, ein Standbild-Block (k×k gleiche Frames, k² Paare)
-  nur etwa 2 bis 3 je Fenster, egal wie groß er ist. Große Standbild-Blöcke verdrängen so echte Abschnitte nicht mehr.
-  Die Hypothesensuche läuft ab Gewichtssumme `0,5·min_matches`; ein Segment braucht weiterhin `min_matches`
-  verschiedene Anfrage-Frames. Ein reines Standbild-Video liefert wie bisher genau ein Segment (Zielbereich nicht
-  gedehnt); gibt die gewichtete Suche gar nichts her, wird aus den ungewichteten Paaren höchstens ein Segment gebildet.
-- **Keine Obergrenze für Hypothesen** (früher 100): Die Versätze werden einmal sortiert, in Klassen der Breite
-  `offset_tolerance/4` mit Gewichtssummen zusammengefasst, und ein Max-Heap mit verzögerten Aktualisierungen liefert
-  die Fenster (vier Klassen, Breite höchstens `offset_tolerance`) nach Gewicht, Aufwand etwa O(P log P). Erst ab
-  10 000 Segmenten bricht das Alignment mit einem Fehler ab (nie stilles Kürzen).
-- **Tempo (Steigung ≠ 1):** `Segment::speed` (Zielsekunden je Anfragesekunde, genau 1,0 bei gewöhnlichen Segmenten).
-  `offset` ist der Versatz `Ziel − Anfrage` bei `query_start`; die Zuordnung ist
-  `Ziel(q) = query_start + offset + speed·(q − query_start)`. Zwei Wege: (1) Abstimmung in gescherten Koordinaten
-  `Ziel − s·Anfrage` für die Standardsteigungen 25/23,976 (PAL-Speedup), 25/24, 30/25, 1001/1000 und deren Kehrwerte;
-  dort gilt die doppelte Lückentoleranz (`2·max_gap`, bei echtem Material fehlen an Szenenwechseln 4–5 s Treffer),
-  und ein Segment mit Tempo ≠ 1 wird nur angenommen, wenn es mindestens 6 Frames hat und die Gerade mindestens
-  1,5-mal so viele Paare erklärt wie das beste Fenster mit Steigung 1. (2) Verkettung aufeinanderfolgender Segmente
-  (Lücke höchstens `2·max_gap`), wenn eine Ausgleichsgerade (Steigung 0,8 bis 1,25, 95 % der Paare innerhalb
-  `offset_tolerance/2`) die Streuung auf höchstens das 0,6-Fache der Stücke mit Steigung 1 senkt; ein Schnitt (Stufe im
-  Versatz) bleibt so getrennt. Steigungen 0,5 oder 2 werden nicht erzwungen. Das Tempo ist die Ausgleichsgerade
-  (z. B. 1,0432 statt 1,0427 bei 1 Hash/s); `index query --align` und `compare --align` zeigen es als „Tempo ×1,043“.
-- Ein Anfrage-Frame gehört höchstens zu einem Abschnitt (der mit dem höheren Gewicht gewinnt; Teile, die nur im
-  Fenster eines viel gewichtigeren Abschnitts mitgekommen sind, kommen erst zuletzt dran). Mehrfach vorkommende Kopien
-  derselben Stelle im Ziel werden deshalb nicht einzeln aufgeführt (F1, offen).
-- Bei vielen gleichen Frames (Standbilder) entstehen quadratisch viele Paare. Über 50 Mio. Paare bricht das Alignment
-  mit einem Hinweis auf `--merge-distance` ab.
-- `compare --align` bildet alle Paare per Brute Force (O(n·m)). `index query --align` nutzt die Treffer der Indexsuche
-  und braucht diese Matrix nicht. Eine Begrenzung auf die 64 nächsten Partner je Anfrage-Frame wurde geprüft und
-  verworfen (Überlegung, nicht gemessen): Die 50-Mio.-Grenze bremst den Speicher schon, und die Begrenzung würde bei
-  Standbildern den Zielbereich auf die ersten Partner beschränken.
-
-**Embeddings (SigLIP, `src/embed.rs`):** Gemessen auf CPU, etwa 0,45 s pro Frame, mit synthetischen Testvideos.
-Ähnlichkeit zum Original: Re-Encode 0,92–0,97, Crop 0,94–0,97, Spiegelung 0,98–0,99, fremdes Video 0,65–0,69.
-Crop und Spiegelung werden damit gefunden, die PDQ erkennt sie nicht.
-Je Anfrage-Frame zählt nur der beste Zielframe (höchstens ein Paar je Frame); `target_in_query` gilt analog je Zielframe.
-
-Noch offen:
-
-- Bestätigte Lücke des Alignments (gemessen mit `tests/align_long.rs`):
-  - **Ein Segment je Anfrage-Frame:** dieselbe Stelle 3x im Ziel gibt 1 statt 3 Segmente (F1, Test bleibt `#[ignore]`).
-  - Geschlossen (Phase 2 des Alignments): Steigung ≠ 1 (PAL-Speedup per `ffmpeg`: 1 statt 4 Segmenten, Tempo 1,0432;
-    synthetisch, 30 min: 1 statt 39), mehr als 100 Versätze (150 von 150 statt 100), große Standbild-Blöcke (100 von 100
-    echten Segmenten neben einem Block 1500×1500 statt 0).
-  - Grenzen: Gewichtung und Steigung können in seltenen Fällen echte Segmente verschlucken. Bei extremem Rauschen
-    (hunderte Partner je Frame) sinkt das Gewicht echter Paare, bis es der Schwelle nahekommt; Geraden mit Tempo ≠ 1
-    unter 6 Frames oder mit zu wenig Vorsprung vor Steigung 1 bleiben bei Steigung 1; eine Stufe im Versatz, die zufällig
-    wie eine Gerade aussieht (z. B. regelmäßig entfernte Frames), kann als Tempo gelten.
-- Skalierung (Release, 6 Kerne, Messung mit `long`; 300 Versätze + Rauschen/Standbild-Block, alle 300 Segmente gefunden):
-  Alignment 10^6 Paare 0,7 s (65 MB), 10^7 4,3 s (0,45 GB), 5·10^7 18,8 s (2,0 GB); vor der Phase 2 (100 Segmente
-  Obergrenze, nur 100 von 300 gefunden) 1,2 s, 10,9 s und 47 s (2,5 GB). Index mit 36 Mio. Hashes: Aufbau 17 s (Spitze 6,6 GB RAM), Speichern 11–64 s (Platte),
-  Datei 4,4 GB (128 Byte je Frame), Laden per mmap 19 ms, Anfrage Radius 31 im Mittel 14–41 ms (warm) bis 118–149 ms (kalt).
-- Parallelisierung (Dekodieren im C-Pfad ist der Engpass)
-- Die Schwelle 0,90 ist nicht kalibriert (Kalibrierung auf echten Daten steht aus). Der beste Treffer je Anfrage-Frame
-  entschärft die Mehrdeutigkeit bei selbstähnlichem Material (Zoom-Testvideo), ersetzt die Kalibrierung aber nicht.
-- Embedding-Index: exakter Scan, kein ANN. Nur CPU, Audio-Embeddings und Whisper fehlen noch.
+Eine Lizenzdatei liegt im Repository nicht vor. Grundlage ist Metas PDQ/vPDQ (ThreatExchange); die Hashes sind zu dessen Referenz bit-kompatibel. Das SigLIP-Modell `google/siglip-base-patch16-224` steht unter Apache-2.0.
