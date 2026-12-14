@@ -5,6 +5,11 @@ beschreibt Methode, Korpus und Ergebnisse und gibt Empfehlungen. **Im Code wurde
 `MatchConfig` 31/50, `AlignConfig`, CLI 0,90 / `min_share` 0,1); ob sie angepasst werden, entscheidet der Auftraggeber.
 Die Stabilitätsbedingungen dafür sind **nicht erfüllt** (Abschnitt 6).
 
+> **Überholt (PDQ):** Die PDQ-Zahlen der Abschnitte 2, 5, 6 und 7 stammen aus einem Filmindex mit 0,2-s-Raster. Dessen
+> Phasenfehler hat sie stark verfälscht (TPR, d <= 73-Empfehlung, 52-Prozent-Wert, Stabilitätsprüfung). Maßgeblich ist
+> **Abschnitt 9** (Index mit jedem Frame). Die Embedding-Abschnitte (3, 4) sind davon nicht berührt, nutzen aber den
+> PDQ-Index für die Qualitätsfilterung (Zuordnung bis 0,11 s).
+
 Rohdaten (CSV, Einzelberichte) liegen unter `testdata/corpus/eval/` und gehören nicht ins Git:
 `d-aus|4|8|16/` (PDQ, je Merge-Distanz), `emb/` (Embeddings mit PDQ-Qualität, Qualitätsstufe 50),
 `emb-q0/` (Embeddings ohne Qualität, für den Abgleich mit `embed-index query`).
@@ -49,7 +54,9 @@ Rohdaten (CSV, Einzelberichte) liegen unter `testdata/corpus/eval/` und gehören
   Hashen 4,6 s (alle vier Merge-Distanzen zusammen 11 s), Embedding-Eval beim zweiten Lauf nur aus dem Cache 6,4 s
   (Erstlauf: 2923 Film-Frames etwa 45 min, 294 Clips 38 min, jeweils parallel zu anderen Läufen).
 
-## 2. PDQ: Ergebnisse (Stufe 50, 1152 Positive, 19 591 Frames)
+## 2. PDQ: Ergebnisse (Stufe 50, 1152 Positive, 19 591 Frames) - ÜBERHOLT, siehe Abschnitt 9
+
+*Nur für den 0,2-s-Rasterindex gültig; die Auffälligkeit (52 % bei Kopien) war ein Rasterartefakt.*
 
 Frame-Ebene, gesamt (ohne samefilm):
 
@@ -83,8 +90,8 @@ TPR je Kategorie (Anteil Frames mit Treffer, Stufe 50):
   34 % d <= 5); 3,6 % dieser Frames finden bis d <= 80 nichts. Das liegt nicht am Zeitversatz zwischen Anfrageframe und 0,2-s-Raster
   (Clips mit Start auf dem Raster verhalten sich gleich) und nicht an einem Film (BBB 0,456, ToS 0,503,
   Sintel 0,539, Elephants Dream 0,561 bei d <= 31). Ein Stichproben-Clip (tears_of_steel-b11_copy) trifft in den
-  ersten 18 s bei d <= 31 gar nicht, bei d <= 60-90 aber am richtigen Versatz. Ursache nicht geklärt
-  (Verdacht: Farbraum-/Pixelformat-Umrechnung zwischen Quelle und Neukodierung, nicht geprüft).
+  ersten 18 s bei d <= 31 gar nicht, bei d <= 60-90 aber am richtigen Versatz. Die damals offene Ursache ist
+  der Raster-Phasenfehler (Abschnitt 9); die Farbraum-Vermutung wurde nicht gebraucht.
 * **Elephants Dream (VFR)**: kein Problem sichtbar; der Film hat in PDQ die höchste TPR (0,561 bei d <= 31). Startfehler
   je Film wurden nicht getrennt ausgewertet (`align_*.csv` ist nach Kategorie gegliedert).
 * FPR cross ist bis d <= 56 null (0 von 19 591 Frames) und steigt erst jenseits d <= 64; 105 Fremdtreffer bei
@@ -197,7 +204,7 @@ Der Realfilm liegt in beiden Verfahren im Bereich der animierten Filme, bei PDQ 
 zweiter Stelle; er löst die LOFO-Instabilität von PDQ aus (siehe unten). Mit n = 1 Realfilm sind das keine
 belastbaren Aussagen über Realfilm im Allgemeinen.
 
-## 5. Empfehlungen (nur Vorschlag, Defaults unverändert)
+## 5. Empfehlungen (nur Vorschlag, Defaults unverändert) - PDQ-Zeilen überholt (Abschnitt 9)
 
 | Größe | Heute | Messwert-Vorschlag | Anmerkung |
 |---|---|---|---|
@@ -211,7 +218,7 @@ belastbaren Aussagen über Realfilm im Allgemeinen.
 | Embedding i8/f32 | i8 | i8 | kein messbarer Unterschied |
 | Align (Embedding) | 2 / 3 / 3 | Toleranz 3, max_gap 5, min 3 | Recall 0,904, 0 falsche Segmente; Toleranz >= Abtastabstand |
 
-## 6. Stabilitätsbedingungen (Entscheidung über Defaults)
+## 6. Stabilitätsbedingungen (Entscheidung über Defaults) - PDQ-Teil überholt (Abschnitt 9)
 
 Bedingung nach Spezifikation: LOFO-Verschiebung <= 2 Bit bzw. <= 0,01, Wilson-Obergrenze hält, Recall crf35/scale50
 nicht schlechter als heute.
@@ -243,17 +250,18 @@ Verschiebungen sind klein (2-4 Bit, 0,015) und liegen im Rahmen der Streuung bei
 * Embedding-Qualität stammt aus **PDQ** (Verfahren fremd); bei Schwarzbildern ohne Filter ist FPR 1 %.
 * PDQ-Raster endet bei d <= 80; "max F1" und Ziel A liegen am Rand und sind Untergrenzen für die Schwelle, an
   der FPR steigt.
-* Der Eval-Index ist dicht (0,2 s); produktive Indizes mit 1 s Abstand haben bis zu 0,5 s Versatz zur Anfrage und damit
-  schlechteren Recall.
+* Der Eval-Index war hier dicht (0,2 s), das reichte aber nicht (Abschnitt 9: erst jeder Frame trifft Kopien zuverlässig);
+  produktive Indizes mit 1 s Abstand haben bis zu 0,5 s Versatz zur Anfrage und damit schlechteren Recall.
 * Das Embedding-Cache-Format hängt am Pfad und an der Änderungszeit der Videodatei; bei Neuerzeugung des Korpus
   neu einbetten (ca. 1 Stunde CPU).
-* Ursache der niedrigen PDQ-Treffer bei Kopien (siehe Abschnitt 2) ist offen.
+* Ursache der niedrigen PDQ-Treffer bei Kopien: Raster des Filmindex, siehe Abschnitt 9.
 
 ## 8. Reproduktion
 
 ```
 scripts/make-corpus.sh --seed 1 --size full
-scripts/run-eval.sh --merge "aus 4 8 16" --align-grid           # PDQ; Filmindizes werden gebaut (~15 min je Index)
+scripts/run-eval.sh --merge "aus 4 8 16" --align-grid           # PDQ mit 0,2-s-Raster (überholt, Abschnitt 9); ~15 min je Index
+scripts/run-eval.sh --index-seconds 0 --merge "aus 4 8 16" --align-grid --out testdata/corpus/eval-allframes   # jeder Frame (Abschnitt 9; ~45 min CPU je Index)
 M=$OXIFRAME_SIGLIP_DIR; C=testdata/corpus
 oxiframe --seconds-per-hash 1.0 embed-index build -o $C/films-emb-i8.emb  --model $M --dtype i8  --cache-dir $C/cache/emb <Filme>
 oxiframe --seconds-per-hash 1.0 embed-index build -o $C/films-emb-f32.emb --model $M --dtype f32 --cache-dir $C/cache/emb <Filme>
@@ -264,3 +272,158 @@ oxiframe --seconds-per-hash 1.0 eval --corpus $C --pdq-index $C/films-aus.idx \
 
 Ohne `--pdq-index` werden Embeddings ohne Qualitätsfilter ausgewertet (Stufe 0). Der Bericht enthält je Quelle auch die
 LOFO-Tabelle (`loo_*.csv`) und Anteile je Clip/Film (`clips_*.csv`).
+
+## 9. Wiederholung mit jedem Frame (PDQ, maßgeblich)
+
+### 9.1 Hypothese: Phasenfehler des 0,2-s-Rasters - bestätigt
+
+Die Clips werden mit 1 s Abstand gehasht, ihre Zeit im Film ist `Start + t`; der alte Filmindex enthielt nur jeden
+6. Frame (Big Buck Bunny, 30 fps) bzw. 4. Frame (24 fps). Ein Clip-Frame liegt damit bis zu 0,1 s neben dem nächsten
+Indexframe, und PDQ ändert sich bei Bewegung innerhalb von 0,1 s um viele Bit. Messung an 10 `copy`-Clips (crf18; je zwei
+Clips Big Buck Bunny, Elephants Dream und Sintel, vier Tears of Steel; 161 Frames, Qualität >= 50), Hamming-Distanz zum
+Indexframe:
+
+| Vergleichsframe im Film | Median | p90 | Anteil <= 10 | Anteil <= 31 |
+|---|---|---|---|---|
+| Frame zur exakten Zeit `Start + t` (jeder Frame im Index) | 2 | 8 | 0,919 | 0,975 |
+| nächster Frame des 0,2-s-Rasters (wie im alten Index) | 22 | 84 | 0,292 | 0,621 |
+| beste Distanz in +-0,6 s um `Start + t` | 2 | 6 | 1,000 | 1,000 |
+
+(Nur die 4 Tears-of-Steel-Clips, 66 Frames: exakt Median 2 / p90 4 / 100 % <= 10; Raster Median 36 / p90 106 / 12 % <= 10.)
+Das Minimum in +-0,6 s liegt bei Kopien auf Distanz 0 bis 6, die Zeit passt dort aber nicht immer genau: pro Clip
+ein konstanter Versatz zur nominellen Zeit, z. B. -67 ms (2 Frames) bei zwei Big-Buck-Bunny-Clips; bei Elephants Dream
+(VFR) wandert der Versatz innerhalb eines Clips (b05: +108 bis +358 ms). Die Wahrheitstoleranz von +-0,5 s fängt das ab,
+eine "exakte Zeit"-Messung nicht; die Zahlen der ersten Zeile sind deshalb eine Untergrenze. Die frühere Aussage, Clips
+mit Start auf dem Raster verhielten sich gleich, trifft nicht zu: Der Clip-Start liegt zwar auf 0,1 s, die tatsächlichen
+Frames aber nicht auf dem Raster des Index. Ein Farbraum- oder Pixelformatproblem ist nicht nötig, um die Zahlen zu
+erklären: bei exakter Zeit liegen Kopien bei Distanz 0 bis 8. Stichprobe gegen `OXIFRAME_LEGACY_DECODE=1`: 3 Clips
+hashgleich zum Cache.
+
+### 9.2 Aufbau
+
+Index mit jedem Frame (`--seconds-per-hash 0 index build --min-quality 0`): 73 262 Frames (Big Buck Bunny 19 036,
+Elephants Dream 15 294, Sintel 21 312, Tears of Steel 17 620), `films-all-aus.idx` 13,6 MB (rund 185 Byte/Frame). Die
+Varianten mit Zusammenfassung 4/8/16 entstanden aus demselben Hashlauf (11,5 / 10,5 / 9,1 MB; 56 726 / 49 636 / 38 639
+Frames), gleichwertig zu neu hashen mit `--merge-distance`, da Qualität 0 nichts verwirft. Bau je Film parallel
+(4 Prozesse): Wandzeit 21:47 min (Big Buck Bunny), 15:56 (Elephants Dream), 5:40 (Sintel), 1:18 (Tears of Steel);
+CPU-Zeit zusammen 2636 s (44 min); höchstens 180 MB Speicher je Prozess. Eval (Hash-Cache der Clips
+unverändert): 7 bis 17 s je Merge-Distanz einschließlich Align-Raster, 6 Threads. Ergebnisse unter
+`testdata/corpus/eval-allframes/d-aus|4|8|16/` (nicht im Git). Die Auswertung ist unverändert (Zeiten kommen aus
+dem Index, Wahrheitstoleranz +-0,5 s); eine fehlerhafte Rasterannahme im Eval-Code wurde nicht gefunden, der Code
+blieb daher unverändert (`run-eval.sh` hat nur die neue Option `--index-seconds`).
+
+### 9.3 Frame-Ebene (Qualität 50, 19 591 Frames, Merge aus)
+
+| Schwelle | TPR | FPR cross [95 % Wilson] | FPR same | alt (Raster 0,2 s): TPR / FPR cross |
+|---|---|---|---|---|
+| d <= 31 (heute) | 0,633 | 0 [0, 2,0e-4] | 0,0056 | 0,518 / 0 |
+| d <= 47 | 0,652 | 0 [0, 2,0e-4] | 0,0056 | 0,594 / 0 |
+| d <= 64 | 0,679 | 2,6e-4 | 0,0066 | 0,636 / 1,0e-4 |
+| **d <= 69 (kleinste Schwelle mit FPR <= 1e-3)** | 0,689 | 7,7e-4 [4,6e-4, 0,0013] | 0,0081 | d <= 73: 0,660 / 8,7e-4 |
+| d <= 80 (max F1 0,838, Rand des Rasters) | 0,728 | 0,0096 [0,0084, 0,0111] | 0,0275 | 0,690 / 0,0054 |
+
+F1 bei d <= 69: 0,816 (Wilson-Obergrenze 1,3e-3, unter 3e-3). Der Gesamt-TPR mischt erkennbare und grundsätzlich
+nicht erkennbare Kategorien; je Kategorie (TPR):
+
+| Kategorie | d <= 10 | d <= 25 | d <= 31 | d <= 47 | d <= 64 | d <= 80 |
+|---|---|---|---|---|---|---|
+| copy, crf23 | 0,98 | 1,000 | 1,000 | 1,000 | 1,000 | 1,000 |
+| crf28 | 0,962 | 1,000 | 1,000 | 1,000 | 1,000 | 1,000 |
+| crf35 | 0,830 | 0,993 | 0,999 | 1,000 | 1,000 | 1,000 |
+| scale50, res360 | 0,82 | 0,995-0,997 | 0,998 | 1,000 | 1,000 | 1,000 |
+| fps15, pal, combo_c | 0,74-0,97 | 0,995-1,000 | 0,997-1,000 | 1,000 | 1,000 | 1,000 |
+| eq | 0,826 | 0,988 | 0,994 | 0,995 | 0,995 | 0,995 |
+| noise | 0,917 | 0,975 | 0,977 | 0,979 | 0,980 | 0,981 |
+| logo (Overlay 20 %) | 0,005 | 0,310 | 0,459 | 0,706 | 0,866 | 0,949 |
+| crop10, combo_a | 0 | 0,006 | 0,011-0,012 | 0,05 | 0,19-0,20 | 0,55-0,56 |
+| crop20 | 0 | 0 | 0 | 0,003 | 0,012 | 0,040 |
+| pad43 | 0 | 0 | 0 | 0 | 0,010 | 0,047 |
+| hflip, combo_b | 0 | 0 | 0 | 0 | 0 | 0 (hflip 9e-4) |
+
+* **Kopien** (copy/crf23/crf28): 96-98 % bei d <= 10 (vorher 52 %), 100 % bei d <= 25, kein Frame ohne Treffer bis
+  d <= 80 (vorher 3,6 %). Je Film bei d <= 10: Big Buck Bunny 0,996, Sintel 0,997, Tears of Steel 0,995, Elephants Dream
+  0,911 (VFR; bei d <= 31 überall 1,000).
+* Für die erkennbaren Veränderungen (Codec, Skalierung, Helligkeit, Rauschen, FPS, Tempo) liegt die Frame-TPR bei d <= 31
+  nun bei 0,98-1,00 statt 0,81-0,83. Der Gesamt-TPR 0,633 entsteht durch sechs nicht oder kaum erkennbare Kategorien
+  (hflip, combo_b, pad43, crop20, crop10, combo_a) und logo.
+* **FPR cross** ist bis d <= 56 null und steigt erst darüber (2,6e-4 bei 64, 0,96 % bei 80). Bei d <= 80 ist die Rate höher
+  als im alten Index (0,96 % statt 0,54 %); plausible Ursache: das Ziel hat 4,4-mal so viele Frames (73 262 statt 16 730).
+  Das ist nicht weiter untersucht; es spricht dafür, dass dichte Indizes eine strengere Schwelle brauchen.
+* **Die FPR-1e-3-Empfehlung (d <= 69) ist als Betriebspunkt für Kopien nicht sinnvoll**: Bei allen gut erkennbaren Kategorien
+  ist die TPR schon bei d <= 25-31 gesättigt; der Gewinn bis 69 kommt aus logo (0,46 -> 0,87) und crop10 (0,01 -> 0,19) und
+  wird mit höherer FPR same erkauft (0,0056 -> 0,0081; `samefilm`-Frames: FPR same 0 bis d <= 40, 0,0063 bei 47, 0,023 bei 64).
+  Das FPR-Kriterium hängt am Kategorienmix und liefert hier deshalb keinen belastbaren Punkt.
+* **FPR same** (eigener Film, außerhalb Wahrheit +-10 s): bei Kopien 0,0083 schon bei d <= 10; alle 9 Frames stammen aus drei
+  Sintel-Clips (b06, b10, b15, jeweils copy), vermutlich Wiederholungen im Film (nicht geprüft), kein Rasterartefakt.
+
+### 9.4 Clip-Ebene, Leave-one-film-out
+
+| Schwelle | min_share | Precision | Recall | FPR [95 % Wilson] |
+|---|---|---|---|---|
+| d <= 31 | 0,1 | 1,000 | 0,660 | 0 [0, 0,0011] |
+| d <= 69 | 0,05 | 0,991 | 0,780 | 0,0023 [0,0012, 0,0045] |
+| d <= 69 | 0,1 | 0,997 | 0,765 | 8,6e-4 [2,9e-4, 0,0025] |
+| d <= 69 | 0,2 | 1,000 | 0,732 | 0 [0, 0,0011] |
+
+Kleinste Schwelle mit Clip-FPR <= 1e-3: d <= 65 (min_share 0,05), 69 (0,1), 75 (0,2), 80 (0,3 und 0,5). Der Clip-Recall der
+erkennbaren Kategorien ist bei d <= 31 und `min_share` 0,05 bis 0,5 wie vorher 1,0 (je 64 von 64). Der Gesamtwert 0,66 kommt von
+den nicht erkennbaren Kategorien und logo (0,77 bei 0,1).
+
+Leave-one-film-out (Qualität 50, Toleranz 2 Bit):
+
+| ohne Film | FPR-Punkt (alle: d <= 69) | max F1 (alle: 80) | Clip min_share 0,1 (alle: 69) | max Verschiebung (alle `min_share`) |
+|---|---|---|---|---|
+| Big Buck Bunny | 69 | 80 | 67 | 2 Bit |
+| Elephants Dream | 67 | 80 | 67 | 2 Bit |
+| Sintel | 71 | 80 | 67 | 2 Bit |
+| Tears of Steel | 71 | 80 | 73 | **4 Bit** |
+
+Größte Verschiebung weiter 4 Bit (Tears of Steel, Clip-Ebene `min_share` 0,1; vorher ebenfalls 4 Bit bei 0,05): Die
+Stabilitätsbedingung ist **nicht erfüllt**. Auf Frame-Ebene (FPR-Punkt) liegt die Verschiebung bei 2 Bit (vorher 2 Bit).
+Der Realfilm bleibt der Ausreißer. "Max F1" liegt immer am Rasterrand (80) und trägt keine Information.
+
+### 9.5 Merge-Distanz (Index und Anfrage zusammengefasst)
+
+| d | Frames Stufe 50 | TPR d <= 31 | Clip-Recall (31, 0,1) | Align-Recall (Standard) | Startfehler med/p95 [s] | falsche Segmente | FPR-Punkt (FPR <= 1e-3) |
+|---|---|---|---|---|---|---|---|
+| aus | 19 591 | 0,633 | 0,660 | 0,595 | 0,03 / 0,18 | 0 | d <= 69 |
+| 4 | 19 432 | 0,631 | 0,660 | 0,583 | 0,03 / 0,23 | 0 | 69 |
+| 8 | 19 323 | 0,630 | 0,660 | 0,580 | 0,03 / 0,20 | 0 | 71 |
+| 16 | 19 041 | 0,625 | 0,657 | 0,570 | 0,03 / 0,27 | 0 | 71 |
+
+Die Aussage bleibt: Zusammenfassen spart bei Anfragen mit 1 s Abstand nur 0,8-2,8 % der Frames und kostet Align-Recall und
+Zeitgenauigkeit; Standard bleibt aus. Beim Index mit jedem Frame schrumpft dagegen die Indexgröße deutlich (73 262 ->
+56 726 / 49 636 / 38 639 Frames, Datei 13,6 -> 11,5 / 10,5 / 9,1 MB) bei Frame-TPR (d <= 31) 0,633 -> 0,625 im ungünstigsten
+Fall. Das ist gemessen, aber kein Vorschlag.
+
+### 9.6 Alignment (Qualität 50, Merge aus)
+
+Standard (Toleranz 2 / Lücke 3 / min 3), d <= 31: Recall **0,595** (vorher 0,493), Startfehler med 0,03 s / p95 0,18 s,
+Tempofehler p95 0,04, **0 falsche Segmente** auf 3480 Negativen. Bei den erkennbaren Kategorien 0,9375 (60/64) statt 1,0:
+Eine Nachprüfung der 64 `copy`-Clips mit `index query --align` zeigt für alle ein Segment, bei vier ist die Überlappung
+(IoU) mit der Wahrheit < 0,5: drei Elephants-Dream-Clips (b04, b05, b11; das Segment zerfällt in 2-3 Teile, vermutlich VFR mit
+wanderndem Zeitversatz, siehe 9.1) und ein Tears-of-Steel-Clip (b10: Segment nur 0-6 s von 15 s). Raster: **max_gap 5**
+(Toleranz 2, min 3) hebt den Recall auf 0,629 (d <= 31) bzw. 0,678 (d <= 69), weiter 0 falsche Segmente (Toleranz 3: gleich
+hoch); `min_matches` 5 senkt den Recall leicht ohne Nutzen. Bei d <= 80 treten falsche Segmente auf (Standard 3, max_gap 5 mit
+min 3: 3, mit min 5: 0); bei d <= 69 mit min_matches >= 3 gibt es keine (mit min_matches 2: 2-3).
+
+### 9.7 Vorschlag (nur Vorschlag, Defaults unverändert)
+
+| Größe | Heute | Vorschlag nach neuer Messung |
+|---|---|---|
+| PDQ-Schwelle | d <= 31 | 31 beibehalten oder 47 (TPR +1,9 Punkte, FPR cross 0 auf 19 591 Frames); die frühere Empfehlung d <= 73 ist hinfällig; bei dichten Indizes nicht über 56 |
+| Merge-Distanz | aus | aus |
+| Align (PDQ) | 2 / 3 / 3 | max_gap 5 (Recall +3,4 Punkte bei d <= 31, 0 falsche Segmente), sonst gleich |
+
+### 9.8 Vorbehalte und Offenes
+
+* Die Frame-TPR in 9.3 hängt am Kategorienmix; die Tabelle je Kategorie ist aussagekräftiger. Wilson-Intervalle sind zu eng
+  (Frames desselben Clips; effektiv 64 Clips je Kategorie).
+* Nur 4 Filme, 3 animiert; FPR-Ziele hängen vom Negativenmix ab; "max F1" und Ziel A kleben am Rasterrand 80.
+* Die Hashgleichheit SIMD/Legacy wurde nur an 3 Clips geprüft; die Filmindizes wurden nur mit dem neuen Weg gehasht.
+* Der Hypothesentest in 9.1 beruht auf 10 Clips (161 Frames); die Eval-Ergebnisse (9.3 ff.) bestätigen ihn über den ganzen Korpus.
+* Offen: (a) warum Elephants-Dream-Clips bei d <= 10 nur 0,911 erreichen und im Align zerfallen (VFR-Vermutung, nicht per
+  Frame-PTS-Abgleich belegt); (b) ob die Nicht-Treffer bei eq (0,6 %) und noise (2 %) dunkle Frames mit niedriger Qualität
+  sind; (c) die Clips sind um bis zu 2 Frames gegen die nominelle Zeit versetzt (ungeklärt: `-ss` oder Neukodierung);
+  (d) das Verhalten mit einem Index von 1 s Abstand statt jedem Frame (hier nicht gemessen).
+* Die Dateien unter `testdata/corpus/eval/` (alter Lauf) bleiben zum Vergleich liegen; neue Ergebnisse in `eval-allframes/`.

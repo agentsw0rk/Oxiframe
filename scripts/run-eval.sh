@@ -18,10 +18,12 @@ Optionen:
   --merge LISTE    Merge-Distanzen, Leerzeichen-getrennt, "aus" = ohne (Standard: "aus")
                    Beispiel: --merge "aus 4 8 16"
   --align-grid     Alignment-Raster mitrechnen
+  --index-seconds S  Abstand der Filmindex-Frames in Sekunden (Standard: 0.2; 0 = jeder Frame,
+                   Indexname dann films-all-<d>.idx; Bau etwa 45 min CPU)
   -j N             Threads (Standard: Zahl der Kerne)
   -h, --help       diese Hilfe
 
-Je Merge-Distanz entsteht <corpus>/films-<d>.idx (dicht, 0,2 s, Qualität 0, Anfrage und Index mit
+Je Merge-Distanz entsteht <corpus>/films-<d>.idx (dicht, Standard 0,2 s, Qualität 0, Anfrage und Index mit
 derselben Distanz zusammengefasst) und <out>/d-<d>/report.md samt CSVs. Vorhandene Indizes werden
 wiederverwendet (löschen, wenn sich die Filme ändern). Der Hash-Cache der Clips liegt in
 <corpus>/pdq/ und gilt für alle Distanzen (Zusammenfassen erfolgt nach dem Cache).
@@ -38,6 +40,7 @@ OUT=""
 MERGE="aus"
 GRID=()
 JOBS=$(nproc 2>/dev/null || echo 2)
+ISEC=0.2
 while [ $# -gt 0 ]; do
     case "$1" in
         -h | --help) usage; exit 0 ;;
@@ -46,6 +49,7 @@ while [ $# -gt 0 ]; do
         --out) OUT=${2:?--out braucht ein Argument}; shift ;;
         --merge) MERGE=${2:?--merge braucht ein Argument}; shift ;;
         --align-grid) GRID=(--align-grid) ;;
+        --index-seconds) ISEC=${2:?--index-seconds braucht ein Argument}; shift ;;
         -j) JOBS=${2:?-j braucht ein Argument}; shift ;;
         --) shift; break ;;
         *) echo "Unbekanntes Argument: $1 (siehe --help)" >&2; exit 2 ;;
@@ -79,10 +83,11 @@ for d in $MERGE; do
     merge=()
     [ "$d" = aus ] || merge=(--merge-distance "$d")
     idx=$CORPUS/films-$d.idx
+    [ "$ISEC" = 0 ] && idx=$CORPUS/films-all-$d.idx
     if [ ! -s "$idx" ]; then
         echo "== Index $idx"
         tmp=$idx.tmp
-        "$BIN" --seconds-per-hash 0.2 "${merge[@]}" index build "$tmp" --min-quality 0 "${VIDEOS[@]}" \
+        "$BIN" --seconds-per-hash "$ISEC" "${merge[@]}" index build "$tmp" --min-quality 0 "${VIDEOS[@]}" \
             && mv "$tmp" "$idx" || { rm -f "$tmp"; echo "Indexbau fehlgeschlagen ($d)" >&2; rc=1; continue; }
     fi
     echo "== Eval d=$d -> $OUT/d-$d"
