@@ -1,0 +1,147 @@
+//! `hash_frames` (Kern-API, auch im WASM-Modul) muss dieselben Hashes und Qualitäten liefern wie
+//! die CLI (`oxiframe::hash::hash_image`), und zwar bitgleich, auch als JSON-Text.
+
+use oxiframe::hash::{FrameHash, hash_image};
+use oxiframe_core::{api, base64};
+use pdqhash::image::RgbImage;
+
+/// SplitMix64.
+fn next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// Bild aus Verlauf, Blöcken und Rauschen; `kind` wechselt die Art (Zufall, glatt, Blöcke).
+fn image(seed: u64, w: u32, h: u32) -> RgbImage {
+    let mut s = seed;
+    let kind = next(&mut s) % 3;
+    let (fx, fy) = (1 + next(&mut s) % 9, 1 + next(&mut s) % 9);
+    let mut raw = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0..3u64 {
+                let v = match kind {
+                    0 => next(&mut s) as u8,
+                    1 => ((x as u64 * fx + y as u64 * fy * (c + 1)) % 256) as u8,
+                    _ => ((((x / 16) as u64 * fx) ^ ((y / 16) as u64 * fy)) * 29 + c * 70) as u8,
+                };
+                raw.push(v);
+            }
+        }
+    }
+    RgbImage::from_raw(w, h, raw).unwrap()
+}
+
+#[test]
+fn hash_frames_json_is_byte_equal_to_cli_output() {
+    let sizes = [
+        (5, 5),
+        (17, 91),
+        (128, 128),
+        (200, 113),
+        (320, 180),
+        (512, 512),
+        (640, 360),
+    ];
+    let mut expected = Vec::new();
+    let mut images = Vec::new();
+    for n in 0..60u64 {
+        let (w, h) = sizes[n as usize % sizes.len()];
+        let img = image(n, w, h);
+        let raw = img.as_raw().clone();
+        let (hash, quality) = hash_image(img);
+        expected.push(FrameHash {
+            frame: n,
+            seconds: n as f64 * 0.5,
+            quality,
+            hash,
+            run: 1,
+        });
+        images.push(format!(
+            r#"{{"width":{w},"height":{h},"pixels":"{}","seconds":{}}}"#,
+            base64::encode(&raw),
+            n as f64 * 0.5
+        ));
+    }
+    let request = format!(r#"{{"op":"hash_frames","images":[{}]}}"#, images.join(","));
+    let answer = api::run(request.as_bytes()).unwrap();
+    // CLI: `serde_json::to_string(&Vec<FrameHash>)`; das Modul packt es in {"frames": …}.
+    let cli = serde_json::to_string(&expected).unwrap();
+    assert_eq!(answer, format!(r#"{{"frames":{cli}}}"#));
+}
+
+/// Vergleicht Hashes und Qualität von `hash_frames` für alle Frames mit der CLI-Funktion.
+fn check_frames(frames: Vec<(u32, u32, Vec<u8>)>) -> usize {
+    let mut mismatches = 0;
+    // Päckchen, die unter dem Größenlimit je Aufruf bleiben.
+    let per_call = (8 << 20) / frames.first().map_or(1, |f| f.2.len()).max(1);
+    for chunk in frames.chunks(per_call.clamp(1, 20)) {
+        let images: Vec<String> = chunk
+            .iter()
+            .map(|(w, h, raw)| {
+                format!(
+                    r#"{{"width":{w},"height":{h},"pixels":"{}"}}"#,
+                    base64::encode(raw)
+                )
+            })
+            .collect();
+        let request = format!(r#"{{"op":"hash_frames","images":[{}]}}"#, images.join(","));
+        let answer: serde_json::Value =
+            serde_json::from_str(&api::run(request.as_bytes()).unwrap()).unwrap();
+        for (got, (w, h, raw)) in answer["frames"].as_array().unwrap().iter().zip(chunk) {
+            let (hash, quality) = hash_image(RgbImage::from_raw(*w, *h, raw.clone()).unwrap());
+            if got["hash"] != hash.to_hex() || got["quality"] != quality {
+                mismatches += 1;
+            }
+        }
+    }
+    mismatches
+}
+
+/// Manueller Gleichheitslauf (nur mit gesetzten Variablen, sonst übersprungen):
+/// `HASH_FRAMES_RAW=<Datei mit RGB24-Frames hintereinander> HASH_FRAMES_SIZE=<B>x<H>` prüft echte
+/// Frames (z. B. `ffmpeg -i video -vf scale=…,format=rgb24 -f rawvideo datei`);
+/// `HASH_FRAMES_RANDOM=<n>` prüft n Zufallsbilder verschiedener Größen und Arten.
+#[test]
+fn manual_equality_run() {
+    if let (Some(raw), Ok(size)) = (
+        std::env::var_os("HASH_FRAMES_RAW"),
+        std::env::var("HASH_FRAMES_SIZE"),
+    ) {
+        let (w, h) = size.split_once('x').unwrap();
+        let (w, h): (u32, u32) = (w.parse().unwrap(), h.parse().unwrap());
+        let data = std::fs::read(raw).unwrap();
+        let frames: Vec<_> = data
+            .chunks_exact((w * h * 3) as usize)
+            .map(|c| (w, h, c.to_vec()))
+            .collect();
+        let bad = check_frames(frames.clone());
+        eprintln!(
+            "echte Frames {size}: {} geprüft, {bad} Abweichungen",
+            frames.len()
+        );
+        assert_eq!(bad, 0);
+    }
+    if let Some(n) = std::env::var("HASH_FRAMES_RANDOM")
+        .ok()
+        .and_then(|n| n.parse::<u64>().ok())
+    {
+        let mut state = 99;
+        let frames: Vec<_> = (0..n)
+            .map(|i| {
+                let (w, h) = (
+                    5 + next(&mut state) as u32 % 700,
+                    5 + next(&mut state) as u32 % 400,
+                );
+                let img = image(1000 + i, w, h);
+                (w, h, img.into_raw())
+            })
+            .collect();
+        let bad = check_frames(frames);
+        eprintln!("Zufallsbilder: {n} geprüft, {bad} Abweichungen");
+        assert_eq!(bad, 0);
+    }
+}

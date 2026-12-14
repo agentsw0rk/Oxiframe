@@ -76,6 +76,18 @@ mod tests {
     }
 
     #[test]
+    fn hash_frames_wiring() {
+        let pixels = oxiframe_core::base64::encode(&[7u8; 8 * 8 * 3]);
+        let request = format!(r#"{{"op":"hash_frames","width":8,"height":8,"pixels":"{pixels}"}}"#);
+        let native = oxiframe_core::api::run(request.as_bytes()).unwrap();
+        let out: Value = serde_json::from_str(&call(request.as_bytes())).unwrap();
+        assert_eq!(out["ok"].as_str(), Some(native.as_str()));
+        assert!(
+            err(r#"{"op":"hash_frames","width":8,"height":8,"pixels":"AAAA"}"#).contains("Länge")
+        );
+    }
+
+    #[test]
     fn errors_are_json_not_panics() {
         for bad in [
             "",

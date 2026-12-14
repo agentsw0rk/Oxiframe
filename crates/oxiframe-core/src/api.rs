@@ -11,6 +11,7 @@
 //!   eine Anfrage suchen, Anteile und optional Abschnitte je Video.
 //! - `merge_similar`: gleiche aufeinanderfolgende Frames zusammenfassen.
 //! - `compare_embeddings`: Vektoren vergleichen ([`crate::embed::compare_embeddings`]).
+//! - `hash_frames`: RGB24-Frames (Base64) zu PDQ-Hash und Qualität ([`crate::pdq`]).
 //! - `info`: Version und Operationen.
 //!
 //! Hash-Listen sind JSON-Arrays; jedes Element ist entweder ein Frame-Objekt wie in der Ausgabe
@@ -32,6 +33,7 @@ use crate::embed::{self, FrameEmbedding, I8Embeddings};
 use crate::hash::{FrameHash, PdqHash};
 use crate::index::IndexBuilder;
 use crate::matching::{self, MatchConfig, merge_similar};
+use crate::pdq;
 
 /// Ab so vielen Vergleichen (Anfrage-Frames mal Ziel-Frames) nutzt `method: auto` den Index.
 /// Im WASM-Modul gemessen (`docs/wasm-kern.md`): Brute Force kostet etwa 50 Fuel je Vergleich,
@@ -40,12 +42,13 @@ use crate::matching::{self, MatchConfig, merge_similar};
 pub const INDEX_MIN_COMPARISONS: u64 = 1 << 22;
 
 /// Antwort für `info`: Version und Operationen.
-pub const OPS: [&str; 6] = [
+pub const OPS: [&str; 7] = [
     "compare",
     "align",
     "index_query",
     "merge_similar",
     "compare_embeddings",
+    "hash_frames",
     "info",
 ];
 
@@ -76,6 +79,7 @@ fn dispatch(r: Request) -> anyhow::Result<Answer> {
         "index_query" => Answer::IndexQuery(index_query(r)?),
         "merge_similar" => Answer::Merge(merge_op(r)?),
         "compare_embeddings" => Answer::Embeddings(compare_embeddings(r)?),
+        "hash_frames" => Answer::Hash(hash_frames(r)?),
         "info" => Answer::Info(Info {
             name: "oxiframe-core",
             version: env!("CARGO_PKG_VERSION"),
@@ -118,6 +122,16 @@ struct Request<'a> {
     min_share: Option<f64>,
     threshold: Option<f32>,
     method: Option<String>,
+    // hash_frames
+    width: Option<u32>,
+    height: Option<u32>,
+    #[serde(borrow)]
+    pixels: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    images: Option<Vec<ImageInput<'a>>>,
+    frame: Option<u64>,
+    seconds: Option<f64>,
+    first_frame: Option<u64>,
     #[serde(borrow)]
     args: Option<Box<Request<'a>>>,
     #[allow(dead_code)]
@@ -444,6 +458,7 @@ enum Answer {
     IndexQuery(IndexAnswer),
     Merge(MergeAnswer),
     Embeddings(EmbeddingAnswer),
+    Hash(MergeAnswer),
     Info(Info),
 }
 
@@ -632,6 +647,111 @@ fn merge_op(r: Request) -> anyhow::Result<MergeAnswer> {
     Ok(MergeAnswer {
         frames: merge_similar(&to_frames(items, r.step()?), d),
     })
+}
+
+/// Größte Pixelzahl je Frame für `hash_frames` (1920 × 1080 passen). Je Pixel braucht PDQ im
+/// Modul etwa 11 Byte Arbeitsspeicher (RGB, Grauwerte, Filterpuffer).
+pub const MAX_FRAME_PIXELS: u64 = 1 << 21;
+
+/// Größte Zahl Frames je `hash_frames`-Aufruf.
+pub const MAX_HASH_FRAMES: usize = 1000;
+
+/// Größte Summe der Pixeldaten (RGB24-Bytes) je `hash_frames`-Aufruf; als Base64 4/3 so viel
+/// Eingabe. Größere Mengen stückweise hashen (`first_frame`).
+pub const MAX_HASH_BYTES: u64 = 16 << 20;
+
+/// Ein Frame für `hash_frames`: Größe, Pixel als Base64 (RGB24, Zeile für Zeile) und optional
+/// Frame-Nummer und Zeitstempel.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageInput<'a> {
+    width: u32,
+    height: u32,
+    #[serde(borrow)]
+    pixels: Cow<'a, str>,
+    frame: Option<u64>,
+    seconds: Option<f64>,
+}
+
+/// Hasht RGB24-Frames wie `oxiframe hash` (PDQ auf dem Frame in seiner Größe; skaliert wird vorher).
+/// Frames einzeln (`width`, `height`, `pixels`, optional `frame`, `seconds`) oder als Liste
+/// `images`. Fehlende `frame`/`seconds` ergeben `first_frame + i` und `(first_frame + i) *
+/// seconds_per_hash`. Die Frames werden nacheinander gehasht, je Frame nur ein Pixelpuffer.
+fn hash_frames(r: Request) -> anyhow::Result<MergeAnswer> {
+    use anyhow::{bail, ensure};
+    let single = r.width.is_some() || r.height.is_some() || r.pixels.is_some();
+    let step = r.step()?;
+    let first = r.first_frame.unwrap_or(0);
+    let images = match (r.images, single) {
+        (Some(_), true) => bail!("entweder width/height/pixels oder images, nicht beides"),
+        (Some(images), false) => {
+            ensure!(
+                r.frame.is_none() && r.seconds.is_none(),
+                "frame und seconds gehören in die Elemente von images"
+            );
+            images
+        }
+        (None, true) => {
+            let (Some(width), Some(height), Some(pixels)) = (r.width, r.height, r.pixels) else {
+                bail!("ein einzelner Frame braucht width, height und pixels");
+            };
+            vec![ImageInput {
+                width,
+                height,
+                pixels,
+                frame: r.frame,
+                seconds: r.seconds,
+            }]
+        }
+        (None, false) => bail!("hash_frames braucht images oder width, height, pixels"),
+    };
+    ensure!(
+        images.len() <= MAX_HASH_FRAMES,
+        "zu viele Frames ({} > {MAX_HASH_FRAMES}); stückweise aufrufen",
+        images.len()
+    );
+    // Größen vorab prüfen, damit nichts Großes dekodiert wird, bevor der Aufruf scheitert.
+    let mut total = 0u64;
+    for (i, img) in images.iter().enumerate() {
+        let pixels = u64::from(img.width) * u64::from(img.height);
+        ensure!(
+            img.width >= pdq::MIN_DIM && img.height >= pdq::MIN_DIM,
+            "Frame {i}: Breite und Höhe müssen mindestens {} sein",
+            pdq::MIN_DIM
+        );
+        ensure!(
+            pixels <= MAX_FRAME_PIXELS,
+            "Frame {i}: {}x{} hat mehr als {MAX_FRAME_PIXELS} Pixel",
+            img.width,
+            img.height
+        );
+        total += pixels * 3;
+        ensure!(
+            total <= MAX_HASH_BYTES,
+            "Pixeldaten größer als {MAX_HASH_BYTES} Bytes je Aufruf; stückweise aufrufen"
+        );
+        if let Some(s) = img.seconds {
+            ensure!(s.is_finite(), "Frame {i}: seconds muss endlich sein");
+        }
+    }
+    let mut frames = Vec::with_capacity(images.len());
+    for (i, img) in images.into_iter().enumerate() {
+        let len = (u64::from(img.width) * u64::from(img.height) * 3) as usize;
+        let pixels = base64::decode_exact(&img.pixels, len)
+            .map_err(|e| anyhow::anyhow!("Frame {i}: {e}"))?;
+        drop(img.pixels);
+        let (hash, quality) = pdq::hash_rgb24(img.width, img.height, pixels)
+            .ok_or_else(|| anyhow::anyhow!("Frame {i}: Pixeldaten passen nicht zur Größe"))?;
+        let number = first.saturating_add(i as u64);
+        frames.push(FrameHash {
+            frame: img.frame.unwrap_or(number),
+            seconds: img.seconds.unwrap_or(number as f64 * step),
+            quality,
+            hash,
+            run: 1,
+        });
+    }
+    Ok(MergeAnswer { frames })
 }
 
 fn compare_embeddings(mut r: Request) -> anyhow::Result<EmbeddingAnswer> {
@@ -1105,5 +1225,147 @@ mod tests {
             "op": "compare_embeddings", "query": {"vectors": []}, "target": {"vectors": [[1.0]]},
         }));
         assert!(r["query_in_target"].is_null());
+    }
+
+    /// Deterministisches RGB24-Bild: Verlauf, Kanten und Rauschen (Stufe je nach `seed`).
+    fn synthetic(seed: u64, width: u32, height: u32) -> Vec<u8> {
+        let mut rng = Rng(seed);
+        let mut out = Vec::with_capacity((width * height * 3) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let edge = if (x / 17 + y / 23 + seed as u32).is_multiple_of(3) {
+                    60
+                } else {
+                    0
+                };
+                let noise = (rng.next() % (1 + seed % 40)) as u32;
+                for c in 0..3u32 {
+                    let v = (x * 255 / width + y * (c + 1) * 40 / height + edge + noise) % 256;
+                    out.push(v as u8);
+                }
+            }
+        }
+        out
+    }
+
+    /// Referenz: `pdqhash` direkt, wie `oxiframe::hash::hash_image` (Qualität `(q*100) as u8`).
+    fn reference(width: u32, height: u32, rgb: &[u8]) -> (String, u8) {
+        use pdqhash::image::{DynamicImage, RgbImage};
+        let image = RgbImage::from_raw(width, height, rgb.to_vec()).unwrap();
+        let (hash, quality) = pdqhash::generate_pdq_full_size(&DynamicImage::ImageRgb8(image));
+        (PdqHash(hash).to_hex(), (quality * 100.0) as u8)
+    }
+
+    #[test]
+    fn hash_frames_matches_pdqhash() {
+        let sizes = [
+            (5, 5),
+            (64, 64),
+            (131, 77),
+            (640, 360),
+            (360, 640),
+            (1000, 7),
+        ];
+        let mut images = Vec::new();
+        let mut expected = Vec::new();
+        for (i, &(w, h)) in sizes.iter().enumerate() {
+            let rgb = synthetic(i as u64 + 1, w, h);
+            let (hash, quality) = reference(w, h, &rgb);
+            expected.push(json!({
+                "frame": 10 + i, "seconds": (10 + i) as f64 * 0.5, "quality": quality,
+                "hash": hash, "run": 1,
+            }));
+            images.push(json!({"width": w, "height": h, "pixels": base64::encode(&rgb)}));
+        }
+        let r = run_json(json!({
+            "op": "hash_frames", "images": images, "first_frame": 10, "seconds_per_hash": 0.5,
+        }));
+        assert_eq!(r["frames"], Value::Array(expected));
+        // Ausgabeformat wie `oxiframe hash`: Schlüsselreihenfolge von FrameHash.
+        let text = run(json!({"op": "hash_frames", "images": [images[1].clone()]})
+            .to_string()
+            .as_bytes())
+        .unwrap();
+        assert!(
+            text.starts_with(r#"{"frames":[{"frame":0,"seconds":0.0,"quality":"#),
+            "{text}"
+        );
+        // Einzelner Frame mit eigenen Zeiten; stückweise gleich ganz.
+        let rgb = synthetic(2, 64, 64);
+        let one = run_json(json!({
+            "op": "hash_frames", "width": 64, "height": 64, "pixels": base64::encode(&rgb),
+            "frame": 7, "seconds": 3.25,
+        }));
+        assert_eq!(one["frames"][0]["frame"], 7);
+        assert_eq!(one["frames"][0]["seconds"], 3.25);
+        assert_eq!(one["frames"][0]["hash"], reference(64, 64, &rgb).0);
+    }
+
+    #[test]
+    fn hash_frames_flat_and_extreme_images() {
+        for rgb in [vec![0u8; 48 * 48 * 3], vec![255; 48 * 48 * 3]] {
+            let r = run_json(json!({
+                "op": "hash_frames", "width": 48, "height": 48, "pixels": base64::encode(&rgb),
+            }));
+            let (hash, quality) = reference(48, 48, &rgb);
+            assert_eq!(r["frames"][0]["hash"], hash);
+            assert_eq!(r["frames"][0]["quality"], quality);
+        }
+    }
+
+    #[test]
+    fn hash_frames_errors_not_panics() {
+        let px = |w: usize, h: usize| base64::encode(&vec![9u8; w * h * 3]);
+        let many = json!(
+            (0..=MAX_HASH_FRAMES)
+                .map(|_| json!({"width": 5, "height": 5, "pixels": px(5, 5)}))
+                .collect::<Vec<_>>()
+        );
+        let cases = [
+            json!({"op": "hash_frames"}),
+            json!({"op": "hash_frames", "images": []})
+                .to_string()
+                .replace("[]", "7")
+                .into(),
+            json!({"op": "hash_frames", "width": 8, "height": 8}),
+            json!({"op": "hash_frames", "width": 8, "height": 8, "pixels": px(8, 7)}),
+            json!({"op": "hash_frames", "width": 8, "height": 8, "pixels": "!!!!"}),
+            json!({"op": "hash_frames", "width": 8, "height": 8, "pixels": "AAAAA"}),
+            json!({"op": "hash_frames", "width": 4, "height": 8, "pixels": px(4, 8)}),
+            json!({"op": "hash_frames", "width": 0, "height": 0, "pixels": ""}),
+            json!({"op": "hash_frames", "width": 4294967295u32, "height": 4294967295u32, "pixels": ""}),
+            json!({"op": "hash_frames", "width": 4096, "height": 4096, "pixels": ""}),
+            json!({"op": "hash_frames", "images": many}),
+            json!({"op": "hash_frames", "width": 5, "height": 5, "pixels": px(5, 5), "images": []}),
+            json!({"op": "hash_frames", "images": [], "seconds": 1}),
+            json!({"op": "hash_frames", "images": [{"width": 5, "height": 5, "pixels": px(5, 5), "x": 1}]}),
+            json!({"op": "hash_frames", "images": [{"width": 5, "height": 5}]}),
+            json!({"op": "hash_frames", "images": [{"width": 5, "height": 5, "pixels": px(5, 5), "seconds": "a"}]}),
+            json!({"op": "hash_frames", "images": [{"width": -5, "height": 5, "pixels": ""}]}),
+            json!({"op": "hash_frames", "seconds_per_hash": -1, "images": []}),
+        ];
+        for case in cases {
+            let text = match &case {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            assert!(run(text.as_bytes()).is_err(), "{text:.200}");
+        }
+        // Gesamtgröße: 7 Frames zu 1920x1080 sind über 16 MiB (Fehler schon vor dem Dekodieren).
+        let big = json!(
+            (0..7)
+                .map(|_| json!({"width": 1920, "height": 1080, "pixels": ""}))
+                .collect::<Vec<_>>()
+        );
+        let e = run(json!({"op": "hash_frames", "images": big})
+            .to_string()
+            .as_bytes())
+        .unwrap_err();
+        assert!(e.contains("stückweise"), "{e}");
+        // Leere Liste ist kein Fehler.
+        assert_eq!(
+            run_json(json!({"op": "hash_frames", "images": []}))["frames"],
+            json!([])
+        );
     }
 }

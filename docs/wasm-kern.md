@@ -1,4 +1,4 @@
-# oxiframe als WASM-Kern (Stufe 1)
+# oxiframe als WASM-Kern (Stufe 1 und 2)
 
 Ziel: die rechnenden Teile von oxiframe als WebAssembly-Tool für ahornblatt, in reinem Rust, ohne C und ohne
 Dekodieren. Stufe 1 arbeitet auf fertigen Hashes und Embeddings (die liefert weiterhin die CLI oder ein anderer Dienst);
@@ -14,6 +14,7 @@ Eingabe und Ausgabe sind JSON.
 6. [Nötige Limits für ahornblatt](#6-nötige-limits-für-ahornblatt)
 7. [Grenzen und offene Punkte](#7-grenzen-und-offene-punkte)
 8. [Reproduktion](#8-reproduktion)
+9. [hash_frames: Hashen aus Pixeln (Stufe 2)](#9-hash_frames-hashen-aus-pixeln-stufe-2)
 
 ## 1. Konzept
 
@@ -30,7 +31,7 @@ Cargo-Workspace mit drei Crates:
   re-exportiert `PdqHash`/`FrameHash` und behält `hash_image`/`hash_video`, `oxiframe::embed` re-exportiert
   `similarity`, `FrameEmbedding`, `compare_embeddings`). CLI, Tests und Beispiele sind unverändert.
 - Der Kern hat ohne `mmap` keinen Datei-, Prozess- oder mmap-Zugriff und baut für `wasm32-unknown-unknown`. `pdqhash`
-  (Hashen aus Bildern) ist für Stufe 1 nicht nötig und nicht im Kern.
+  (Hashen aus Pixeln, `pdq.rs`) kam in Stufe 2 dazu und baut ebenfalls für WASM (Abschnitt 9).
 - Ergebnisse bleiben bitgleich: Hashes, Indexformat (`OXIIDX02`) und alle Ergebnisse unverändert. Geändert, aber mit
   gleichem Ergebnis: `PdqHash::distance` rechnet in 64-Bit-Wörtern statt byteweise, `compare_embeddings` rechnet jede
   Ähnlichkeit einmal für beide Richtungen (früher zwei Durchläufe; f32-Skalarprodukt ist symmetrisch), `Index::from_parts`
@@ -78,6 +79,7 @@ Eine Anfrage ist ein Objekt mit `op` und flachen Parametern. Unbekannte Felder s
 | `index_query` | `videos: [{name, frames, seconds_per_hash?}]`, `query`, `min_share` (0,1), gemeinsame | `indexed_frames`, `matches: [{video, query_in_target, target_in_query, segments?}]` |
 | `merge_similar` | `frames`, `merge_distance` | `frames` (Frame-Objekte mit `run`) |
 | `compare_embeddings` | `query`, `target` als Vektoren (unten), `threshold` (0,90), `align` | `query_in_target`, `target_in_query`, `pairs`, mit `align` `segments` |
+| `hash_frames` | `images` oder `width`, `height`, `pixels` (RGB24, Base64), `frame`, `seconds`, `first_frame` | `frames` (Frame-Objekte wie `oxiframe hash`, Abschnitt 9) |
 | `info` | – | `name`, `version`, `ops` |
 
 `merge_distance` wird wie in der CLI vor dem Vergleich auf beide Listen angewandt (bei `index_query` auf jedes Video und
@@ -228,7 +230,7 @@ entspricht hier etwa 0,1–0,15 s Rechenzeit. Wichtig: In ahornblatt kann ein Pa
   Gast-Crate nur mit `serde_json`), fertige `.wasm`-Dateien werden ignoriert. Das Modul hier ist ABI-konform, für die
   Auslieferung fehlt ein Weg für vorgebaute Module (oder ein OCI-Paket mit diesem Modul) und das Argument-Schema.
 - Nicht gemessen: Kaltstart in ahornblatt selbst, andere CPUs (Fuel ist CPU-unabhängig, die Zeit nicht).
-- Stufe 2 (Hashen aus Bildern im Modul, `pdqhash`) ist nicht Teil dieser Stufe.
+- Stufe 2 (Hashen aus Pixeln im Modul) steht in Abschnitt 9.
 
 ## 8. Reproduktion
 
@@ -247,3 +249,101 @@ echo '{"op":"info"}' | /tmp/wasmrun-target/release/wasmrun ../../target/wasm32-u
 
 Das Prüfprogramm meldet Importe (0) und Exporte des Moduls, je Fall Fuel, Zeit, Speicher, ob die Standardgrenzen reichen
 und ob die Antwort byte-gleich zur nativen Kern-API ist.
+
+## 9. hash_frames: Hashen aus Pixeln (Stufe 2)
+
+`hash_frames` hasht fertige RGB24-Frames im Modul: PDQ-Hash (64 Hex-Zeichen) und Qualität je Frame, im Format der
+Frame-Objekte von `oxiframe hash` (`frame`, `seconds`, `quality`, `hash`, `run`). Das Ergebnis ist **bitgleich** zur
+CLI, denn beide rufen dasselbe `pdqhash::generate_pdq_full_size` auf dem Frame in seiner Größe auf (Qualität
+`(q · 100) as u8`; Code: `oxiframe_core::pdq`). Skaliert wird vorher (die CLI lässt `ffmpeg` mit `lanczos` skalieren, Option
+`--downsample`); der Aufrufer muss Frames in der Größe liefern, mit der er vergleichen will. Dekodieren bleibt
+außerhalb des Moduls.
+
+**Wahl `pdqhash` statt Eigenport:** `pdqhash` 0.1.1 hängt nur von `image` 0.23 ab (Codecs, `rayon` für JPEG), nutzt aber
+weder Dateien noch Threads, baut für `wasm32-unknown-unknown` (`cargo check`) und landet im fertigen Modul ohne Importe
+(0 Importe, 455 KB statt 425 KB). Ein Eigenport wäre nur Mehraufwand gewesen; seine Bitgleichheit müsste erst belegt
+werden, hier gilt sie durch dieselbe Bibliothek. Die CLI behält `pdqhash`.
+
+**Eingabe** (flache Parameter wie bei den übrigen Operationen, unbekannte Felder sind ein Fehler):
+
+```json
+{"op":"hash_frames","width":640,"height":360,"pixels":"<Base64 RGB24>","frame":12,"seconds":0.48}
+{"op":"hash_frames","images":[{"width":640,"height":360,"pixels":"…","seconds":0.0},{"width":640,"height":360,"pixels":"…"}],
+ "first_frame":100,"seconds_per_hash":1}
+```
+
+- Einzelner Frame: `width`, `height`, `pixels`; Liste: `images` mit denselben Feldern je Element (nicht beides).
+- `pixels`: Base64 (mit oder ohne `=`) von `width · height · 3` Bytes, Zeile für Zeile, R-G-B, ohne Kopf.
+- `frame` und `seconds` je Frame sind optional. Fehlen sie: `frame = first_frame + i`, `seconds = (first_frame + i) ·
+  seconds_per_hash` (Standard 0 und 1). So lassen sich Päckchen aneinanderhängen: Päckchen `k` mit `first_frame` und
+  `seconds` setzen, die Antworten der Päckchen hintereinander ergeben die Liste der CLI.
+
+**Antwort:** `{"frames":[{"frame":0,"seconds":0.0,"quality":87,"hash":"<64 Hex>","run":1}, …]}`; jedes Element ist
+Byte für Byte die Ausgabe von `oxiframe hash` für diesen Frame (die Liste dort ist ein JSON-Array dieser Objekte).
+Das Ergebnis lässt sich direkt an `compare`, `align`, `index_query` und `merge_similar` weitergeben.
+
+**Fehler** (JSON `{"err": …}`, nie Panik; Prüfung vor dem Dekodieren): ungültiges JSON, fehlende oder doppelte
+Angaben, Breite oder Höhe unter 5, mehr als 2^21 Pixel je Frame (1920 × 1080 passt), mehr als 1000 Frames,
+Pixeldaten insgesamt über 16 MiB je Aufruf, Base64-Fehler, Länge der Pixeldaten passt nicht zu Breite × Höhe,
+`seconds` nicht endlich.
+
+**Limits je Aufruf** (Konstanten `MAX_FRAME_PIXELS`, `MAX_HASH_FRAMES`, `MAX_HASH_BYTES` in `api.rs`): 2^21 Pixel je
+Frame, 1000 Frames, 16 MiB RGB24 (= 21 MiB Base64-Eingabe). Das hält den Spitzenspeicher unter 64 MiB (siehe Tabelle);
+mehr Frames ruft man stückweise (Päckchen) auf.
+
+**Messung** (wasmtime 50.0.2, Modul `--release`, echte Frames aus `testdata/orig.mp4` mit `ffmpeg` skaliert
+(`lanczos`, `rgb24`), i5-8500, ein Kern; `scripts/wasmrun/… hash`; Fuel ist CPU-unabhängig). Jede Antwort ist
+byte-gleich zur nativen `api::run`:
+
+| Größe | Frames | Eingabe | Fuel gesamt | Fuel je Frame | Zeit je Frame | Speicher | in 100 M / 64 MiB |
+|---|---|---|---|---|---|---|---|
+| 512 × 512 | 1 | 1,0 MB | 102 M | 102 M | 13 ms | 6,6 MiB | nein (Fuel) |
+| 512 × 512 | 21 | 22 MB | 2,1 G | 101 M | 12 ms | 26,6 MiB | nein |
+| 640 × 360 | 1 | 0,9 MB | 90 M | 90 M | 12 ms | 6,1 MiB | **ja** (ein Frame) |
+| 640 × 360 | 10 | 9,2 MB | 0,89 G | 89 M | 10 ms | 13,9 MiB | nein (Fuel) |
+| 640 × 360 | 24 (Limit) | 22 MB | 2,1 G | 89 M | 10 ms | 26,2 MiB | nein |
+| 1280 × 720 | 1 | 3,7 MB | 356 M | 356 M | 48 ms | 20,2 MiB | nein |
+| 1280 × 720 | 6 (Limit) | 22 MB | 2,1 G | 351 M | 43 ms | 37,8 MiB | nein |
+| 1920 × 1080 | 1 | 8,3 MB | 797 M | 797 M | 114 ms | 42,8 MiB | nein |
+| 1920 × 1080 | 2 (Limit) | 16,6 MB | 1,6 G | 792 M | 107 ms | 50,8 MiB | nein |
+
+50 Frames (und 10 bei 1080p) überschreiten das Größenlimit und werden mit `{"err": …}` abgelehnt (der Speicher läge bei 50 Frames
+bereits bei 45 MiB für 640 × 360 und weit darüber ab 720p). Das Fuel steigt linear mit den Pixeln, etwa
+385 Fuel je Pixel (geschätzt: ein Drittel davon für Einlesen und Base64-Dekodieren, der Rest für PDQ: Graustufen, zwei
+Jarosz-Filter in beide Richtungen, DCT). Speicher: Eingabetext (4/3 Byte je Byte Pixel) + etwa 11 Byte je Pixel des
+gerade gehashten Frames.
+
+**Folgerungen für ahornblatt-Limits:**
+
+- Mit den Standardgrenzen (100 M Fuel, 64 MiB) geht nur ein Frame bis 640 × 360 je Aufruf; 512 × 512 und alles
+  Größere scheitert am Fuel. Der Speicher ist nicht der Engpass.
+- Für 7 200 Frames (2 h bei 1 Hash/s): 640 × 360 etwa 650 G Fuel (rund 75 s Rechenzeit), 1280 × 720 etwa 2,6 T (5 min),
+  1920 × 1080 etwa 5,7 T (13 min), 512 × 512 etwa 730 G. Das ist nur stückweise sinnvoll: empfohlen **2,5 G Fuel und
+  64 MiB je Aufruf** mit Päckchen von 20 Frames (≤ 640 × 360), 6 Frames (720p) oder 2 Frames (1080p), also 360 bis
+  3 600 Aufrufe. Mit 1 G Fuel gehen 10 Frames bei 640 × 360 bzw. 2 bei 720p, 1 bei 1080p.
+- Billiger ist es, vor dem Hashen herunterzuskalieren (z. B. 512 × 512 wie bei Meta; dann dieselbe Größe bei Referenz
+  und Anfrage verwenden, ein Hash ist nicht größenunabhängig).
+
+**WASM-SIMD:** hilft nicht. Das Modul mit und ohne `simd128` gebaut (`-C target-feature=-simd128`) braucht für die
+Hash-Frames exakt dasselbe Fuel (die Schleifen sind abhängige, sequentielle Summen, die der Compiler nicht
+vektorisieren darf, ohne das Rundungsergebnis zu ändern) und liefert dieselben Bytes. Das Ergebnis hängt also nicht
+von SIMD ab; die Gleitkommafolge bleibt wie in `pdqhash` (f32, feste Reihenfolge, kein FMA in WASM). Eine
+Beschleunigung ginge nur mit einem eigenen Port, der z. B. den Spaltenfilter über mehrere Spalten gleichzeitig
+rechnet (je Spalte dieselbe Reihenfolge, daher bitgleich); das lohnt, falls das Fuel zum Engpass wird.
+
+**Prüfung der Bitgleichheit** (nicht im Repo, Testdaten außerhalb):
+
+1. Repo-Test `tests/hash_frames.rs`: 60 deterministische synthetische Frames (sieben Größen, drei Bildarten) als JSON
+   durch `api::run`; die Antwort ist Zeichen für Zeichen `{"frames":` + `serde_json::to_string(&Vec<FrameHash>)` aus
+   `oxiframe::hash::hash_image` (CLI-Pfad); dazu Tests in `api.rs` (Referenz: `pdqhash` direkt) und `oxiframe-wasm`.
+2. Manueller Lauf `HASH_FRAMES_RAW=<Datei> HASH_FRAMES_SIZE=BxH HASH_FRAMES_RANDOM=<n> cargo test --release --test
+   hash_frames manual -- --nocapture`: 5 000 Zufallsbilder (5..705 × 5..405) und 200 echte Frames (640 × 360, 512 × 512,
+   853 × 480, 1280 × 720, 1920 × 1080 aus `orig.mp4`, `big_buck_bunny.mp4`, `elephants_dream.mov`): 0 Abweichungen
+   gegen `hash_image`.
+3. Im Modul: `wasmrun <wasm> hash random=<n>` und die Messreihe oben: 3 000 Zufallsbilder (mit SIMD) bzw. 1 000 (ohne)
+   in Päckchen zu 20 sowie alle echten Frames der Tabelle: Antwort des Moduls byte-gleich zur nativen Antwort, 0
+   Abweichungen.
+4. `tests/reference.rs` (Metas vPDQ-Referenz) bleibt grün.
+
+Reproduktion: `ffmpeg -i testdata/orig.mp4 -vf fps=1,scale=640:360:flags=lanczos,format=rgb24 -f rawvideo 640x360.rgb`,
+dann `wasmrun <wasm> hash 640x360=640x360.rgb`.

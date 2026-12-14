@@ -216,6 +216,10 @@ fn main() {
         }
         return;
     }
+    if args[2] == "hash" {
+        hash_matrix(&engine_for_hash(), &wasm, &args[3..]);
+        return;
+    }
     let corpus = Path::new(&args[2]);
     let filter = args.get(3).cloned().unwrap_or_default();
 
@@ -457,4 +461,136 @@ fn main() {
             },
         );
     }
+}
+
+fn engine_for_hash() -> Engine {
+    let mut config = Config::new();
+    config.consume_fuel(true);
+    config.epoch_interruption(true);
+    Engine::new(&config).unwrap()
+}
+
+/// Messung von `hash_frames`: Größen 640x360, 1280x720, 1920x1080 mit 1/10/50 Frames.
+///
+/// Aufruf: `wasmrun <wasm> hash [<w>x<h>=<rohe RGB24-Datei> …]`. Ohne Dateien synthetische Frames
+/// (SplitMix64-Rauschen über einem Verlauf); mit `WxH=datei` (z. B. aus `ffmpeg -f rawvideo -pix_fmt
+/// rgb24`) echte Frames dieser Größe (reihum wiederholt, wenn weniger als verlangt).
+fn hash_matrix(engine: &Engine, wasm: &[u8], files: &[String]) {
+    let module = Module::new(engine, wasm).unwrap();
+    println!("Importe: {}", module.imports().len());
+    if let Some(n) = files.iter().find_map(|f| f.strip_prefix("random=")) {
+        random_check(engine, &module, n.parse().unwrap());
+        return;
+    }
+    let sizes = [(512u32, 512u32), (640, 360), (1280, 720), (1920, 1080)];
+    println!(
+        "| Größe | Frames | Eingabe MB | Standard (100M/64 MiB) | Fuel | Fuel/Frame | Zeit ms | Speicher MiB | nativ byte-gleich |"
+    );
+    println!("|---|---|---|---|---|---|---|---|---|");
+    for (w, h) in sizes {
+        let len = (w * h * 3) as usize;
+        let real: Option<Vec<u8>> = files.iter().find_map(|f| {
+            let (size, path) = f.split_once('=')?;
+            (size == format!("{w}x{h}")).then(|| std::fs::read(path).unwrap())
+        });
+        let frames: Vec<Vec<u8>> = match &real {
+            Some(raw) => raw.chunks_exact(len).map(<[u8]>::to_vec).collect(),
+            None => (0..50u64)
+                .map(|n| {
+                    let mut rng = Rng(n + 1);
+                    (0..len)
+                        .map(|i| {
+                            let x = (i / 3) as u32 % w;
+                            ((x * 255 / w) as u64 + rng.next() % 40) as u8
+                        })
+                        .collect()
+                })
+                .collect(),
+        };
+        assert!(!frames.is_empty());
+        let fit = (oxiframe_core::api::MAX_HASH_BYTES as usize / len).min(50);
+        let mut counts = vec![1usize, 10, 50, fit];
+        counts.sort_unstable();
+        counts.dedup();
+        for count in counts {
+            let images: Vec<Value> = (0..count)
+                .map(|i| {
+                    json!({"width": w, "height": h, "pixels": base64::encode(&frames[i % frames.len()]),
+                           "seconds": i as f64})
+                })
+                .collect();
+            let input = json!({"op": "hash_frames", "images": images})
+                .to_string()
+                .into_bytes();
+            drop(images);
+            let default = call(engine, &module, &input, DEFAULT_FUEL, DEFAULT_MEMORY);
+            let big = call(engine, &module, &input, u64::MAX / 4, 4 << 30);
+            let native = oxiframe_core::api::run(&input);
+            // Antwort des Moduls (ok oder err) byte-gleich zur nativen Antwort?
+            let v: Value = serde_json::from_str(&big.output).unwrap();
+            let same = match &native {
+                Ok(text) => v["ok"].as_str() == Some(text.as_str()),
+                Err(e) => v["err"].as_str() == Some(e.as_str()),
+            };
+            println!(
+                "| {w}x{h}{} | {count} | {:.1} | {} | {:.0} M | {:.0} M | {:.0} | {:.1} | {} |",
+                if real.is_some() { " (echt)" } else { "" },
+                input.len() as f64 / 1e6,
+                if default.ok {
+                    "ok".to_owned()
+                } else {
+                    format!("FEHLER ({})", default.message)
+                },
+                big.fuel as f64 / 1e6,
+                big.fuel as f64 / 1e6 / count as f64,
+                big.millis,
+                big.memory as f64 / (1 << 20) as f64,
+                if same { "ja" } else { "NEIN" },
+            );
+        }
+    }
+}
+
+/// `n` Zufallsbilder (Größen 5..=700 x 5..=400, drei Bildarten) in Päckchen zu 20 durch das Modul
+/// und nativ; jede Antwort muss byte-gleich sein.
+fn random_check(engine: &Engine, module: &Module, n: u64) {
+    let (mut bad, mut done) = (0, 0u64);
+    let mut rng = Rng(12345);
+    while done < n {
+        let count = 20.min(n - done);
+        let images: Vec<Value> = (0..count)
+            .map(|_| {
+                let (w, h) = (5 + (rng.next() % 696) as u32, 5 + (rng.next() % 396) as u32);
+                let kind = rng.next() % 3;
+                let (fx, fy) = (1 + rng.next() % 9, 1 + rng.next() % 9);
+                let mut raw = Vec::with_capacity((w * h * 3) as usize);
+                for y in 0..h {
+                    for x in 0..w {
+                        for c in 0..3u64 {
+                            raw.push(match kind {
+                                0 => rng.next() as u8,
+                                1 => ((x as u64 * fx + y as u64 * fy * (c + 1)) % 256) as u8,
+                                _ => {
+                                    (((x / 16) as u64 * fx ^ (y / 16) as u64 * fy) * 29 + c * 70)
+                                        as u8
+                                }
+                            });
+                        }
+                    }
+                }
+                json!({"width": w, "height": h, "pixels": base64::encode(&raw)})
+            })
+            .collect();
+        let input = json!({"op": "hash_frames", "images": images})
+            .to_string()
+            .into_bytes();
+        let o = call(engine, module, &input, u64::MAX / 4, 4 << 30);
+        let native = oxiframe_core::api::run(&input).unwrap();
+        let v: Value = serde_json::from_str(&o.output).unwrap();
+        if v["ok"].as_str() != Some(native.as_str()) {
+            bad += 1;
+        }
+        done += count;
+    }
+    println!("Zufallsbilder im Modul: {done} geprüft, {bad} Päckchen mit Abweichung");
 }

@@ -12,3 +12,4 @@ pub mod embed;
 pub mod hash;
 pub mod index;
 pub mod matching;
+pub mod pdq;

@@ -106,6 +106,18 @@ pub fn decode_chunks(
     Ok(calls)
 }
 
+/// Dekodiert `text`, das genau `len` Bytes ergeben muss (Puffer in einem Stück, ohne Wachsen).
+pub fn decode_exact(text: &str, len: usize) -> Result<Vec<u8>, &'static str> {
+    let text = text.trim_end_matches('=').as_bytes();
+    let decoded = text.len() / 4 * 3 + [0, 0, 1, 2][text.len() % 4];
+    if text.len() % 4 == 1 || decoded != len {
+        return Err("Länge der Pixeldaten passt nicht zu Breite und Höhe");
+    }
+    let mut out = Vec::with_capacity(len);
+    decode_into(text, &mut out)?;
+    Ok(out)
+}
+
 /// Dekodiert `text` vollständig.
 pub fn decode(text: &str) -> Result<Vec<u8>, &'static str> {
     let mut out = Vec::new();
