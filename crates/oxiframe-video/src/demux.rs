@@ -64,6 +64,13 @@ pub struct Track {
     /// sonst leer. `Sample::offset`/`size` beschreiben nur die gespeicherten Bytes.
     pub packet_prefix: Vec<u8>,
     pub samples: Vec<Sample>,
+    /// MPEG-PS/TS: `Sample::offset` zählt im Elementarstrom, nicht in der Datei; die Abbildung
+    /// dazu (siehe `pes.rs`). `None`: Offsets sind Dateioffsets.
+    pub es_map: Option<std::sync::Arc<crate::pes::EsMap>>,
+    /// Ticks, die vor der Zeitrechnung zu jeder PTS addiert werden: ffmpeg zieht die Startzeit der Datei ab
+    /// (`ts_offset`), und `seconds` entsteht aus `(pts + shift) · Zeitbasis`; das ändert nur die letzte
+    /// Gleitkommastelle der Zeiten. 0 = nicht nachgebaut.
+    pub time_shift: i64,
 }
 
 /// Höchstzahl Pakete je Strom (2 h bei 240 Bilder/s); schützt vor riesigen Tabellen.
@@ -88,12 +95,18 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
             return crate::mp4::open(src);
         }
     }
+    if crate::mpegps::probe(src)? {
+        return crate::mpegps::open(src);
+    }
+    if crate::mpegts::probe(src)? {
+        return crate::mpegts::open(src);
+    }
     if crate::mxf::probe(src)? {
         return Ok(crate::mpeg2::track_from_mxf(&crate::mxf::open(src)?));
     }
     Err(VideoError::unsupported(
         "container",
-        "weder MP4/MOV noch Matroska",
+        "weder MP4/MOV, Matroska, MXF noch MPEG-PS",
     ))
 }
 

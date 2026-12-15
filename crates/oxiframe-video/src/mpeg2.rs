@@ -118,6 +118,30 @@ impl Mpeg2Decoder {
     }
 }
 
+/// Prüft, dass ein Paket genau ein Vollbild enthält: ein Frame-Bild oder zwei Feldbilder
+/// entgegengesetzter Parität. Ein Halbbild je Paket (oder ein Paket ohne Bild) würde die
+/// Bildnummern gegen die Zeitstempel verschieben; ob ffmpeg die Hälften wie dieser Dekoder zu
+/// einem Bild paart, ist nicht belegt: abgelehnt.
+fn check_structure(info: &filmcraft_mpeg2v::AccessUnitInfo, index: u32) -> Result<(), VideoError> {
+    let structure = |p: &(
+        filmcraft_mpeg2v::PictureHeader,
+        Option<filmcraft_mpeg2v::PictureCodingExtension>,
+    )| { p.1.map_or(3, |e| e.picture_structure) };
+    let ok = match info.pictures.as_slice() {
+        [one] => structure(one) == 3,
+        [a, b] => matches!((structure(a), structure(b)), (1, 2) | (2, 1)),
+        _ => false,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(VideoError::unsupported(
+            "mpeg2_packet_structure",
+            &format!("Paket {index}: kein ganzes Vollbild (Halbbild je Paket oder mehrere Bilder)"),
+        ))
+    }
+}
+
 /// Offset des ersten Slice-Startcodes (`00 00 01 01..AF`) in `data`.
 fn first_slice(data: &[u8]) -> Option<usize> {
     headers::start_codes(data)
@@ -151,12 +175,25 @@ impl PacketDecoder for Mpeg2Decoder {
                 have = size;
                 cut = first_slice(&self.buf);
             }
-            let head = &self.buf[..cut.unwrap_or(have)];
-            let info = scan_access_unit(head);
+            let head_len = cut.unwrap_or(have);
+            let info = scan_access_unit(&self.buf[..head_len]);
             if info.is_disposable() {
+                // Feldbilder: erst das ganze Paket prüfen (zwei Felder), der Anfang zeigt nur das erste.
+                let structure = info
+                    .pictures
+                    .first()
+                    .and_then(|p| p.1)
+                    .map_or(3, |e| e.picture_structure);
+                if structure != 3 {
+                    if have < size {
+                        self.buf.resize(size, 0);
+                        read_exact_at(src, sample.offset + have as u64, &mut self.buf[have..])?;
+                    }
+                    check_structure(&scan_access_unit(&self.buf), index)?;
+                }
                 // Referenzfrei: nur die Kopfdaten verarbeiten.
                 self.decoder
-                    .decode_headers(head)
+                    .decode_headers(&self.buf[..head_len])
                     .map_err(|e| VideoError::Decode(format!("Paket {index}: {e}")))?;
                 return Ok(false);
             }
@@ -165,6 +202,7 @@ impl PacketDecoder for Mpeg2Decoder {
             self.buf.resize(size, 0);
             read_exact_at(src, sample.offset + have as u64, &mut self.buf[have..])?;
         }
+        check_structure(&scan_access_unit(&self.buf), index)?;
         let pictures = self
             .decoder
             .decode(&self.buf, i64::from(index))
@@ -189,21 +227,21 @@ impl PacketDecoder for Mpeg2Decoder {
     /// werden. Das kostet höchstens einen GOP je Teil und geht auch bei geschlossenem GOP.
     fn part_range(
         &self,
-        _src: &dyn ByteSource,
+        src: &dyn ByteSource,
         samples: &[Sample],
         k: u32,
         parts: u32,
     ) -> Result<(usize, usize, usize), VideoError> {
         check_part(k, parts)?;
+        // Der Container sagt „Keyframe“, aber nur ein Paket mit Sequenzkopf und I-Bild ist ein Startpunkt,
+        // an dem ein frischer Dekoder richtig anfängt (Muxer markieren auch P-Bilder oder lassen den
+        // Sequenzkopf weg); alle anderen werden nicht als Teilgrenze benutzt.
         let mut keys = vec![0usize];
-        keys.extend(
-            samples
-                .iter()
-                .enumerate()
-                .skip(1)
-                .filter(|(_, s)| s.flags & KEY != 0)
-                .map(|(i, _)| i),
-        );
+        for (i, s) in samples.iter().enumerate().skip(1) {
+            if s.flags & KEY != 0 && is_start_point(src, s)? {
+                keys.push(i);
+            }
+        }
         let (n, k, parts) = (keys.len() as u64, k as u64, parts as u64);
         let (a, b) = ((n * k / parts) as usize, (n * (k + 1) / parts) as usize);
         let at = |j: usize| keys.get(j).copied().unwrap_or(samples.len());
@@ -211,6 +249,16 @@ impl PacketDecoder for Mpeg2Decoder {
         let warmup = if a == 0 { 0 } else { at(a - 1) };
         Ok((warmup, start, at(b)))
     }
+}
+
+/// Beginnt das Paket mit Sequenzkopf und I-Bild (Kopfdaten bis zum ersten Slice, höchstens `DROP_PROBE` Bytes)?
+fn is_start_point(src: &dyn ByteSource, s: &Sample) -> Result<bool, VideoError> {
+    check_size(s)?;
+    let want = (s.size as usize).min(DROP_PROBE);
+    let mut buf = vec![0u8; want];
+    read_exact_at(src, s.offset, &mut buf)?;
+    let info = scan_access_unit(&buf[..first_slice(&buf).unwrap_or(want)]);
+    Ok(info.sequence_header && info.is_intra())
 }
 
 impl Default for Mpeg2Decoder {
@@ -312,6 +360,8 @@ impl Order {
             transform: Default::default(),
             packet_prefix: Vec::new(),
             samples: self.samples,
+            es_map: None,
+            time_shift: 0,
         })
     }
 }
@@ -437,5 +487,51 @@ pub fn track_from_mxf(m: &crate::mxf::MxfTrack) -> crate::demux::Track {
         transform: Default::default(),
         packet_prefix: Vec::new(),
         samples: m.samples(),
+        es_map: None,
+        time_shift: 0,
     }
+}
+
+/// Höchstzahl Pakete, die [`leading_drops`] prüft (ein Strom ohne zweiten Anker bleibt unberührt).
+const MAX_LEADING_SCAN: usize = 4096;
+/// Größe des Kopfstücks je Paket bei [`leading_drops`] (reicht bis zum ersten Slice, sonst alles bis dahin).
+const DROP_PROBE: usize = 4096;
+
+/// Pakete am Stromanfang, deren B-Bilder der Dekoder verwirft (Vorwärtsreferenz fehlt, GOP offen):
+/// dieselbe Regel wie in `Order::push_segment`, allein aus den Kopfdaten der ersten Pakete (nur
+/// deren Anfang wird gelesen). Die Pipeline markiert sie als `DISCARD`: sie zählen nicht zu den
+/// ausgegebenen Bildern, ihre Zeiten nicht zum Rang (wie ffmpeg, das sie nie ausgibt).
+pub fn leading_drops(src: &dyn ByteSource, samples: &[Sample]) -> Result<Vec<usize>, VideoError> {
+    let (mut have_fwd, mut have_bwd, mut closed) = (false, false, false);
+    let mut dropped = Vec::new();
+    let mut buf = Vec::new();
+    for (i, s) in samples.iter().enumerate().take(MAX_LEADING_SCAN) {
+        if have_fwd {
+            break;
+        }
+        check_size(s)?;
+        let want = (s.size as usize).min(DROP_PROBE);
+        buf.resize(want, 0);
+        read_exact_at(src, s.offset, &mut buf)?;
+        let head = &buf[..first_slice(&buf).unwrap_or(want)];
+        let au = scan_access_unit(head);
+        if let Some(g) = au.gop {
+            closed = g.closed_gop || g.broken_link;
+        }
+        match au.pictures.first().map(|p| p.0.coding_type) {
+            Some(PictureType::B) => {
+                if !have_bwd || (!have_fwd && !closed) {
+                    dropped.push(i);
+                }
+            }
+            Some(_) => {
+                if have_bwd {
+                    have_fwd = true;
+                }
+                have_bwd = true;
+            }
+            None => {}
+        }
+    }
+    Ok(dropped)
 }

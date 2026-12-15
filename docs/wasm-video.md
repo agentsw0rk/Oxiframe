@@ -443,8 +443,8 @@ Elementarstrom (nur Tests und Messungen, keine Container-Erkennung): `{"format":
 - **Führende B-Bilder (offene GOP am Stromanfang)** [gemessen, `tests/video_mpeg2.rs`, Fall `open`]: ffmpeg gibt B-Bilder, deren
   Vorwärtsreferenz fehlt, nicht aus (Strom ab dem zweiten Sequenzkopf: 138 von 140 Bildern); der Decoder verwirft sie genauso,
   außer bei `closed_gop`/`broken_link`. Der Voll-Modus ist bitgleich (Hashes und Zeiten). Der Überspring-Modus meldet dann
-  `decode: 138 von 140 gewählten Bildern ausgegeben` statt falsche Hashes (sein Rang zählt die verworfenen Pakete mit);
-  für XDCAM-Dateien, die mit einer geschlossenen GOP beginnen, tritt das nicht auf.
+  `decode: 138 von 140 gewählten Bildern ausgegeben` -- **behoben in Etappe 3** (Abschnitt 10.1): die verworfenen Pakete sind jetzt `DISCARD`, Überspring-Modus und Teile sind bitgleich;
+  für XDCAM-Dateien, die mit einer geschlossenen GOP beginnen, trat das ohnehin nicht auf.
 - **Überspring-Modus**: Ein Paket aus nur B-Bildern ist nie Referenz. Es wird nicht dekodiert, aber seine Kopfdaten werden
   verarbeitet (`Decoder::decode_headers`: eine `quant_matrix_extension` gilt über Bilder hinweg). Dafür reichen die ersten
   1024 Bytes des Pakets (bis zum ersten Slice), der Rest wird nicht gelesen: bei `xd10` 25,9 MB von 62,6 MB gelesen.
@@ -529,3 +529,87 @@ Die frühere Schätzung war 22 % (voll) bzw. 28 % (skip) zu niedrig, weil sie au
 Bei festem K = 16 wüchse der größte Aufruf auf das 12-Fache (voll 3,5·10¹², skip 1,6·10¹²): für 2 h sollte K mit der Länge wachsen (etwa ein Teil je 30 bis 60 s Film, also 120 bis 240 Teile; größter Aufruf wie hier 1 bis 3·10¹¹ Fuel), sonst ist der größte Teil die untere Schranke der Wandzeit (voll rund 6,5 min bei 9·10⁹ Fuel/s).
 
 **Auffälligkeit (Datei-Ende):** Der erste Versuch mit `-t 600` (genau 15 000 Bilder) lieferte eine MXF-Datei, deren letzter Indexeintrag (14 999) einen Temporal Offset +1 hat, der hinter das Ende zeigt; `ffprobe` warnt (`index entry 14999 + TemporalOffset 1 = 15000, which is out of bounds`) und gibt dem Paket 14 997 keine PTS. Unser Demuxer lehnt die Datei mit `invalid:mxf: Temporal Offset ergibt keine PTS` ab (alle Modi, WASM und nativ), statt falsch zu hashen; ffmpeg macht weiter. Das ist kein Fehler im Hash, aber eine strengere Haltung als ffmpeg (nicht untersucht, ob die CLI für das fehlende Bild eine Zeit rät). Der Ablauf für die Messung nahm daher 599,8 s (14 995 Bilder).
+
+## 10. Etappe 3: MPEG-2 in Matroska, Programmstrom und Transportstrom (Stand 2026-12-15)
+
+Alle Zahlen: ffmpeg 8.1.2, Clips aus `big_buck_bunny` (4:2:0, 6 bis 12 s) und `testsrc2`, Vergleich der JSON-Ausgabe von
+`oxiframe-video` (voll, `--skip`, `--part k/4` hintereinander, voll und skip) mit `oxiframe --seconds-per-hash N hash` per `cmp`.
+
+### 10.1 Matroska `V_MPEG2` (vollständig, bitgleich)
+
+`mkv.rs` nimmt `V_MPEG2` an (`V_MPEG1`: `unsupported:codec`). Zeiten wie bei H.264 (Block-PTS, `DefaultDuration`). `CodecPrivate`
+wird nicht gebraucht (ffmpeg schreibt einen, mkvmerge meist auch; der Sequenzkopf muss im ersten Paket stehen, sonst
+`invalid:MPEG-2: kein Sequenzkopf im ersten Paket`). Gemessen bitgleich (je `sph` 0 und 1, teils 0.3; voll, skip, 4 Teile voll, 4 Teile skip):
+
+| Fall | Clips |
+|---|---|
+| 720×576 25p, GOP 12 mit 2 und 4 B, ohne B, nur I, geschlossene GOP | `p576`, `p576_b4`, `p576_bf0`, `p576_g1`, `p576_cgop` |
+| 720×576 25i TFF und BFF (300 Bilder), 1920×1080 25i, 4:2:2 720p25i | `tff576`, `bff576`, `tff1080`, `m422` |
+| 29,97 progressiv und interlaced (720×480) | `p480_2997`, `tff480_2997` |
+| Seitenverhältnis 64:45 / DAR 16:9, 352×288 | `p576_dar`, `p576_odd` |
+| offene GOP am Anfang (Schnitt mit `-ss … -c copy`, 2 führende B-Bilder) | `p576_open`, `tff576_open` |
+| Audio vor dem Video, Untertitel, Live-Matroska, kleine Cluster, Cues, `-colorspace bt709`, `-color_range pc` | `av`, `sub_first`, `live`, `clus`, `misc`, `cs709`, `crpc` |
+
+**Interlaced 4:2:0**: die Tabellenwandlung von swscale ist unabhängig von der Halbbildordnung (gemessen: TFF und BFF, je 300 Bilder,
+alle Hashes gleich). **Container-Farbe**: Stromwert (`sequence_display_extension`) vor Containerwert vor BT.601; ein Containerbereich
+`pc` ändert nichts (der MPEG-2-Decoder setzt immer begrenzt; gemessen gleich).
+
+Abgelehnt: `container_crop` (PixelCrop), `content_encoding` (Header-Stripping mit Bytes), `container_size` (Containergröße ≠ Sequenzkopf),
+`rotation` (Container-Drehung), `projection`, `no_default_duration`, `mpeg2_packet_structure` (ein Halbbild oder mehrere Bilder in einem Paket).
+
+Änderungen im Kern (gelten auch für MXF):
+- **Führende B-Bilder offener GOPs** werden vor der Rangrechnung als `DISCARD` markiert (`mpeg2::leading_drops`: dieselbe Regel wie der
+  Decoder, nur aus den Kopfdaten der ersten Pakete). Damit sind Überspring-Modus und Teile bei offenem Anfang jetzt bitgleich
+  (früher `decode: 138 von 140 gewählten Bildern ausgegeben`); `tests/video_mpeg2.rs` prüft das.
+- **Teilgrenzen** (`part_range`) sind nur Keyframes, deren Paket mit Sequenzkopf und I-Bild beginnt (Muxer markieren auch andere).
+- Pakete werden auf „genau ein Vollbild“ geprüft (`mpeg2_packet_structure`).
+
+**Bekannte Lücke (MKV, MP4):** Zieht ffmpeg eine Startzeit ab, die nicht 0 ist (z. B. MKV ohne Audio, das bei 5,04 s beginnt), stimmen die
+Hashes, aber `seconds` weicht in der letzten Gleitkommastelle ab (`0.04000000000000004` statt `0.04`): die CLI rechnet `(pts − Start)·tb`,
+`oxiframe-video` `pts·tb − erste`. Für MKV und MP4 ist das nicht nachgebaut (die Startzeit ist dort das Minimum aller Spuren, auch Audio);
+für PS/TS ist es nachgebaut (`Track::time_shift`). Gemessen mit `off5.mkv` und `off3.mkv` (Hashes gleich, Zeiten nicht).
+
+### 10.2 MPEG-Programmstrom (`mpegps.rs`) und Transportstrom (`mpegts.rs`, gemeinsam `pes.rs`): freigegeben im eindeutigen Fall
+
+`demux::open` erkennt den Programmstrom am Pack-Header `00 00 01 BA` am Dateianfang und den Transportstrom an `0x47` im Abstand 188
+(M2TS: 192 mit 4 Bytes Vorspann). Gelesen wird nur über `read_at`. **Der Zeitindex braucht einen Durchlauf über die ganze Datei**
+(ein Bild liegt nicht zusammenhängend in der Datei, und der Rang jedes Bilds hängt von allen vorigen ab); er läuft in jedem Aufruf, auch in
+jedem Teil. Deshalb werden **Dateien über 256 MiB (`pes::MAX_SCAN`) mit `unsupported:scan_size` abgelehnt.** Gemessen in WASM (Wasmtime-Fuel):
+rund 22 Fuel je Byte, also 5,7·10⁹ je Aufruf bei 256 MiB (zum Vergleich: größter Decoder-Aufruf 1,5·10¹⁰ bei 4 Teilen). Ein 2-h-Film (4 GB) und
+DVD-VOBs (bis 1 GiB) sind damit nicht freigegeben; dafür bräuchte ahornblatt einen gespeicherten Index (nicht gebaut). Speicher: eine
+`Extent` (24 Bytes) je PES, bei 256 MiB unter 3 MB.
+
+Die Pakettabelle zeigt auf den **Elementarstrom** (`pes::EsMap`, `MappedSource`: PS zusammenhängende Nutzdaten je PES; TS Einsammeln der
+Nutzdaten der PID ab dem ersten Paket der PES). `Track::es_map` ist `None` für alle anderen Container.
+
+**Zeiten (Nachbau der libavformat-Logik).** ffmpeg gibt dem Bild am Bildstartcode den Zeitstempel der noch nicht vergebenen PES, die vor oder
+bei ihm beginnt (`ff_fetch_timestamp`, `mpegvideo_parser`, jede PES einmal). Nachgebaut ist der eindeutige Fall (`pes::build_track`): höchstens
+eine offene PES mit Zeitstempel je Bild, höchstens eine PES davor, DTS ≤ PTS, das erste Bild hat einen Zeitstempel. Bilder ohne Zeitstempel
+(mehrere Bilder in einer PES, typisch DVD) bekommen die Rasterzeit `Anfang + Anzeigenummer·Bilddauer`; das ist nur zulässig, wenn **alle**
+ausdrücklichen Zeitstempel auf diesem Raster liegen und die Bilddauer (Sequenzkopf) ein Vielfaches von 1/90000 s ist (25, 30000/1001, 24, 30, 50
+Bilder/s; 24000/1001 und 60000/1001 nicht). Sonst `unsupported:irregular_timestamps`. Die Bildrate (`avg`/`r_frame_rate`) ist die des
+Sequenzkopfs; ffmpeg schätzt sie sonst aus den Zeiten, darum das strenge Raster. Die ffmpeg-CLI zieht für PS/TS (`AVFMT_TS_DISCONT`) die
+Startzeit **des gewählten Videostroms** ab (`correct_input_start_times`), nicht die der Datei: nachgebaut als `Track::time_shift` (erste PTS in
+Dekodierreihenfolge, über µs gerundet). Ohne diesen Abzug stimmten die Hashes, nicht aber die Gleitkommazeiten.
+
+Abgelehnt (`unsupported:`): `scan_size`, `pes_timestamps` (mehrere offene Zeitstempel, Zeitstempel hinter dem letzten Bild, zu weit vor dem
+Bildstartcode, DTS > PTS, erstes Bild ohne Zeitstempel), `irregular_timestamps` (Raster, auch PTS-Überlauf 2^33 mitten im Strom),
+`mpeg2_field_pictures` (Halbbild-Bilder: wie ffmpegs Parser Zeiten auf Halbbild-Paare verteilt, ist nicht belegt), `es_start` (Elementarstrom
+beginnt nicht an einem Sequenz-/GOP-/Bildkopf), `ps_mpeg1_system`, `ps_pes_length` (PES ohne Länge im PS), `ps_scrambled`/`ts_scrambled`,
+`ts_programs` (mehr als ein Programm), `ts_pmt_change` (PAT/PMT wechselt), `ts_pmt`/`ts_pat` (Tabelle über mehrere Pakete), `ts_discontinuity`
+(Discontinuity-Indicator), `ts_pes_length` (PES-Länge passt nicht zur Nutzlast), `ts_pes_header`, `codec` (erster Videostrom der PMT nicht
+MPEG-2, auch MPEG-1), `no_video`. `invalid:` bei verlorenem Sync, Fehlerbit im Paket, Continuity-Counter-Sprung (ffmpeg würde Pakete verwerfen)
+und Müll zwischen PS-Paketen.
+
+Gemessen bitgleich (`sph` 0, voll, skip, 4 Teile voll und skip), PS (`-f vob`/`dvd`) und TS (`-f mpegts`, M2TS): 720×576 25p mit B (2, 4, 0), nur I,
+geschlossene GOP, 25i TFF/BFF, 1080p und 1080i, 4:2:2, 29,97 p und i (direkt kodiert), offener GOP-Anfang, mit Audio-/Untertitelspur, mehrere Bilder
+je PES und Bilder ohne PTS (DVD-Muxer), PTS-Versatz, 4096-Byte-Pakete, CBR-Muxrate, wiederholte PAT/PMT. Richtig abgelehnt: 29,97 aus
+ms-gerundeten Matroska-Zeiten (`irregular_timestamps`), MPEG-1-Systemstrom. WASM (wasmtime, nur `host.len`/`host.read_at`) auf `tff576.ts`,
+`tff576.vob`, `p576_m2ts.m2ts`, voll und skip, 4 Teile: BITGLEICH (Fuel 1,0·10¹⁰ voll, 5,7·10⁹ skip bei 5 MB).
+
+**Nicht belegt, deshalb abgelehnt oder ungeprüft:** echte DVD-VOBs und DVB-Mitschnitte (nur ffmpeg-Muxer getestet), Programmwechsel im Strom (abgelehnt),
+PTS-Überlauf (ffmpegs `wrap_correction` nicht nachgebaut; mit umgeschriebenen PTS: Ablehnung; mit dem ffmpeg-Muxer ließ sich kein Überlauf erzeugen),
+Halbbild-Pakete, 24000/1001 und 60000/1001, RFF/Pulldown (die Zeiten haben dann kein Raster: abgelehnt), Dateien über 256 MiB.
+
+Tests: `tests/video_mkv_mpeg2.rs`, `tests/video_mpeg_ps_ts.rs`; Robustheit `crates/oxiframe-video/tests/mpeg2_mkv_fuzz.rs` und `mpeg_ps_ts_fuzz.rs`
+(`VIDEO_FUZZ=400`: je Datei und Modus verstümmelte Kopien, 0 Paniken, langsamster Lauf 0,03 s).

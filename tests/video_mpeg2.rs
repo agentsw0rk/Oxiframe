@@ -259,7 +259,7 @@ fn rust_mpeg2_chain_equals_cli() {
         "mxf",
         cut_mxf.to_str().unwrap(),
     ]);
-    check(&cut_mxf, &cut_es, &[0.0], true);
+    check(&cut_mxf, &cut_es, &[0.0], false);
 
     if let Ok(clips) = std::env::var("VIDEO_MPEG2_CLIPS") {
         for name in ["xd10", "xd_g1", "xd_bf0", "xd_cgop", "xd_bff", "xd_nocol"] {

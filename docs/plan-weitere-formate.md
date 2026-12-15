@@ -634,10 +634,17 @@ MKV-Remux), `crates/oxiframe-video/tests/reject.rs`, Einheiten in `geometry.rs`,
 liest zusätzlich das erste Paket und lehnt ab, wenn eines seiner Pakete eine andere Drehung hat. Ein abweichendes Paket in Teil k lässt also
 nur Teil k ablehnen; **ahornblatt muss alles verwerfen, sobald ein Teil ablehnt.**
 
-### Etappe 3 — MPEG-2 außerhalb von MXF (S bis M, 3 bis 5 Tage, nur bei Bedarf)
+### Etappe 3 — MPEG-2 außerhalb von MXF — ERLEDIGT (Stand 2026-12-15)
 
-- MKV `V_MPEG2`. Optional MPEG-PS (VOB) und MPEG-TS, wenn der Bestand das zeigt.
-- Abnahme: wie Etappe 1 mit DVD-artigen Clips (720×576i, 4:2:0, 25i).
+- **MKV `V_MPEG2`: vollständig, bitgleich** zur CLI (voll, skip, 4 Teile; 720×576 25p/25i TFF/BFF, 1920×1080 25i, 4:2:2, 29,97,
+  Seitenverhältnisse, mit/ohne CodecPrivate, Open GOP am Anfang, Audio/Untertitel vor dem Video), in WASM bitgleich
+  (`tff576.mkv` voll 9,6·10⁹ Fuel, skip 5,2·10⁹). PixelCrop, Drehung, Header-Stripping, Größenabweichung: benannte Ablehnung.
+- **MPEG-PS (`.vob`/`.mpg`) und MPEG-TS/M2TS: im eindeutigen Fall freigegeben** (Zeitraster aus dem Sequenzkopf, jede ausdrückliche PTS auf dem
+  Raster, Index per Durchlauf, Grenze 256 MiB `unsupported:scan_size`); bitgleich auf rund 40 ffmpeg-Clips, in WASM auf
+  `.ts`, `.vob`, `.m2ts`. Alles Unklare wird benannt abgelehnt (Halbbild-Bilder, MPEG-1-System, unregelmäßige Zeiten, PTS-Überlauf, mehrere Programme …).
+- Einzelheiten, Messtabelle, Fehlernamen und offene Punkte: `docs/wasm-video.md`, Abschnitt 10.
+- Weitere Änderung: führende B-Bilder bei offenem GOP-Anfang sind jetzt auch für Überspring-Modus und Teile bitgleich (auch MXF).
+- Offen: MKV/MP4 mit Startzeit ≠ 0: Hashes gleich, `seconds` in der letzten Gleitkommastelle anders; echte DVD-/DVB-Dateien; Dateien über 256 MiB (bräuchten einen gespeicherten Index).
 
 ### Etappe 4 — allgemeiner swscale-Pfad: 4:2:0 10 Bit und ungerade Höhe (M, 5 bis 8 Tage)
 

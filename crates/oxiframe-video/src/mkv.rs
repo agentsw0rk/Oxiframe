@@ -6,7 +6,8 @@
 //!
 //! Nicht unterstützt (Fehler `unsupported:…`): Lacing im Videostrom, `ContentEncoding`
 //! (Kompression, Verschlüsselung), `TrackTimestampScale ≠ 1`, fehlende `DefaultDuration`,
-//! andere Codecs als `V_MPEG4/ISO/AVC`. `PixelCrop*` ergibt `Track::crop` (ffmpeg beschneidet per `crop`-Filter).
+//! andere Codecs als `V_MPEG4/ISO/AVC` und `V_MPEG2` (dort ohne Beschnitt und Header-Stripping).
+//! `PixelCrop*` ergibt `Track::crop` (ffmpeg beschneidet per `crop`-Filter).
 
 use crate::VideoError;
 use crate::demux::{
@@ -325,13 +326,30 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
     }
 
     let t = video.ok_or_else(|| VideoError::unsupported("no_video", "kein Videostrom"))?;
-    if t.codec != "V_MPEG4/ISO/AVC" {
-        return Err(VideoError::unsupported("codec", &t.codec));
-    }
+    let codec = match t.codec.as_str() {
+        "V_MPEG4/ISO/AVC" => Codec::H264,
+        "V_MPEG2" => Codec::Mpeg2,
+        other => return Err(VideoError::unsupported("codec", other)),
+    };
     let strip = match &t.encodings {
         None => Vec::new(),
         Some((count, enc)) => enc.header_strip(*count)?,
     };
+    if codec == Codec::Mpeg2 {
+        // Der MPEG-2-Pfad hat weder Beschnitt noch Header-Stripping (die CLI würde beides anwenden).
+        if !strip.is_empty() {
+            return Err(VideoError::unsupported(
+                "content_encoding",
+                "Header-Stripping bei MPEG-2",
+            ));
+        }
+        if !t.crop.is_zero() {
+            return Err(VideoError::unsupported(
+                "container_crop",
+                "Matroska PixelCrop* bei MPEG-2",
+            ));
+        }
+    }
     if !t.timestamp_scale_ok {
         return Err(VideoError::unsupported("track_timestamp_scale", ""));
     }
@@ -349,9 +367,14 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
             "Matroska PixelCrop* größer als das Bild",
         ));
     }
-    let avcc = t
-        .private
-        .ok_or_else(|| VideoError::invalid("CodecPrivate (avcC) fehlt"))?;
+    // H.264: `avcC`. MPEG-2: `CodecPrivate` (Sequenzkopf) ist optional und wird nicht gebraucht, der
+    // Sequenzkopf muss im ersten Paket stehen (geprüft in `mpeg2::probe_format`).
+    let avcc = match codec {
+        Codec::H264 => t
+            .private
+            .ok_or_else(|| VideoError::invalid("CodecPrivate (avcC) fehlt"))?,
+        Codec::Mpeg2 => Vec::new(),
+    };
     let default_duration = t
         .default_duration
         .filter(|&d| d > 0)
@@ -375,7 +398,7 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
     );
     Ok(Track {
         container: "matroska",
-        codec: Codec::H264,
+        codec,
         avcc,
         time_base: av_reduce(timestamp_scale as i64, 1_000_000_000, i32::MAX as i64)
             .ok_or_else(|| VideoError::invalid("Zeitbasis"))?,
@@ -391,6 +414,8 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
         transform: Default::default(),
         packet_prefix: strip,
         samples,
+        es_map: None,
+        time_shift: 0,
     })
 }
 

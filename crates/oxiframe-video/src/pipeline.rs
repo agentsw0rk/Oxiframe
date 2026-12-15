@@ -322,7 +322,26 @@ fn check_mpeg2(src: &dyn ByteSource, track: &Track) -> Result<StreamFormat, Vide
         .samples
         .first()
         .ok_or_else(|| VideoError::invalid("keine Pakete"))?;
+    // Beschnitt und Drehung gibt es für MPEG-2 nicht (die CLI würde sie anwenden): benannt ablehnen.
+    if track.crop.is_some() {
+        return Err(VideoError::unsupported(
+            "container_crop",
+            "Beschnitt bei MPEG-2",
+        ));
+    }
+    if track.transform != Transform::None {
+        return Err(VideoError::unsupported("rotation", "Drehung bei MPEG-2"));
+    }
     let f = mpeg2::probe_format(src, first)?;
+    // Weicht die Größe des Containers von der des Sequenzkopfs ab, ist nicht belegt, was ffmpeg tut.
+    if let Some((w, h)) = track.dims.filter(|&(w, h)| w != 0 && h != 0)
+        && (w, h) != (f.width, f.height)
+    {
+        return Err(VideoError::unsupported(
+            "container_size",
+            &format!("Container {w}x{h}, Sequenzkopf {}x{}", f.width, f.height),
+        ));
+    }
     check_dims(f.width, f.height)?;
     check_even(f.width, f.height)?;
     let matrix = mpeg2::matrix_for(&f, track.color.matrix)?;
@@ -358,6 +377,15 @@ pub fn hash_track(
     track: &Track,
     options: &Options,
 ) -> Result<Report, VideoError> {
+    // MPEG-PS/TS: die Pakete liegen im Elementarstrom, nicht in der Datei.
+    let mapped;
+    let src: &dyn ByteSource = match &track.es_map {
+        Some(map) => {
+            mapped = crate::pes::MappedSource { inner: src, map };
+            &mapped
+        }
+        None => src,
+    };
     let sph = options.seconds_per_hash;
     if !sph.is_finite() || sph < 0.0 {
         return Err(VideoError::invalid("Sekunden pro Hash müssen >= 0 sein"));
@@ -403,7 +431,25 @@ pub fn hash_track(
     };
     let converter = YuvToRgb::new(format.matrix, format.full_range);
 
-    let samples = &track.samples;
+    // MPEG-2: Bilder, die der Dekoder am Stromanfang verwirft (führende B-Bilder einer offenen GOP),
+    // zählen nicht zur Ausgabe; wie bei MP4-Edit-Lists kennzeichnet `DISCARD` sie.
+    let patched: Vec<demux::Sample>;
+    let samples: &[demux::Sample] = match track.codec {
+        Codec::Mpeg2 => {
+            let drops = mpeg2::leading_drops(src, &track.samples)?;
+            if drops.is_empty() {
+                &track.samples
+            } else {
+                let mut all = track.samples.clone();
+                for i in drops {
+                    all[i].flags |= DISCARD;
+                }
+                patched = all;
+                &patched
+            }
+        }
+        Codec::H264 => &track.samples,
+    };
     // Rang jedes behaltenen Pakets nach Zeitstempel = Nummer n seines Bildes in der Ausgabe
     // (Anzeigereihenfolge). Im Voll-Modus nur zur Kontrolle, im Überspring-Modus maßgeblich.
     let mut rank = vec![u32::MAX; samples.len()];
@@ -621,11 +667,27 @@ pub fn hash_track(
                 hashed.len()
             )));
         }
-        let all = frame_times(&planned_pts, track.time_base, step, every, rate, &mut stats);
+        let all = frame_times(
+            &planned_pts,
+            track.time_base,
+            track.time_shift,
+            step,
+            every,
+            rate,
+            &mut stats,
+        );
         hashed.iter().map(|h| all[(h.0 / every) as usize]).collect()
     } else {
         let pts: Vec<i64> = hashed.iter().map(|h| h.1).collect();
-        frame_times(&pts, track.time_base, step, every, rate, &mut stats)
+        frame_times(
+            &pts,
+            track.time_base,
+            track.time_shift,
+            step,
+            every,
+            rate,
+            &mut stats,
+        )
     };
     let frames = hashed
         .iter()
@@ -656,13 +718,17 @@ fn rank_order(rank: &[u32]) -> Vec<u32> {
 fn frame_times(
     pts: &[i64],
     time_base: crate::demux::Rational,
+    shift: i64,
     step: f64,
     every: u64,
     rate: f64,
     stats: &mut Stats,
 ) -> Vec<f64> {
     let (num, den) = (time_base.0 as f64, time_base.1 as f64);
-    let raw: Vec<f64> = pts.iter().map(|&p| p as f64 * num / den).collect();
+    let raw: Vec<f64> = pts
+        .iter()
+        .map(|&p| (p + shift) as f64 * num / den)
+        .collect();
     let count = raw.len();
     let (times, repairs) = normalize_times(&raw, step);
     if repairs as f64 > MAX_REPAIR_SHARE * count.saturating_sub(1) as f64 {

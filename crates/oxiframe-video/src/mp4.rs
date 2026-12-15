@@ -202,6 +202,8 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
         transform,
         packet_prefix: Vec::new(),
         samples,
+        es_map: None,
+        time_shift: 0,
     })
 }
 

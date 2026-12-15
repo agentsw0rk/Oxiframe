@@ -1,4 +1,5 @@
-//! Reine Rust-Videokette für oxiframe (ohne C, ohne ffmpeg): Container-Demux (MP4/MOV,
+//! Reine Rust-Videokette für oxiframe (ohne C, ohne ffmpeg): Container-Demux (MP4/MOV, MPEG-PS/TS (`mpegps`,
+//! `mpegts`, gemeinsam `pes`),
 //! Matroska, MXF) → H.264- (`rust_h264`) oder MPEG-2-Dekodieren (`filmcraft-mpeg2v`) → YUV 4:2:0/4:2:2 →
 //! RGB24 → PDQ, mit derselben
 //! Frame-Auswahl und denselben Zeiten wie `oxiframe hash` (siehe `docs/wasm-video.md`).
@@ -16,7 +17,11 @@ pub mod geometry;
 pub mod mkv;
 pub mod mp4;
 pub mod mpeg2;
+pub mod mpegps;
+pub mod mpegts;
 pub mod mxf;
+
+pub mod pes;
 pub mod pipeline;
 pub mod source;
 pub mod yuv;
