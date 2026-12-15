@@ -1,8 +1,9 @@
-//! Fälle, in denen die CLI (ffmpeg) das Bild verändert und die Rust-Kette deshalb ablehnen muss
-//! statt einen anderen Hash zu liefern: Container-Beschnitt (Matroska `PixelCrop*`, MP4 `clap`)
-//! und H.264-SEI „Display Orientation“. Die Clips erzeugt `ffmpeg` zur Laufzeit (klein, 160x90);
-//! fehlt `ffmpeg`, werden die Tests übersprungen. Der Vergleich gegen die CLI-Hashes selbst steht
-//! in `tests/video_pipeline.rs` (nicht betroffene Clips) und in `docs/wasm-video.md`.
+//! Fälle, in denen die CLI (ffmpeg) das Bild verändert: Container-Beschnitt (Matroska `PixelCrop*`,
+//! MP4 `clap`) und H.264-SEI „Display Orientation“. Seit Etappe 2 baut die Rust-Kette Beschnitt und
+//! Drehung nach (Gleichheit mit der CLI: `tests/video_geometry.rs` im Wurzelcrate); hier bleiben die
+//! Größen des Ergebnisses und die Fälle, die weiter abgelehnt werden (unklare `clap`-Angaben, SEI nur
+//! an einzelnen Paketen). Die Clips erzeugt `ffmpeg` zur Laufzeit (klein, 160x90); fehlt `ffmpeg`,
+//! werden die Tests übersprungen.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -100,6 +101,20 @@ fn insert_clap(data: &[u8], aperture: (u32, u32), offset: (u32, u32)) -> Vec<u8>
     d
 }
 
+/// Größe der Ausgabe (Breite, Höhe) laut Statistik.
+fn size(data: &[u8]) -> (u32, u32) {
+    let r = hash_video(
+        &SliceSource(data),
+        &Options {
+            seconds_per_hash: 0.2,
+            mode: Mode::Full,
+            part: None,
+        },
+    )
+    .unwrap();
+    (r.stats.width, r.stats.height)
+}
+
 fn run(data: &[u8], mode: Mode) -> Result<usize, String> {
     hash_video(
         &SliceSource(data),
@@ -121,35 +136,48 @@ fn expect_rejected(data: &[u8], reason: &str, what: &str) {
 }
 
 #[test]
-fn mp4_clap_is_rejected() {
+fn mp4_clap_is_applied() {
     if !have_ffmpeg() {
         return;
     }
     let t = TempDir::new("clap");
     let plain = make(&t.0, "plain.mp4", &[]);
-    assert!(run(&plain, Mode::Full).unwrap() > 0);
-    // 160x90, Apertur 140x70 mittig: ffmpeg beschneidet 10/10/10/10.
+    assert_eq!(size(&plain), (160, 90));
+    // 160x90, Apertur 140x70 mittig: ffmpeg beschneidet 10/10/10/10, die Ausgabe ist 140x70.
     let clap = insert_clap(&plain, (140, 70), (0, 0));
-    expect_rejected(&clap, "unsupported:container_crop", "clap mit Rand");
+    assert_eq!(size(&clap), (140, 70));
     // Neutrale Apertur (volle Größe): ffmpeg legt nichts an, Hash wie ohne `clap`.
     let neutral = insert_clap(&plain, (160, 90), (0, 0));
-    assert_eq!(
-        run(&neutral, Mode::Full).unwrap(),
-        run(&plain, Mode::Full).unwrap()
-    );
+    assert_eq!(size(&neutral), (160, 90));
     // Größer als das Bild: ffmpeg verwirft die Box als ungültig, kein Beschnitt.
     let too_big = insert_clap(&plain, (200, 90), (0, 0));
-    assert!(run(&too_big, Mode::Full).is_ok());
+    assert_eq!(size(&too_big), (160, 90));
+    // Der Rand rundet wie der `crop`-Filter auf das Chroma-Raster (hier: Breite 139 -> 138).
+    let odd = insert_clap(&plain, (139, 90), (0, 0));
+    assert_eq!(size(&odd), (138, 90));
 }
 
 #[test]
-fn mkv_pixel_crop_is_rejected() {
+fn mp4_clap_unclear_is_rejected() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let t = TempDir::new("clapbad");
+    let plain = make(&t.0, "plain.mp4", &[]);
+    // Nenner 0 in der Apertur: nicht auswertbar, also abgelehnt statt geraten.
+    let mut clap = insert_clap(&plain, (140, 70), (0, 0));
+    let at = clap.windows(4).position(|w| w == b"clap").unwrap() + 4;
+    clap[at + 4..at + 8].copy_from_slice(&0u32.to_be_bytes());
+    expect_rejected(&clap, "unsupported:container_crop", "clap Nenner 0");
+}
+
+#[test]
+fn mkv_pixel_crop_is_applied() {
     if !have_ffmpeg() {
         return;
     }
     let t = TempDir::new("mkvcrop");
     let plain = make(&t.0, "plain.mp4", &[]);
-    assert!(run(&plain, Mode::Full).unwrap() > 0);
     // Der Matroska-Muxer schreibt `PixelCrop*` aus dem Frame-Cropping der `clap`-Box.
     let clap = t.0.join("clap.mp4");
     std::fs::write(&clap, insert_clap(&plain, (140, 70), (0, 0))).unwrap();
@@ -161,9 +189,8 @@ fn mkv_pixel_crop_is_rejected() {
         "copy",
         mkv.to_str().unwrap(),
     ]);
-    let data = std::fs::read(&mkv).unwrap();
-    expect_rejected(&data, "unsupported:container_crop", "PixelCrop");
-    // Gleicher Strom ohne Beschnitt bleibt gültig.
+    assert_eq!(size(&std::fs::read(&mkv).unwrap()), (140, 70));
+    // Gleicher Strom ohne Beschnitt.
     let ok = t.0.join("ok.mkv");
     ffmpeg(&[
         "-i",
@@ -172,7 +199,7 @@ fn mkv_pixel_crop_is_rejected() {
         "copy",
         ok.to_str().unwrap(),
     ]);
-    assert!(run(&std::fs::read(ok).unwrap(), Mode::Full).unwrap() > 0);
+    assert_eq!(size(&std::fs::read(ok).unwrap()), (160, 90));
 }
 
 #[test]

@@ -177,21 +177,26 @@ impl YuvToRgb {
 
     /// Umrechnung für beide Unterabtastungen (die Chroma-Zeile einer Luma-Zeile `y` ist bei 4:2:0
     /// `y / 2`, bei 4:2:2 `y`).
+    ///
+    /// Die Luma-Proben dürfen `u16` sein (10-Bit-Eingabe, auf `(x + 2) >> 2` gerundet, also bis 256: swscale
+    /// klemmt den Luma-Wert vor der Tabelle nicht, die Chroma-Werte schon).
     #[allow(clippy::too_many_arguments)]
-    pub fn convert_planar(
+    pub fn convert_planar<L: Copy + Into<usize>>(
         &self,
         subsampling: Subsampling,
         width: usize,
         height: usize,
-        luma: &[u8],
+        luma: &[L],
         u_plane: &[u8],
         v_plane: &[u8],
         rgb: &mut [u8],
     ) -> Result<(), &'static str> {
-        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-            return Err("YUV-Umrechnung braucht gerade, positive Maße");
+        if width == 0 || height == 0 || !height.is_multiple_of(2) {
+            return Err("YUV-Umrechnung braucht positive Maße und gerade Höhe");
         }
-        let cw = width / 2;
+        // Ungerade Breite (nur 4:2:0, Tabellenpfad): die letzte Spalte schreibt swscale nie, sie
+        // bleibt 0 (frischer Puffer). Die Chroma-Zeile hat `ceil(width/2)` Proben, die letzte ungenutzt.
+        let (pairs, cw) = (width / 2, width.div_ceil(2));
         let (ch, row_shift) = match subsampling {
             Subsampling::Yuv420 => (height / 2, 1),
             Subsampling::Yuv422 => (height, 0),
@@ -204,6 +209,9 @@ impl YuvToRgb {
             return Err("falsche Puffergrößen für die YUV-Umrechnung");
         }
         let row_bytes = width * 3;
+        if !width.is_multiple_of(2) {
+            rgb.fill(0);
+        }
         for (y, (rgb_row, luma_row)) in rgb
             .chunks_exact_mut(row_bytes)
             .zip(luma.chunks_exact(width))
@@ -211,11 +219,12 @@ impl YuvToRgb {
         {
             let c = (y >> row_shift) * cw;
             let (u_row, v_row) = (&u_plane[c..c + cw], &v_plane[c..c + cw]);
-            for (cx, (&u, &v)) in u_row.iter().zip(v_row).enumerate() {
+            for (cx, (&u, &v)) in u_row.iter().zip(v_row).take(pairs).enumerate() {
                 let (u, v) = (u as usize + HEAD as usize, v as usize + HEAD as usize);
                 let (r, g, b) = (self.rv[v], self.gu[u] + self.gv[v], self.bu[u]);
                 let out = &mut rgb_row[6 * cx..6 * cx + 6];
                 for (dx, &l) in luma_row[2 * cx..2 * cx + 2].iter().enumerate() {
+                    let l: usize = l.into();
                     let l = l as i32;
                     out[3 * dx] = self.clip[(r + l) as usize];
                     out[3 * dx + 1] = self.clip[(g + l) as usize];

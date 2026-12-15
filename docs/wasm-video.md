@@ -72,22 +72,104 @@ Nachgebaut ist:
 - MP4/MOV: stts, ctts (auch negativ), stss, stsc, stsz/stz2, stco/co64, Edit-List mit leeren Abschnitten
   plus einem Abschnitt der Rate 1 (Pakete außerhalb werden dekodiert, aber nicht ausgegeben, wie `mov_fix_index`)
 - Matroska: SimpleBlock und BlockGroup, Cluster unbekannter Größe, DefaultDuration, TrackTimestampScale
-- H.264 High 4:2:0 8 bit, progressiv, mit B-Pyramide, mehreren Slices und Open GOP
+- H.264 High 4:2:0 8 bit, mit B-Pyramide, mehreren Slices und Open GOP; **seit Etappe 2** auch interlaced (MBAFF, PAFF,
+  `fake-interlaced`), Grau (4:0:0), 4:2:2 mit 8 und 10 Bit (10 Bit auf 8 Bit gerundet, siehe 3b), ungerade Breite
 - Farbe: Matrix 1/5/6/4/7/9 aus VUI oder Container, Full Range; Beschnitt per SPS und auf die Containergröße
+- Drehung/Spiegelung (MP4 `tkhd`·`mvhd`-Matrix, H.264-SEI „Display Orientation“) und Container-Beschnitt
+  (Matroska `PixelCrop*`, MP4 `clap`) wie die CLI (`crop`, dann `transpose`/`hflip`/`vflip`), Einzelheiten in 3b
+- Matroska: Header-Stripping (`ContentCompAlgo 3`); H.264 mit Parametersätzen nur im Strom (`avcC` ohne SPS/PPS)
 
 Abgelehnt wird mit `unsupported:`, jeweils mit Grund:
 - Codec: anderer Codec, `encrypted`, `svc_mvc`
-- Bildformat (H.264): `pix_fmt` (Grau, 4:2:2, 4:4:4), `bit_depth`, `interlaced`, `odd_size`. MPEG-2 (4:2:2 und 4:2:0, auch interlaced) siehe Abschnitt 9; dort bleiben `odd_size`, `color_matrix`, `format_change`, `size` abgelehnt
+- Bildformat (H.264): `pix_fmt` (nur noch 4:4:4), `bit_depth` (alles außer 8 Bit und 4:2:2 mit 10 Bit; also auch 4:2:0 mit
+  10 Bit, Grau mit 10 Bit, 9/12/14 Bit), `odd_size` (ungerade Höhe, auch nach dem Beschnitt; ungerade Breite mit Drehung,
+  Spiegelung oder 4:2:2 und bei einem SPS-Maß mit ungerader Seite). MPEG-2 (4:2:2 und 4:2:0, auch interlaced) siehe
+  Abschnitt 9; dort bleiben `odd_size`, `color_matrix`, `format_change`, `size` abgelehnt
   (z. B. Elephants Dream mit 720×405)
-- Bildgeometrie: `crop_offset`, `rotation` (MP4 `tkhd`-Matrix und H.264-SEI „Display Orientation“ (payloadType 47,
-  nicht aufgehoben, mit Drehung oder Spiegelung); die CLI dreht automatisch), `container_crop` (Matroska
-  `PixelCrop*` ≠ 0 und MP4 `clap`, soweit ffmpeg daraus einen Rand ableitet; die CLI beschneidet per `crop`-Filter).
-  Die SEI-Prüfung läuft für jedes eingelesene Paket (auch übersprungene) und liest nur die Nachrichtenköpfe der
-  SEI-NALs. Bei `--part k/K` sieht ein Teil nur die SEI seiner eigenen Pakete
+- Bildgeometrie: `crop_offset` (SPS-Beschnitt links/oben), `rotation` (Display Matrix keine Drehung um 90 Grad und keine
+  Spiegelung, also andere Winkel, Skalierung, Scherung; 90-Grad-Drehungen bei 4:2:2; SEI im Strom wechselnd, nur in
+  einem Teil der Pakete, nach dem ersten Slice, nicht in Vierteldrehungen; Matrix im Container und SEI zugleich),
+  `container_crop` (`clap` nicht auswertbar: Nenner 0, zu kurze Box, negative Ränder; Matroska `PixelCrop*` größer als das Bild;
+  Beschnitt, bei dem `crop` nichts übrig lässt)
 - Farbe: `color_matrix` (z. B. YCgCo, GBR)
-- Container: `fragmented_mp4`, `edit_list` (alles außer der Form oben), Lacing, `no_default_duration`
+- Container: `fragmented_mp4`, `edit_list` (alles außer der Form oben), Lacing, `no_default_duration`, `content_encoding`
+  (Matroska: alles außer genau einem Eintrag mit Header-Stripping über die Paketdaten; also zlib, bzlib, lzo,
+  Verschlüsselung, mehrere Einträge, Header über 4096 Bytes), `projection`
 - Zeitstempel: `pts_not_monotonic` (gleiche oder fallende PTS; ffmpeg wechselt dann auf DTS-Zeiten, das ist
   nicht nachgebaut), `no_leading_idr`, `format_change`
+
+## 3b. Etappe 2: Geometrie, Pixelformate, Matroska-Sonderfälle (Stand 2026-12-15)
+
+Alles unten ist gegen die CLI (`oxiframe hash`, ffmpeg 8.1.2) bitgleich gemessen (Voll-Modus, `--skip`, 3 bis 4 Teile,
+MP4 und Matroska, `tests/video_geometry.rs`; Einzelheiten und Messwerte im Plan, Abschnitt „Etappe 2“) oder wird mit
+dem genannten Fehler abgelehnt. Die Clips der Tests haben Rauschen in Luma und Chroma, damit Zufallsdaten
+Randfälle der Wandlung und der Ausrichtung treffen.
+
+- **Interlaced** (`frame_mbs_only_flag = 0`, Matroska `FlagInterlaced`): kein Sondercode. Die CLI deinterlaced nicht, die
+  RGB-Wandlung kennt den Merker nicht. Gemessen: MBAFF (x264 `+ildct+ilme`), `fake-interlaced`; echte PAFF/Feldströme nur über
+  die Dekoder-Vektoren (siehe Plan, Punkt 7). Zwei Halbbilder in getrennten Paketen (MPEG-TS) bleiben unbehandelt.
+- **Grau und 4:2:2:** Der Dekoder liefert Grau als 4:2:0 mit U/V = 128 (wie ffmpeg `yuv420p`/`yuvj420p`), 4:2:2 mit
+  halber Chroma-Breite und voller Höhe (`yuv422p_rgb24_c`: jede Luma-Zeile nutzt ihre Chroma-Zeile).
+- **4:2:2 mit 10 Bit:** ffmpeg nimmt den allgemeinen Skalierer (`hScale16To15`, `yuv2rgb_1_c`/`_X_c`). Im Ergebnis ist das
+  „Luma `(x + 2) >> 2` **ohne Klemmen** (kann 256 werden; swscale klemmt Luma nicht, die Tabelle ist darüber verlängert),
+  Chroma `(x + 2) >> 2` (256 gleich 255, weil die Chroma-Tabellen am Rand klemmen), dann dieselben 4:2:2-Tabellen“.
+  Die Plan-Formel `min(255, ·)` für Luma war falsch: bei Luma 1022/1023 weicht sie um 1 ab. Belegt mit Zufallsdaten
+  (30 Bilder 640×360 `yuv422p10le`, 1/8 der Proben Extremwerte, je ein Lauf für BT.601 begrenzt, BT.709 begrenzt, BT.709
+  voll, BT.601 voll): 20 736 000 Bytes je Lauf, alle **bitgleich** zu `ffmpeg -cpuflags 0 ... scale=lanczos,format=rgb24`;
+  außerdem ein verlustbehaftet kodierter Rauschfilm (320×180, 8 Bilder, `crf 10`). 4:2:0 mit 10 Bit bleibt abgelehnt
+  (vertikale Lanczos-Interpolation der Chroma).
+- **Ungerade Breite** (nur 4:2:0/Grau, nur aus der Containergröße, ohne Beschnitt und ohne Drehung): Tabellenpfad, die letzte
+  Spalte bleibt 0 (swscale schreibt sie nie), der Rest wie bei der geraden Breite davor. PDQ rechnet auf der ungeraden Breite.
+- **Beschnitt** (Matroska `PixelCrop*`, MP4 `clap`; Track-Feld `crop`): wie der `crop`-Filter ohne `exact` auf dem Bild nach SPS-
+  und Containergrößen-Beschnitt: `w = (iw − L − R) & ~1`, `h = (ih − T − B) & ~vsub`, `x = L & ~1`, `y = T & ~vsub`
+  (`vsub` = 1 bei 4:2:0, 0 bei 4:2:2). Beispiel `PixelCropTop = 5`: y = 4, Höhe 354 statt 355. Ergibt sich dabei eine
+  ungerade Höhe (nur 4:2:2) oder ist der Beschnitt ungültig, wird abgelehnt. `clap`: wie `mov_read_clap` (Brüche, Rundung abwärts,
+  ungültige Boxen ignoriert); nicht auswertbare Angaben `unsupported:container_crop`.
+- **Drehung und Spiegelung** (Track-Feld `transform`): MP4: `tkhd`-Matrix mal `mvhd`-Matrix (wie `mov_read_tkhd`; fehlt die
+  `mvhd`-Matrix, ist das Produkt 0 und ffmpeg dreht nicht). SEI: payloadType 47 vor dem ersten Slice des Pakets, die letzte
+  Nachricht gilt, `cancel_flag` und Winkel 0 ohne Spiegelung sind neutral, Winkel nur in Vierteldrehungen. Angenommen werden nur die
+  acht Matrizen aus Einheitsbeträgen (`Transform::from_matrix`); Abbildung wie `ffmpeg_filter.c` (`transpose=clock`/`cclock`/
+  `clock_flip`/`cclock_flip`, `hflip`, `vflip`). Beschnitt wirkt vor der Drehung. Die Drehung läuft nach `yuv→rgb` auf den
+  RGB-Pixeln (bei geraden Maßen gleich der YUV-Drehung); PDQ bekommt dann ggf. vertauschte Breite und Höhe. Ausnahme: 90-Grad-Drehungen
+  bei 4:2:2 weichen um wenige Stufen ab (ffmpeg macht aus der transponierten Chroma 4:4:0), sie sind `unsupported:rotation`;
+  Spiegelung und 180 Grad bei 4:2:2 sind gleich.
+  Matroska-Dateien mit Drehung schreiben `ProjectionPoseRoll`; das ist `unsupported:projection` (nicht geändert).
+- **SEI-Drehung in Teilen:** Die Matrix gilt für alle Bilder gleich oder die Datei wird abgelehnt: ffmpeg baut bei jedem Wechsel
+  der Matrix (auch „Matrix fehlt“) den Filtergraph neu, die Auswahl `select=not(mod(n,N))` zählt dann von vorn und die Hashes
+  gehören zu anderen Bildern (gemessen an `h264_metadata=display_orientation=insert`: SEI nur am ersten Paket, die CLI wählt
+  danach Bild 1, 1+N, …). Jeder Aufruf liest deshalb das **erste Paket** der Datei (SEI und Parametersätze) und lehnt ab, wenn eines
+  seiner eigenen Pakete eine andere Drehung hat. Weicht ein Paket in Teil k ab, lehnt Teil k ab; die anderen Teile liefern
+  gültige Listen für ihre Bilder (die Drehung des ersten Pakets gilt dort wirklich). **ahornblatt muss die ganze Datei
+  verwerfen, sobald ein Teil ablehnt.** Die Container-Matrix (MP4) und der Beschnitt sind Dateikopf-Daten und gelten in jedem Teil.
+- **Matroska Header-Stripping:** Der Spurkopf `ContentEncodings` mit einem Eintrag, Typ 0, `ContentCompAlgo 3`, Scope 1: die
+  `ContentCompSettings` (höchstens 4096 Bytes) werden jedem Paket vorangestellt (`Track::packet_prefix`); Teilgrenzen lesen die
+  NAL-Köpfe über dieselbe Sicht. Gemessen mit einem eigenen Matroska-Schreiber im Test (kein `mkvmerge`): zwei Nullbytes
+  wie mkvmerge sie abtrennt.
+- **Parametersätze nur im Strom:** Hat die `avcC` keine SPS, gilt die erste SPS im ersten Paket; SPS/PPS des ersten Pakets gehen
+  vor jedem Teil an den Dekoder (der Strom trägt sie evtl. nur einmal am Anfang). Fehlt auch dort die SPS: `invalid:keine SPS`.
+  Matroska ganz ohne `CodecPrivate` (Annex-B-Pakete) bleibt `invalid:CodecPrivate (avcC) fehlt`.
+
+Messwerte WASM (wasmtime, `scripts/wasmrun`, Fuel exakt; das Modul importiert nur `host.len` und `host.read_at`): alle unten
+**BITGLEICH** zur CLI, je voll, skip und skip mit 3 Teilen.
+
+| Clip (Container) | Fuel voll | Fuel skip |
+|---|---|---|
+| ilace.mp4 / .mkv (MBAFF, 176×144 / 640×360 `ilace.mp4`) | 1,71·10⁹ / 1,10·10¹⁰ | 1,21·10⁹ / 6,75·10⁹ |
+| fakeil.mp4 (640×360) | 8,06·10⁹ | 5,09·10⁹ |
+| gray.mp4 / p422.mp4 / p422_10.mp4 (640×360, 8 Bilder je Sekunde gehasht) | 7,91·10⁹ / 9,47·10⁹ / **4,28·10¹⁰** | 4,94·10⁹ / 5,91·10⁹ / 2,27·10¹⁰ |
+| odd_639x360.mp4 | 8,06·10⁹ | 5,11·10⁹ |
+| rot90 / rot180 / rot270 / hflip / rot90h (.mp4) | 8,06·10⁹ je | 5,11·10⁹ je |
+| cropb / cropt / cropt5 (.mkv, `PixelCrop*`) | 7,95·10⁹ je | 4,99·10⁹ je |
+| SEI 90 und 270+hflip+vflip in jedem Paket (.mkv, 176×144) | 1,35·10⁹ | 9,59·10⁸ |
+| Header-Stripping (.mkv) | 1,35·10⁹ | 9,53·10⁸ |
+| Parametersätze nur im Strom (.mkv, an jedem Keyframe / nur im ersten Paket) | 1,39·10⁹ | 1,09·10⁹ |
+
+4:2:2 mit 10 Bit kostet das 4- bis 5-Fache an Fuel (der Dekoder rechnet dort 16-Bit-Proben ohne SIMD-Kerne).
+
+Fremde Annahmen, die **nicht** geprüft sind: echte Dateien von Handys (nur ffmpegs `-display_rotation` und selbst eingefügte SEI),
+MP4 mit `avc3` und leerer `avcC` (nur Matroska nachgestellt), echte PAFF-Ströme in MP4/MKV (siehe Plan, Punkt 7),
+Matroska mit Drehung (dort `unsupported:projection`).
+
 
 ## 3a. Unterstützte Container: MXF OP1a (`mxf.rs`)
 

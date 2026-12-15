@@ -8,8 +8,10 @@
 //!   Zeiten werden so verschoben, dass das früheste behaltene Bild bei 0 liegt;
 //! - alles andere (mehrere Abschnitte, Rate ≠ 1, Dauer 0) ist `unsupported:edit_list`.
 //!
-//! `clap` im Sample-Entry (ffmpeg beschneidet) wird mit `unsupported:container_crop` abgelehnt, wenn
-//! ffmpeg daraus einen Rand ableitet; die `tkhd`-Matrix ≠ Einheit mit `unsupported:rotation`.
+//! `clap` im Sample-Entry (ffmpeg beschneidet per `crop`-Filter) ergibt `Track::crop`, wenn ffmpeg daraus
+//! einen Rand ableitet; unklare Angaben sind `unsupported:container_crop`. Die `tkhd`-Matrix (mal der
+//! `mvhd`-Matrix, wie `mov_read_tkhd`) ergibt `Track::transform`; andere Matrizen als Drehung um 90 Grad
+//! und Spiegelung sind `unsupported:rotation`.
 
 use crate::VideoError;
 use crate::bytes::Bytes;
@@ -17,6 +19,7 @@ use crate::demux::{
     Codec, ContainerColor, DISCARD, KEY, MAX_SAMPLE_SIZE, MAX_SAMPLES, Rational, Sample, Track,
     av_reduce, av_rescale,
 };
+use crate::geometry::{Crop, Transform};
 use crate::source::{ByteSource, read_exact_at};
 
 /// Größtes `moov`, das gelesen wird (2-h-Film: wenige MB).
@@ -86,13 +89,14 @@ fn find_moov(src: &dyn ByteSource) -> Result<Vec<u8>, VideoError> {
 struct TrakInfo {
     handler: [u8; 4],
     timescale: u32,
-    matrix_identity: bool,
+    /// Drehung/Spiegelung aus `tkhd` mal `mvhd`-Matrix.
+    transform: Option<Result<Transform, &'static str>>,
     codec: Option<[u8; 4]>,
     entries: u32,
     avcc: Option<Vec<u8>>,
     color: ContainerColor,
     dims: Option<(u32, u32)>,
-    clap_crop: bool,
+    clap: Clap,
     stts: Vec<(u32, u32)>,
     ctts: Vec<(u32, i32)>,
     stss: Option<Vec<u32>>,
@@ -108,6 +112,8 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
     let mut movie_timescale = 0u32;
     let mut video: Option<TrakInfo> = None;
     let mut has_mvex = false;
+    // Film-Matrix (`mvhd`); bis dahin 0 wie in ffmpeg (`movie_display_matrix` ist genullt).
+    let mut movie_matrix = [0i32; 9];
     while let Some((kind, body)) = b.next_box()? {
         match &kind {
             b"mvhd" => {
@@ -116,10 +122,16 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
                 m.skip(3)?;
                 m.skip(if version == 1 { 16 } else { 8 })?;
                 movie_timescale = m.u32()?;
+                // Dauer, Rate (4), Lautstärke (2), reserviert (10), dann die Matrix.
+                if m.skip(if version == 1 { 8 } else { 4 } + 16).is_ok() {
+                    for v in &mut movie_matrix {
+                        *v = m.i32().unwrap_or(0);
+                    }
+                }
             }
             b"mvex" => has_mvex = true,
             b"trak" if video.is_none() => {
-                let t = parse_trak(body)?;
+                let t = parse_trak(body, &movie_matrix)?;
                 if &t.handler == b"vide" {
                     video = Some(t);
                 }
@@ -147,18 +159,20 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
             &t.entries.to_string(),
         ));
     }
-    if t.clap_crop {
-        return Err(VideoError::unsupported(
-            "container_crop",
-            "MP4 clap (Clean Aperture)",
-        ));
-    }
-    if !t.matrix_identity {
-        return Err(VideoError::unsupported(
-            "rotation",
-            "tkhd-Matrix nicht Einheitsmatrix",
-        ));
-    }
+    let crop = match t.clap {
+        Clap::None => None,
+        Clap::Crop(c) => Some(c),
+        Clap::Unclear => {
+            return Err(VideoError::unsupported(
+                "container_crop",
+                "MP4 clap (Clean Aperture) nicht auswertbar",
+            ));
+        }
+    };
+    let transform = t
+        .transform
+        .unwrap_or(Ok(Transform::None))
+        .map_err(|e| VideoError::unsupported("rotation", e))?;
     let avcc = t
         .avcc
         .clone()
@@ -184,6 +198,9 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
         r_frame_rate: r,
         color: t.color,
         dims: t.dims,
+        crop,
+        transform,
+        packet_prefix: Vec::new(),
         samples,
     })
 }
@@ -195,11 +212,8 @@ fn full_box<'a>(body: &'a [u8]) -> Result<(u8, Bytes<'a>), VideoError> {
     Ok((version, b))
 }
 
-fn parse_trak(body: &[u8]) -> Result<TrakInfo, VideoError> {
-    let mut t = TrakInfo {
-        matrix_identity: true,
-        ..Default::default()
-    };
+fn parse_trak(body: &[u8], movie_matrix: &[i32; 9]) -> Result<TrakInfo, VideoError> {
+    let mut t = TrakInfo::default();
     let mut b = Bytes::new(body);
     while let Some((kind, body)) = b.next_box()? {
         match &kind {
@@ -211,11 +225,7 @@ fn parse_trak(body: &[u8]) -> Result<TrakInfo, VideoError> {
                 for v in &mut matrix {
                     *v = m.i32()?;
                 }
-                // ffmpeg prüft nur den 2×2-Teil (Drehung/Spiegelung) für die Display Matrix.
-                t.matrix_identity = matrix[0] == 0x10000
-                    && matrix[1] == 0
-                    && matrix[3] == 0
-                    && matrix[4] == 0x10000;
+                t.transform = Some(display_transform(&matrix, movie_matrix));
             }
             b"edts" => {
                 let mut e = Bytes::new(body);
@@ -403,34 +413,69 @@ fn parse_stbl(body: &[u8], t: &mut TrakInfo) -> Result<(), VideoError> {
     Ok(())
 }
 
-/// `clap` (Clean Aperture) wie `mov_read_clap` in ffmpeg: `true`, wenn ffmpeg daraus einen Rand
-/// ableitet (die CLI beschneidet dann per `crop`-Filter), `false` bei neutraler oder von ffmpeg
-/// als ungültig verworfener Angabe. Unklare Fälle (Nenner 0, zu kurze Box) zählen als Beschnitt,
-/// damit die Kette ablehnt statt einen anderen Hash zu liefern.
-fn clap_crops(body: &[u8], width: u32, height: u32) -> bool {
+/// Ergebnis der `clap`-Auswertung.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Clap {
+    /// Kein Rand (keine Box, neutral oder von ffmpeg als ungültig verworfen).
+    #[default]
+    None,
+    /// ffmpeg legt `AV_PKT_DATA_FRAME_CROPPING` mit diesem Rand an.
+    Crop(Crop),
+    /// Nicht sicher auswertbar (Nenner 0, zu kurze Box, plattformabhängiges ffmpeg-Verhalten).
+    Unclear,
+}
+
+/// Display Matrix des Streams wie `mov_read_tkhd`: `tkhd`-Matrix mal `mvhd`-Matrix (16.16, 16.16, 2.30),
+/// dann die Auswahl der CLI (`Transform::from_matrix`).
+fn display_transform(tkhd: &[i32; 9], movie: &[i32; 9]) -> Result<Transform, &'static str> {
+    const SHIFT: [u32; 3] = [16, 16, 30];
+    let mut res = [0i32; 9];
+    for i in 0..3 {
+        for j in 0..3 {
+            for e in 0..3 {
+                let term = (i64::from(tkhd[i * 3 + e]) * i64::from(movie[e * 3 + j])) >> SHIFT[e];
+                res[i * 3 + j] = (i64::from(res[i * 3 + j]) + term) as i32;
+            }
+        }
+    }
+    let identity = res[0] == 1 << 16
+        && res[4] == 1 << 16
+        && res[8] == 1 << 30
+        && [1, 2, 3, 5, 6, 7].iter().all(|&k| res[k] == 0);
+    if identity {
+        return Ok(Transform::None);
+    }
+    Transform::from_matrix(&res)
+}
+
+/// `clap` (Clean Aperture) wie `mov_read_clap` in ffmpeg: der Rand, den ffmpeg daraus ableitet (die CLI
+/// beschneidet dann per `crop`-Filter), `None` bei neutraler oder von ffmpeg als ungültig verworfener
+/// Angabe. Unklare Fälle (Nenner 0, zu kurze Box) sind `Unclear`, damit die Kette ablehnt statt einen
+/// anderen Hash zu liefern.
+fn clap_crop(body: &[u8], width: u32, height: u32) -> Clap {
     let mut b = Bytes::new(body);
     let mut v = [0i32; 8];
     for x in &mut v {
         match b.i32() {
             Ok(n) => *x = n,
-            Err(_) => return true,
+            Err(_) => return Clap::Unclear,
         }
     }
     if width == 0 || height == 0 {
-        return false;
+        return Clap::None;
     }
     let [awn, awd, ahn, ahd, hon, hod, von, vod] = v;
     if awd == 0 || ahd == 0 || hod == 0 || vod == 0 {
-        return true;
+        return Clap::Unclear;
     }
     if awn < 0 || awd < 0 || ahn < 0 || ahd < 0 || hod < 0 || vod < 0 {
-        return false;
+        return Clap::None;
     }
     let q = |n: i32, d: i32| f64::from(n) / f64::from(d);
     let (w, h) = (f64::from(width), f64::from(height));
     let (aw, ah) = (q(awn, awd), q(ahn, ahd));
     if w < aw || h < ah {
-        return false;
+        return Clap::None;
     }
     let pc_x = (w - 1.0) / 2.0 + q(hon, hod);
     let pc_y = (h - 1.0) / 2.0 + q(von, vod);
@@ -440,18 +485,27 @@ fn clap_crops(body: &[u8], width: u32, height: u32) -> bool {
     let (top, bottom) = (pc_y - hh, pc_y + hh);
     if left < -EPS || top < -EPS {
         // ffmpeg wandelt negative Werte nach uint64: Ergebnis hängt von der Plattform ab.
-        return true;
+        return Clap::Unclear;
     }
     let (left, right) = ((left + EPS).floor(), (right + EPS).floor());
     let (top, bottom) = ((top + EPS).floor(), (bottom + EPS).floor());
     if bottom > h - 1.0 || right > w - 1.0 {
-        return false;
+        return Clap::None;
     }
     let (bottom, right) = (h - 1.0 - bottom, w - 1.0 - right);
     if left == 0.0 && right == 0.0 && top == 0.0 && bottom == 0.0 {
-        return false;
+        return Clap::None;
     }
-    left + right < w && top + bottom < h
+    if left + right < w && top + bottom < h {
+        Clap::Crop(Crop {
+            top: top as u32,
+            bottom: bottom as u32,
+            left: left as u32,
+            right: right as u32,
+        })
+    } else {
+        Clap::None
+    }
 }
 
 /// VisualSampleEntry: 78 Bytes fest, danach Kind-Boxen (`avcC`, `colr`, …).
@@ -464,7 +518,7 @@ fn parse_visual_entry(entry: &[u8], t: &mut TrakInfo) -> Result<(), VideoError> 
     while let Some((kind, body)) = m.next_box()? {
         match &kind {
             b"avcC" => t.avcc = Some(body.to_vec()),
-            b"clap" => t.clap_crop = clap_crops(body, w, h),
+            b"clap" => t.clap = clap_crop(body, w, h),
             b"colr" => {
                 let mut c = Bytes::new(body);
                 let colour_type = c.fourcc()?;
@@ -687,29 +741,80 @@ fn apply_edit_list(
 
 #[cfg(test)]
 mod tests {
-    use super::clap_crops;
+    use super::{Clap, clap_crop, display_transform};
+    use crate::geometry::{Crop, Transform};
 
     fn clap(v: [i32; 8]) -> Vec<u8> {
         v.iter().flat_map(|n| n.to_be_bytes()).collect()
     }
 
+    fn crop(t: u32, b: u32, l: u32, r: u32) -> Clap {
+        Clap::Crop(Crop {
+            top: t,
+            bottom: b,
+            left: l,
+            right: r,
+        })
+    }
+
     #[test]
     fn clap_semantics_like_ffmpeg() {
         // Volle Größe, mittig: neutral.
-        assert!(!clap_crops(&clap([640, 1, 360, 1, 0, 1, 0, 1]), 640, 360));
+        assert_eq!(
+            clap_crop(&clap([640, 1, 360, 1, 0, 1, 0, 1]), 640, 360),
+            Clap::None
+        );
         // Rand 20/20/10/10.
-        assert!(clap_crops(&clap([600, 1, 340, 1, 0, 1, 0, 1]), 640, 360));
+        assert_eq!(
+            clap_crop(&clap([600, 1, 340, 1, 0, 1, 0, 1]), 640, 360),
+            crop(10, 10, 20, 20)
+        );
         // Versatz allein (Apertur voll, Offset 1): ffmpeg lehnt als ungültig ab (bottom > h-1).
-        assert!(!clap_crops(&clap([640, 1, 360, 1, 1, 1, 0, 1]), 640, 360));
+        assert_eq!(
+            clap_crop(&clap([640, 1, 360, 1, 1, 1, 0, 1]), 640, 360),
+            Clap::None
+        );
         // Gebrochene Werte: Apertur 639 breit, Offset 0 -> links 0, rechts 1.
-        assert!(clap_crops(&clap([639, 1, 360, 1, 0, 1, 0, 1]), 640, 360));
+        assert_eq!(
+            clap_crop(&clap([639, 1, 360, 1, 0, 1, 0, 1]), 640, 360),
+            crop(0, 0, 0, 1)
+        );
         // Größer als das Bild, negativ: ungültig, ignoriert.
-        assert!(!clap_crops(&clap([700, 1, 360, 1, 0, 1, 0, 1]), 640, 360));
-        assert!(!clap_crops(&clap([-1, 1, 360, 1, 0, 1, 0, 1]), 640, 360));
+        assert_eq!(
+            clap_crop(&clap([700, 1, 360, 1, 0, 1, 0, 1]), 640, 360),
+            Clap::None
+        );
+        assert_eq!(
+            clap_crop(&clap([-1, 1, 360, 1, 0, 1, 0, 1]), 640, 360),
+            Clap::None
+        );
         // Nenner 0 und zu kurze Box: unklar, ablehnen.
-        assert!(clap_crops(&clap([600, 0, 340, 1, 0, 1, 0, 1]), 640, 360));
-        assert!(clap_crops(&[0; 12], 640, 360));
+        assert_eq!(
+            clap_crop(&clap([600, 0, 340, 1, 0, 1, 0, 1]), 640, 360),
+            Clap::Unclear
+        );
+        assert_eq!(clap_crop(&[0; 12], 640, 360), Clap::Unclear);
         // Unbekannte Bildgröße: ffmpeg bricht ab, kein Rand.
-        assert!(!clap_crops(&clap([600, 1, 340, 1, 0, 1, 0, 1]), 0, 0));
+        assert_eq!(
+            clap_crop(&clap([600, 1, 340, 1, 0, 1, 0, 1]), 0, 0),
+            Clap::None
+        );
+    }
+
+    #[test]
+    fn display_matrix_times_movie_matrix() {
+        const U: i32 = 1 << 16;
+        let ident = [U, 0, 0, 0, U, 0, 0, 0, 1 << 30];
+        let rot90 = [0, U, 0, -U, 0, 0, 0, 0, 1 << 30];
+        assert_eq!(display_transform(&ident, &ident), Ok(Transform::None));
+        assert_eq!(display_transform(&rot90, &ident), Ok(Transform::Clock));
+        // Drehung im Film, `tkhd` neutral: ffmpeg multipliziert beide.
+        assert_eq!(display_transform(&ident, &rot90), Ok(Transform::Clock));
+        // Zweimal 90 Grad = 180 Grad.
+        assert_eq!(display_transform(&rot90, &rot90), Ok(Transform::Rot180));
+        // Keine `mvhd`-Matrix (0): Produkt 0, ffmpeg dreht nicht.
+        assert_eq!(display_transform(&rot90, &[0; 9]), Ok(Transform::None));
+        let skew = [U, U, 0, 0, U, 0, 0, 0, 1 << 30];
+        assert!(display_transform(&skew, &ident).is_err());
     }
 }

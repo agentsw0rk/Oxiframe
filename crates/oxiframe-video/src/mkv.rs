@@ -5,14 +5,14 @@
 //! (`av_reduce(10^9, DefaultDuration, 30000)`).
 //!
 //! Nicht unterstützt (Fehler `unsupported:…`): Lacing im Videostrom, `ContentEncoding`
-//! (Kompression, Verschlüsselung), `TrackTimestampScale ≠ 1`, `PixelCrop*` ≠ 0 (ffmpeg beschneidet),
-//! fehlende `DefaultDuration`,
-//! andere Codecs als `V_MPEG4/ISO/AVC`.
+//! (Kompression, Verschlüsselung), `TrackTimestampScale ≠ 1`, fehlende `DefaultDuration`,
+//! andere Codecs als `V_MPEG4/ISO/AVC`. `PixelCrop*` ergibt `Track::crop` (ffmpeg beschneidet per `crop`-Filter).
 
 use crate::VideoError;
 use crate::demux::{
     Codec, ContainerColor, KEY, MAX_SAMPLE_SIZE, MAX_SAMPLES, Sample, Track, av_reduce,
 };
+use crate::geometry::Crop;
 use crate::source::ByteSource;
 
 const EBML: u32 = 0x1A45_DFA3;
@@ -29,8 +29,13 @@ const CODEC_PRIVATE: u32 = 0x63A2;
 const DEFAULT_DURATION: u32 = 0x23_E383;
 const TRACK_TIMESTAMP_SCALE: u32 = 0x23_314F;
 const CONTENT_ENCODINGS: u32 = 0x6D80;
+const CONTENT_ENCODING: u32 = 0x6240;
+const CONTENT_ENCODING_SCOPE: u32 = 0x5032;
+const CONTENT_ENCODING_TYPE: u32 = 0x5033;
+const CONTENT_COMPRESSION: u32 = 0x5034;
+const CONTENT_COMP_ALGO: u32 = 0x4254;
+const CONTENT_COMP_SETTINGS: u32 = 0x4255;
 const VIDEO: u32 = 0xE0;
-const FLAG_INTERLACED: u32 = 0x9A;
 const PIXEL_WIDTH: u32 = 0xB0;
 const PIXEL_HEIGHT: u32 = 0xBA;
 const PIXEL_CROP_BOTTOM: u32 = 0x54AA;
@@ -183,6 +188,11 @@ fn float(data: &[u8]) -> Result<f64, VideoError> {
     })
 }
 
+/// Randwert aus der Datei; Unsinnswerte werden gesättigt (und später als ungültig abgelehnt).
+fn crop_value(v: u64) -> u32 {
+    u32::try_from(v).unwrap_or(u32::MAX)
+}
+
 #[derive(Default)]
 struct VideoTrackInfo {
     number: u64,
@@ -190,10 +200,10 @@ struct VideoTrackInfo {
     private: Option<Vec<u8>>,
     default_duration: Option<u64>,
     timestamp_scale_ok: bool,
-    encoded: bool,
-    interlaced: bool,
+    /// `ContentEncodings`: (Zahl der Einträge, erster Eintrag).
+    encodings: Option<(u32, Encoding)>,
     projection: bool,
-    crop: bool,
+    crop: Crop,
     color: ContainerColor,
     width: u64,
     height: u64,
@@ -318,25 +328,25 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
     if t.codec != "V_MPEG4/ISO/AVC" {
         return Err(VideoError::unsupported("codec", &t.codec));
     }
-    if t.encoded {
-        return Err(VideoError::unsupported("content_encoding", ""));
-    }
+    let strip = match &t.encodings {
+        None => Vec::new(),
+        Some((count, enc)) => enc.header_strip(*count)?,
+    };
     if !t.timestamp_scale_ok {
         return Err(VideoError::unsupported("track_timestamp_scale", ""));
-    }
-    if t.interlaced {
-        return Err(VideoError::unsupported(
-            "interlaced",
-            "Matroska FlagInterlaced",
-        ));
     }
     if t.projection {
         return Err(VideoError::unsupported("projection", ""));
     }
-    if t.crop {
+    let crop = (!t.crop.is_zero()).then_some(t.crop);
+    if crop.is_some()
+        && (u64::from(t.crop.left) + u64::from(t.crop.right) >= t.width
+            || u64::from(t.crop.top) + u64::from(t.crop.bottom) >= t.height)
+    {
+        // ffmpeg lehnt "Invalid coded dimensions" beim Öffnen ab.
         return Err(VideoError::unsupported(
             "container_crop",
-            "Matroska PixelCrop*",
+            "Matroska PixelCrop* größer als das Bild",
         ));
     }
     let avcc = t
@@ -377,8 +387,78 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
             u32::try_from(t.width).unwrap_or(0),
             u32::try_from(t.height).unwrap_or(0),
         )),
+        crop,
+        transform: Default::default(),
+        packet_prefix: strip,
         samples,
     })
+}
+
+/// Erster `ContentEncoding`-Eintrag einer Spur (Vorgaben der Spezifikation: Scope 1, Typ 0, Algorithmus 0).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Encoding {
+    scope: u64,
+    kind: u64,
+    algo: u64,
+    settings: Vec<u8>,
+}
+
+impl Default for Encoding {
+    fn default() -> Self {
+        Self {
+            scope: 1,
+            kind: 0,
+            algo: 0,
+            settings: Vec::new(),
+        }
+    }
+}
+
+impl Encoding {
+    /// Die Bytes, die ffmpeg (`matroska_decode_buffer`) jedem Paket voranstellt: nur Header-Stripping
+    /// (`ContentCompAlgo 3`) von genau einem Eintrag, der nur auf die Paketdaten wirkt (Scope 1).
+    /// Alles andere (zlib, bzlib, lzo, Verschlüsselung, mehrere Einträge, Codec-Private-Scope) ist
+    /// `unsupported:content_encoding`.
+    fn header_strip(&self, count: u32) -> Result<Vec<u8>, VideoError> {
+        let bad = |what: &str| Err(VideoError::unsupported("content_encoding", what));
+        if count != 1 {
+            return bad(&format!("{count} Einträge"));
+        }
+        if self.kind != 0 {
+            return bad("Verschlüsselung");
+        }
+        if self.algo != 3 {
+            return bad(&format!("ContentCompAlgo {}", self.algo));
+        }
+        if self.scope != 1 {
+            return bad(&format!("ContentEncodingScope {}", self.scope));
+        }
+        if self.settings.len() > 4096 {
+            return bad("Header über 4096 Bytes");
+        }
+        Ok(self.settings.clone())
+    }
+}
+
+fn parse_encoding(r: &mut Reader, start: u64, size: u64) -> Result<Encoding, VideoError> {
+    let mut e = Encoding::default();
+    children(r, start, start + size, |r, id, d, s| {
+        match id {
+            CONTENT_ENCODING_SCOPE => e.scope = uint(&r.bytes(d, s)?)?,
+            CONTENT_ENCODING_TYPE => e.kind = uint(&r.bytes(d, s)?)?,
+            CONTENT_COMPRESSION => children(r, d, d + s, |r, id, d, s| {
+                match id {
+                    CONTENT_COMP_ALGO => e.algo = uint(&r.bytes(d, s)?)?,
+                    CONTENT_COMP_SETTINGS => e.settings = r.bytes(d, s)?,
+                    _ => {}
+                }
+                Ok(())
+            })?,
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok(e)
 }
 
 fn parse_tracks(
@@ -404,17 +484,29 @@ fn parse_tracks(
                 CODEC_PRIVATE => t.private = Some(r.bytes(d, s)?),
                 DEFAULT_DURATION => t.default_duration = Some(uint(&r.bytes(d, s)?)?),
                 TRACK_TIMESTAMP_SCALE => t.timestamp_scale_ok = float(&r.bytes(d, s)?)? == 1.0,
-                CONTENT_ENCODINGS => t.encoded = true,
+                CONTENT_ENCODINGS => {
+                    let mut count = 0u32;
+                    let mut first = Encoding::default();
+                    children(r, d, d + s, |r, id, d, s| {
+                        if id == CONTENT_ENCODING {
+                            count += 1;
+                            if count == 1 {
+                                first = parse_encoding(r, d, s)?;
+                            }
+                        }
+                        Ok(())
+                    })?;
+                    t.encodings = Some((count, first));
+                }
                 VIDEO => children(r, d, d + s, |r, id, d, s| {
                     match id {
-                        // 1 = interlaced, 2 = progressiv, 0 = unbekannt
-                        FLAG_INTERLACED => t.interlaced = uint(&r.bytes(d, s)?)? == 1,
                         PIXEL_WIDTH => t.width = uint(&r.bytes(d, s)?)?,
                         PIXEL_HEIGHT => t.height = uint(&r.bytes(d, s)?)?,
                         PROJECTION => t.projection = true,
-                        PIXEL_CROP_BOTTOM | PIXEL_CROP_TOP | PIXEL_CROP_LEFT | PIXEL_CROP_RIGHT => {
-                            t.crop |= uint(&r.bytes(d, s)?)? != 0
-                        }
+                        PIXEL_CROP_BOTTOM => t.crop.bottom = crop_value(uint(&r.bytes(d, s)?)?),
+                        PIXEL_CROP_TOP => t.crop.top = crop_value(uint(&r.bytes(d, s)?)?),
+                        PIXEL_CROP_LEFT => t.crop.left = crop_value(uint(&r.bytes(d, s)?)?),
+                        PIXEL_CROP_RIGHT => t.crop.right = crop_value(uint(&r.bytes(d, s)?)?),
                         COLOUR => children(r, d, d + s, |r, id, d, s| {
                             match id {
                                 MATRIX_COEFFICIENTS => {

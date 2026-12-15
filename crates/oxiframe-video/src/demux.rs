@@ -56,6 +56,13 @@ pub struct Track {
     /// beschneidet rechts/unten darauf, wenn sie etwas kleiner als die der SPS ist (siehe
     /// `pipeline::output_size`).
     pub dims: Option<(u32, u32)>,
+    /// Container-Beschnitt (Matroska `PixelCrop*`, MP4 `clap`), den die CLI per `crop`-Filter anwendet.
+    pub crop: Option<crate::geometry::Crop>,
+    /// Drehung/Spiegelung aus dem Container (MP4 Display Matrix); die CLI wendet sie nach dem Beschnitt an.
+    pub transform: crate::geometry::Transform,
+    /// Bytes, die jedem Paket vorangestellt werden (Matroska-Header-Stripping, `ContentCompAlgo 3`);
+    /// sonst leer. `Sample::offset`/`size` beschreiben nur die gespeicherten Bytes.
+    pub packet_prefix: Vec<u8>,
     pub samples: Vec<Sample>,
 }
 

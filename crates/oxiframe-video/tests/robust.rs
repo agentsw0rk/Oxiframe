@@ -199,27 +199,19 @@ fn unsupported_formats_are_named() {
     let dir = TempDir::new("unsup");
     let x264 = |pix: &'static str| vec!["-c:v", "libx264", "-pix_fmt", pix];
     let cases: Vec<(&str, &str, Vec<&str>, &str)> = vec![
-        ("422.mp4", "96x64", x264("yuv422p"), "unsupported:pix_fmt"),
         ("444.mkv", "96x64", x264("yuv444p"), "unsupported:pix_fmt"),
-        ("gray.mp4", "96x64", x264("gray"), "unsupported:pix_fmt"),
         (
             "10bit.mp4",
             "96x64",
             x264("yuv420p10le"),
             "unsupported:bit_depth",
         ),
+        // 4:2:2, Grau und interlaced sind seit Etappe 2 bitgleich (tests/video_geometry.rs).
         (
-            "interlaced.mp4",
+            "10bit420.mp4",
             "96x64",
-            vec![
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-flags",
-                "+ildct+ilme",
-            ],
-            "unsupported:interlaced",
+            x264("yuv420p10le"),
+            "unsupported:bit_depth",
         ),
         (
             "hevc.mp4",
@@ -275,7 +267,7 @@ fn unsupported_formats_are_named() {
         run(&odd, Mode::Full).unwrap_err().to_string(),
         "unsupported:odd_size (96x63)"
     );
-    // Drehung (Display Matrix im tkhd).
+    // Drehung (Display Matrix im tkhd) wird angewendet.
     let rotated = dir.0.join("rot.mp4");
     let status = Command::new("ffmpeg")
         .args([
@@ -293,8 +285,8 @@ fn unsupported_formats_are_named() {
         .status()
         .unwrap();
     assert!(status.success());
-    let err = run(&std::fs::read(rotated).unwrap(), Mode::Full).unwrap_err();
-    assert!(err.to_string().starts_with("unsupported:rotation"), "{err}");
+    // Seit Etappe 2 gedreht (bitgleich zur CLI: tests/video_geometry.rs); hier nur: es läuft durch.
+    assert!(run(&std::fs::read(rotated).unwrap(), Mode::Full).is_ok());
     // Kein Video, leere Datei, Zufall.
     for data in [
         &b""[..],

@@ -108,6 +108,7 @@ impl Mpeg2Decoder {
                     subsampling,
                     bit_depth: 8,
                     y: p.y,
+                    y_wide: Vec::new(),
                     u: p.cb,
                     v: p.cr,
                 },
@@ -307,6 +308,9 @@ impl Order {
             r_frame_rate: Some((num, den)),
             color: ContainerColor::default(),
             dims: None,
+            crop: None,
+            transform: Default::default(),
+            packet_prefix: Vec::new(),
             samples: self.samples,
         })
     }
@@ -429,6 +433,9 @@ pub fn track_from_mxf(m: &crate::mxf::MxfTrack) -> crate::demux::Track {
             full_range: None,
         },
         dims: None,
+        crop: None,
+        transform: Default::default(),
+        packet_prefix: Vec::new(),
         samples: m.samples(),
     }
 }

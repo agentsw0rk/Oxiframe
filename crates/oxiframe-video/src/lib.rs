@@ -12,6 +12,7 @@
 pub mod api;
 pub mod decoder;
 pub mod demux;
+pub mod geometry;
 pub mod mkv;
 pub mod mp4;
 pub mod mpeg2;

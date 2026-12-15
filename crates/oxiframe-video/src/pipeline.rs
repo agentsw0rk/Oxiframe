@@ -9,11 +9,12 @@
 //! [`Track::codec`].
 
 use oxiframe_core::hash::FrameHash;
-use rust_h264::nal::{NalUnit, parse_avcc_config};
+use rust_h264::nal::parse_avcc_config;
 
 use crate::VideoError;
 use crate::decoder::{Decoded, H264Decoder, Output, PacketDecoder};
 use crate::demux::{self, Codec, DISCARD, Track};
+use crate::geometry::{Crop, Transform};
 use crate::mpeg2::{self, Mpeg2Decoder};
 use crate::source::ByteSource;
 use crate::yuv::{ColorMatrix, Subsampling, YuvToRgb};
@@ -127,12 +128,22 @@ struct StreamFormat {
     /// Größe, wie der Dekoder die Bilder liefert (H.264: nach dem Beschnitt der SPS).
     decoded_width: u32,
     decoded_height: u32,
-    /// Größe der Ausgabe (nach dem Container-Beschnitt, siehe [`output_size`]).
+    /// Größe nach dem Beschnitt auf die Containergröße (siehe [`output_size`]); so groß ist das Bild vor
+    /// dem Container-Beschnitt (`crop`-Filter) und der Drehung.
     width: u32,
     height: u32,
     subsampling: Subsampling,
+    /// Tiefe der Dekoderausgabe (8, oder 10 bei 4:2:2: dann auf 8 Bit gerundet, siehe `decoder.rs`).
+    bit_depth: u8,
     matrix: ColorMatrix,
     full_range: bool,
+    /// Container-Beschnitt als Rechteck `(x, y, w, h)` im Bild `width`×`height`.
+    rect: (u32, u32, u32, u32),
+    /// Drehung/Spiegelung nach dem Beschnitt (Container-Matrix oder SEI).
+    transform: Transform,
+    /// Größe der Ausgabe nach Beschnitt und Drehung: darauf läuft PDQ.
+    out_width: u32,
+    out_height: u32,
 }
 
 /// Ausgabegröße wie libavcodec (`h264_slice.c`, `init_dimensions`, „handle container cropping“):
@@ -156,27 +167,32 @@ pub fn output_size(sps: (u32, u32), container: Option<(u32, u32)>) -> (u32, u32)
     }
 }
 
-fn check_sps(nal: &NalUnit, track: &Track) -> Result<StreamFormat, VideoError> {
-    let sps = rust_h264::sps::parse_sps(&nal.rbsp)
-        .map_err(|e| VideoError::Decode(format!("SPS: {e}")))?;
-    match sps.chroma_format_idc {
-        1 => {}
-        0 => return Err(VideoError::unsupported("pix_fmt", "gray (4:0:0)")),
-        2 => return Err(VideoError::unsupported("pix_fmt", "yuv422p")),
+fn check_sps(rbsp: &[u8], track: &Track) -> Result<StreamFormat, VideoError> {
+    let sps =
+        rust_h264::sps::parse_sps(rbsp).map_err(|e| VideoError::Decode(format!("SPS: {e}")))?;
+    // Grau (4:0:0) liefert der Dekoder als 4:2:0 mit U/V = 128, wie ffmpeg (`yuvj420p`/`yuv420p`).
+    let subsampling = match sps.chroma_format_idc {
+        0 | 1 => Subsampling::Yuv420,
+        2 => Subsampling::Yuv422,
         _ => return Err(VideoError::unsupported("pix_fmt", "yuv444p")),
-    }
-    if sps.bit_depth_luma_minus8 != 0 || sps.bit_depth_chroma_minus8 != 0 {
-        return Err(VideoError::unsupported(
-            "bit_depth",
-            &format!("{} Bit", sps.bit_depth_luma_minus8 + 8),
-        ));
-    }
-    if !sps.frame_mbs_only_flag {
-        return Err(VideoError::unsupported(
-            "interlaced",
-            "frame_mbs_only_flag = 0",
-        ));
-    }
+    };
+    // 8 Bit in allen drei Formaten; 10 Bit nur bei 4:2:2 (swscale: auf 8 Bit gerundet, dann dieselbe
+    // Tabellenwandlung, siehe `decoder::round_to_8bit`). 4:2:0 und Grau mit 10 Bit laufen bei ffmpeg
+    // über den allgemeinen Skalierer (Lanczos in der Chroma) und sind nicht nachgebaut.
+    let (luma, chroma) = (
+        sps.bit_depth_luma_minus8 + 8,
+        sps.bit_depth_chroma_minus8 + 8,
+    );
+    let bit_depth = match (luma, chroma, sps.chroma_format_idc) {
+        (8, 8, _) => 8,
+        (10, 10, 2) => 10,
+        _ => {
+            return Err(VideoError::unsupported(
+                "bit_depth",
+                &format!("{luma} Bit (Chroma {chroma} Bit)"),
+            ));
+        }
+    };
     if sps.crop_left() != 0 || sps.crop_top() != 0 {
         return Err(VideoError::unsupported(
             "crop_offset",
@@ -184,8 +200,14 @@ fn check_sps(nal: &NalUnit, track: &Track) -> Result<StreamFormat, VideoError> {
         ));
     }
     let (decoded_width, decoded_height) = (sps.width(), sps.height());
+    if !decoded_width.is_multiple_of(2) || !decoded_height.is_multiple_of(2) {
+        // Nur bei Grau möglich (Crop-Einheit 1); die Chroma-Ebenen wären halbiert-gerundet.
+        return Err(VideoError::unsupported(
+            "odd_size",
+            &format!("{decoded_width}x{decoded_height} (SPS)"),
+        ));
+    }
     let (width, height) = output_size((decoded_width, decoded_height), track.dims);
-    check_dims(width, height)?;
     // Farbangaben: SPS (VUI) vor Container, wie libavcodec (die VUI überschreibt die Werte des
     // Containers nur, wenn sie welche enthält; „unbekannt“ = 2 gilt hier als „keine Angabe“).
     let matrix_code = if sps.matrix_coefficients != 2 {
@@ -197,14 +219,74 @@ fn check_sps(nal: &NalUnit, track: &Track) -> Result<StreamFormat, VideoError> {
         .ok_or_else(|| VideoError::unsupported("color_matrix", &matrix_code.to_string()))?;
     let full_range = sps.video_full_range_flag || track.color.full_range == Some(true);
     Ok(StreamFormat {
-        subsampling: Subsampling::Yuv420,
+        subsampling,
+        bit_depth,
         decoded_width,
         decoded_height,
         width,
         height,
         matrix,
         full_range,
+        rect: (0, 0, width, height),
+        transform: Transform::None,
+        out_width: width,
+        out_height: height,
     })
+}
+
+/// Legt Beschnitt und Drehung fest und prüft die Maße der Ausgabe. Reihenfolge wie in der CLI:
+/// erst `crop` (Container), dann `transpose`/`hflip`/`vflip`.
+///
+/// Nur nachgebaut, wo swscale den Tabellenpfad nimmt: gerade Höhe vor und nach dem Beschnitt; ungerade
+/// Breite nur ohne Beschnitt, ohne Drehung und bei 4:2:0 (letzte Spalte schwarz, siehe `yuv.rs`).
+/// Ein Beschnitt macht die Breite immer gerade (`crop` rundet auf das Chroma-Raster).
+fn plan_geometry(
+    f: &mut StreamFormat,
+    crop: Option<Crop>,
+    transform: Transform,
+) -> Result<(), VideoError> {
+    let odd =
+        |w: u32, h: u32, what: &str| VideoError::unsupported("odd_size", &format!("{w}x{h}{what}"));
+    if !f.height.is_multiple_of(2) {
+        return Err(odd(f.width, f.height, ""));
+    }
+    let vsub = match f.subsampling {
+        Subsampling::Yuv420 => 1,
+        Subsampling::Yuv422 => 0,
+    };
+    f.rect = match crop {
+        None => (0, 0, f.width, f.height),
+        Some(c) => c.rect(f.width, f.height, 1, vsub).ok_or_else(|| {
+            VideoError::unsupported(
+                "container_crop",
+                &format!("Beschnitt {c:?} ungültig für {}x{}", f.width, f.height),
+            )
+        })?,
+    };
+    let (cw, ch) = (f.rect.2, f.rect.3);
+    if !ch.is_multiple_of(2) {
+        return Err(odd(cw, ch, " nach Beschnitt"));
+    }
+    if !cw.is_multiple_of(2)
+        && (f.subsampling != Subsampling::Yuv420 || transform != Transform::None)
+    {
+        return Err(odd(cw, ch, ""));
+    }
+    // `transpose` auf 4:2:2 ergibt 4:4:0 (Chroma 1×2), das ffmpeg erst umwandelt; die Pixel weichen dann
+    // um wenige Stufen von der RGB-Drehung ab (gemessen). Spiegelungen und 180 Grad sind unkritisch.
+    if transform.swaps_dims() && f.subsampling == Subsampling::Yuv422 {
+        return Err(VideoError::unsupported(
+            "rotation",
+            "Drehung um 90 Grad bei 4:2:2 (ffmpeg wandelt das Pixelformat)",
+        ));
+    }
+    f.transform = transform;
+    (f.out_width, f.out_height) = if transform.swaps_dims() {
+        (ch, cw)
+    } else {
+        (cw, ch)
+    };
+    check_dims(f.out_width, f.out_height)
 }
 
 /// Größenprüfung der Ausgabe (gilt für alle Codecs).
@@ -219,6 +301,11 @@ fn check_dims(width: u32, height: u32) -> Result<(), VideoError> {
             &format!("{width}x{height}"),
         ));
     }
+    Ok(())
+}
+
+/// MPEG-2: nur gerade Maße (ungerade sind nicht gemessen).
+fn check_even(width: u32, height: u32) -> Result<(), VideoError> {
     if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
         return Err(VideoError::unsupported(
             "odd_size",
@@ -237,6 +324,7 @@ fn check_mpeg2(src: &dyn ByteSource, track: &Track) -> Result<StreamFormat, Vide
         .ok_or_else(|| VideoError::invalid("keine Pakete"))?;
     let f = mpeg2::probe_format(src, first)?;
     check_dims(f.width, f.height)?;
+    check_even(f.width, f.height)?;
     let matrix = mpeg2::matrix_for(&f, track.color.matrix)?;
     Ok(StreamFormat {
         decoded_width: f.width,
@@ -244,8 +332,13 @@ fn check_mpeg2(src: &dyn ByteSource, track: &Track) -> Result<StreamFormat, Vide
         width: f.width,
         height: f.height,
         subsampling: f.subsampling,
+        bit_depth: 8,
         matrix,
         full_range: false,
+        rect: (0, 0, f.width, f.height),
+        transform: Transform::None,
+        out_width: f.width,
+        out_height: f.height,
     })
 }
 
@@ -277,12 +370,34 @@ pub fn hash_track(
         Codec::H264 => {
             let config = parse_avcc_config(&track.avcc)
                 .map_err(|e| VideoError::Invalid(format!("avcC: {e}")))?;
-            let first_sps = config
-                .sps_nals
+            let mut decoder = H264Decoder::new(&track.avcc, &track.packet_prefix)?;
+            let first = track
+                .samples
                 .first()
-                .ok_or_else(|| VideoError::invalid("avcC ohne SPS"))?;
-            let format = check_sps(first_sps, track)?;
-            (format, Box::new(H264Decoder::new(&track.avcc)?))
+                .ok_or_else(|| VideoError::invalid("keine Pakete"))?;
+            let probe = decoder.probe_first(src, first)?;
+            // Die SPS der `avcC` gilt; fehlt sie (`avc3`, Parametersätze im Strom), die erste im Strom.
+            let sps_rbsp = match config.sps_nals.first() {
+                Some(nal) => nal.rbsp.to_vec(),
+                None => probe.sps_rbsp.ok_or_else(|| {
+                    VideoError::invalid("keine SPS (weder avcC noch erstes Paket)")
+                })?,
+            };
+            let mut format = check_sps(&sps_rbsp, track)?;
+            let sei = probe.transform;
+            if track.transform != Transform::None && sei != Transform::None {
+                return Err(VideoError::unsupported(
+                    "rotation",
+                    "Display Matrix im Container und SEI Display Orientation",
+                ));
+            }
+            let transform = if sei != Transform::None {
+                sei
+            } else {
+                track.transform
+            };
+            plan_geometry(&mut format, track.crop, transform)?;
+            (format, Box::new(decoder))
         }
         Codec::Mpeg2 => (check_mpeg2(src, track)?, Box::new(Mpeg2Decoder::new())),
     };
@@ -322,8 +437,8 @@ pub fn hash_track(
 
     let mut stats = Stats {
         container: track.container,
-        width: format.width,
-        height: format.height,
+        width: format.out_width,
+        height: format.out_height,
         packets: samples.len(),
         every,
         frame_rate: rate,
@@ -332,6 +447,18 @@ pub fn hash_track(
 
     let mut hashed: Vec<(u64, i64, oxiframe_core::hash::PdqHash, u8)> = Vec::new();
     let mut rgb = vec![0u8; format.width as usize * format.height as usize * 3];
+    // Zwischenpuffer für Beschnitt und Drehung (nur angelegt, wenn nötig).
+    let (rect_w, rect_h) = (format.rect.2 as usize, format.rect.3 as usize);
+    let has_crop = format.rect != (0, 0, format.width, format.height);
+    let mut cropped = vec![0u8; if has_crop { rect_w * rect_h * 3 } else { 0 }];
+    let mut turned = vec![
+        0u8;
+        if format.transform != Transform::None {
+            rect_w * rect_h * 3
+        } else {
+            0
+        }
+    ];
     let mut out_count: u64 = 0;
     let mut last_pts: Option<i64> = None;
     let mut emit = |frame: Decoded, idx: u32, stats: &mut Stats| -> Result<(), VideoError> {
@@ -367,7 +494,7 @@ pub fn hash_track(
         if frame.width != format.decoded_width
             || frame.height != format.decoded_height
             || frame.subsampling != Some(format.subsampling)
-            || frame.bit_depth != 8
+            || frame.bit_depth != format.bit_depth
         {
             return Err(VideoError::unsupported(
                 "format_change",
@@ -379,25 +506,37 @@ pub fn hash_track(
         }
         let (w, h) = (format.width as usize, format.height as usize);
         if (w, h) == (frame.width as usize, frame.height as usize) {
-            converter.convert_planar(
-                format.subsampling,
-                w,
-                h,
-                &frame.y,
-                &frame.u,
-                &frame.v,
-                &mut rgb,
-            )
+            if frame.y_wide.is_empty() {
+                converter.convert_planar(
+                    format.subsampling,
+                    w,
+                    h,
+                    &frame.y,
+                    &frame.u,
+                    &frame.v,
+                    &mut rgb,
+                )
+            } else {
+                converter.convert_planar(
+                    format.subsampling,
+                    w,
+                    h,
+                    &frame.y_wide,
+                    &frame.u,
+                    &frame.v,
+                    &mut rgb,
+                )
+            }
         } else {
             // Container-Beschnitt rechts/unten: Ausschnitt oben links kopieren.
-            let crop = |plane: &[u8], stride: usize, cw: usize, ch: usize| -> Vec<u8> {
+            fn crop<T: Copy>(plane: &[T], stride: usize, cw: usize, ch: usize) -> Vec<T> {
                 plane
                     .chunks_exact(stride)
                     .take(ch)
                     .flat_map(|row| &row[..cw])
                     .copied()
                     .collect()
-            };
+            }
             let (fw, ch) = (
                 frame.width as usize,
                 match format.subsampling {
@@ -405,14 +544,39 @@ pub fn hash_track(
                     Subsampling::Yuv422 => h,
                 },
             );
-            let y = crop(&frame.y, fw, w, h);
-            let u = crop(&frame.u, fw / 2, w / 2, ch);
-            let v = crop(&frame.v, fw / 2, w / 2, ch);
-            converter.convert_planar(format.subsampling, w, h, &y, &u, &v, &mut rgb)
+            let u = crop(&frame.u, fw / 2, w.div_ceil(2), ch);
+            let v = crop(&frame.v, fw / 2, w.div_ceil(2), ch);
+            if frame.y_wide.is_empty() {
+                let y = crop(&frame.y, fw, w, h);
+                converter.convert_planar(format.subsampling, w, h, &y, &u, &v, &mut rgb)
+            } else {
+                let y = crop(&frame.y_wide, fw, w, h);
+                converter.convert_planar(format.subsampling, w, h, &y, &u, &v, &mut rgb)
+            }
         }
         .map_err(|e| VideoError::Decode(e.into()))?;
-        let (hash, quality) = oxiframe_core::pdq::hash_rgb24(format.width, format.height, &rgb)
-            .ok_or_else(|| VideoError::Decode("PDQ: Größe".into()))?;
+        // Container-Beschnitt (`crop`-Filter) und Drehung wirken nach der Wandlung auf die RGB-Pixel
+        // (siehe `geometry.rs`).
+        let (rx, ry, rw, rh) = format.rect;
+        let mut image: &[u8] = &rgb;
+        if (rx, ry, rw, rh) != (0, 0, format.width, format.height) {
+            let (rx, ry, rw) = (rx as usize, ry as usize, rw as usize);
+            let stride = w * 3;
+            for (row, dst) in cropped.chunks_exact_mut(rw * 3).enumerate() {
+                let start = (ry + row) * stride + rx * 3;
+                dst.copy_from_slice(&rgb[start..start + rw * 3]);
+            }
+            image = &cropped;
+        }
+        if format.transform != Transform::None {
+            format
+                .transform
+                .apply(image, rw as usize, rh as usize, &mut turned);
+            image = &turned;
+        }
+        let (hash, quality) =
+            oxiframe_core::pdq::hash_rgb24(format.out_width, format.out_height, image)
+                .ok_or_else(|| VideoError::Decode("PDQ: Größe".into()))?;
         hashed.push((n, sample.pts, hash, quality));
         Ok(())
     };

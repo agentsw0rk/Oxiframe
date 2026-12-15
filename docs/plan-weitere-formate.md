@@ -28,7 +28,7 @@ Alle Häufigkeitsangaben unten sind allgemeine Einschätzungen.
    - Ende-zu-Ende stimmen 10 von 10 PDQ-Hashes mit der CLI überein.
    - Es fehlt ein **MXF-Demuxer mit `read_at`**, also ohne die ganze Datei im Speicher; 2 h sind etwa 54 GB.
      Ein fertiges Crate dafür gibt es nicht. Aufwand: **M bis L**.
-2. **Drei Fälle lieferten stumm falsche Hashes; seit Etappe 0 (2026-12-15) werden sie abgelehnt** (`unsupported:container_crop`, `unsupported:rotation`). Nachbau: Etappe 2.
+2. **Drei Fälle lieferten stumm falsche Hashes; seit Etappe 0 (2026-12-15) werden sie abgelehnt** (`unsupported:container_crop`, `unsupported:rotation`). Nachbau: Etappe 2 (erledigt 2026-12-15, siehe dort).
    - Matroska `PixelCrop*` [gemessen]: Die CLI beschneidet, `oxiframe-video` nicht. PDQ-Abstand im Mittel 29 bis 34 Bit.
    - H.264-SEI „Display Orientation“ [gemessen]: Die CLI dreht, `oxiframe-video` nicht. Abstand im Mittel 126 Bit.
    - MP4-Box `clap` [gemessen 2026-12-15]: ffmpeg 8.1.2 beschneidet H.264 danach (`mov_read_clap` legt `FRAME_CROPPING` an, die CLI setzt den `crop`-Filter); der Demuxer las sie nicht.
@@ -614,6 +614,25 @@ Jede Etappe ist ein abgeschlossenes Paket für einen Entwicklungs-Agenten. Gemei
     `hflip`, `sei90`, `cropb`/`cropt`/`cropt5`, `odd_639x360`), je MP4 und MKV.
   - JVT-Feldvektoren über einen Annex-B-Testpfad.
   - Bei mkvmerge: Header-Stripping-Clip und Ordered Chapters (dort benannte Ablehnung oder Gleichheit belegen).
+
+**Stand 2026-12-15: umgesetzt, bis auf Punkt 7 (JVT-Feldvektoren) und Ordered Chapters.** Beschreibung, Fehlernamen und WASM-Messwerte:
+`docs/wasm-video.md`, Abschnitt 3b. Tests: `tests/video_geometry.rs` (12 Tests, Vergleich gegen die CLI voll, skip, 3 Teile, MP4 und
+MKV-Remux), `crates/oxiframe-video/tests/reject.rs`, Einheiten in `geometry.rs`, `decoder.rs`, `mp4.rs`, `yuv.rs`.
+
+| Punkt | Ergebnis |
+|---|---|
+| 1 interlaced / fake-interlaced | bitgleich: `ilace`, `fakeil` (MP4 und MKV, sph 1 und 0), voll, skip, 4 Teile; WASM bitgleich. Echte PAFF-Ströme: nicht gemessen (siehe 7). MKV `FlagInterlaced` nicht mehr abgelehnt |
+| 2 Grau, 4:2:2 8/10 Bit | bitgleich: `gray`, `p422`, `p422_10`, Rauschfilme (8 Bilder) und 4 Läufe mit je 30 Zufallsbildern 640×360 `yuv422p10le` (20 736 000 Bytes je Lauf). **Korrektur der Formel:** Luma `(x+2)>>2` wird nicht auf 255 geklemmt (kann 256 werden), nur Chroma ist begrenzt. 4:2:0 10 Bit, Grau 10 Bit: `bit_depth`; 4:4:4: `pix_fmt` |
+| 3 ungerade Breite | bitgleich: `odd_639x360`, 175 und 171 breit (MP4, MKV). Ungerade Höhe, ungerade Breite mit Drehung/4:2:2: `odd_size` |
+| 4 Drehung/Spiegelung | bitgleich: `rot90/180/270`, `hflip`, `rot90h`, 10 Varianten, `mvhd`·`tkhd`, SEI 47 in jedem Paket (8 Varianten, MKV). Abgelehnt: andere Winkel/Skalierung/Scherung, 4:2:2 mit 90 Grad (weicht um wenige Stufen ab), SEI nur an einzelnen Paketen (`sei90.mp4` mit SEI nur am IDR: die CLI baut den Filtergraph neu und wählt andere Bilder, Bild 0 und 24), Container-Matrix und SEI zugleich: `unsupported:rotation` |
+| 5 Container-Beschnitt | bitgleich: `cropb`, `cropt`, `cropt5` (MKV), 7 `clap`-Varianten (MP4 und MKV), mit Drehung kombiniert, ungerade Ergebnisse sind nach der `crop`-Regel gerade. Abgelehnt: unklares `clap`, Beschnitt größer als das Bild, ungerade Höhe bei 4:2:2: `container_crop`/`odd_size` |
+| 6 MKV Header-Stripping, In-Band-Parametersätze | bitgleich (Test mit eigenem Matroska-Schreiber, `mkvmerge` fehlt): 2 Bytes, leerer Header, SPS an jedem Keyframe und nur im ersten Paket. Andere `ContentEncodings`: `content_encoding`. Ohne `CodecPrivate`: `invalid:CodecPrivate (avcC) fehlt` |
+| 7 JVT-Feldvektoren | **nicht erledigt.** Nur versucht: Rohströme per `ffmpeg -c copy` in MP4 verpackt (`CVPA1_TOSHIBA_B`, `camp_mot_picaff0_full`, `CAPAMA3_Sand_F`, `CVFI1_Sony_D`); drei davon lieferten `unsupported:pts_not_monotonic` (Remux gibt den Feldpaaren keine brauchbaren PTS, die Ablehnung ist richtig), `CVFI1_Sony_D` ist im Voll-Modus bitgleich, im skip-Modus kommt `decode:1 von 2 gewählten Bildern ausgegeben` (Fehler statt falscher Hash; Ursache nicht untersucht). Ein Annex-B-Testpfad wurde nicht gebaut |
+| Ordered Chapters | nicht geprüft (kein `mkvmerge`) |
+
+**Bekannte Lücke (Teile):** Bei `--part k/K` sieht jeder Teil die SEI nur seiner eigenen Pakete. Gelöst nur für die Ablehnung: jeder Teil
+liest zusätzlich das erste Paket und lehnt ab, wenn eines seiner Pakete eine andere Drehung hat. Ein abweichendes Paket in Teil k lässt also
+nur Teil k ablehnen; **ahornblatt muss alles verwerfen, sobald ein Teil ablehnt.**
 
 ### Etappe 3 — MPEG-2 außerhalb von MXF (S bis M, 3 bis 5 Tage, nur bei Bedarf)
 
