@@ -1,0 +1,559 @@
+# Plan: weitere Formate für die WASM-Videokette (`oxiframe-video`)
+
+Stand 2026-12-15, Branch `wasm-core`. Das ist ein Konzept mit kleinen Messungen. Im Repo wurde nur diese Datei angelegt.
+Messwerkzeuge, Testclips und Logs liegen unter `/work/study/formats/` (siehe Abschnitt 12).
+
+**Referenz** ist immer `oxiframe hash` (CLI, `src/ingest.rs`). Die CLI ruft ffmpeg mit `-cpuflags 0` auf,
+mit `-map 0:v:0 -fps_mode passthrough` und dem Filter `select='not(mod(n,N))',scale=iw:ih:flags=lanczos,format=rgb24`.
+Installiert ist **ffmpeg 8.1.2-2ubuntu2** (libswscale 9.5.102). Zum Nachlesen lag der Quelltext von ffmpeg 8.1.2
+unter `/work/study/formats/ffmpeg-src/` (nur gelesen). Die Binärdateien `oxiframe` und `oxiframe-video` stammen vom
+15.12. 06:55 bzw. 07:18. Danach kamen nur noch Doku-Commits.
+
+Kennzeichnung: **[gemessen]** = hier gemessen; **[gelesen]** = im Quelltext oder Bericht gelesen;
+**[vermutet]** = Einschätzung ohne Beleg.
+
+**Wichtig vorab:** Welche Formate in den Filmen des Nutzers wie oft vorkommen, ist **unbekannt**.
+Bekannt sind nur zwei Angaben: ein Hausstandard (XDCAM HD422 in MXF) und „MKV kommt oft vor“.
+Alle Häufigkeitsangaben unten sind allgemeine Einschätzungen.
+
+## 0. Kurzfassung und Übersicht
+
+1. **Der Hausstandard XDCAM HD422 ist bitgleich machbar.** Das ist MXF OP1a mit MPEG-2 422P@HL, 1080i25,
+   4:2:2, 8 Bit und 50 Mbit/s. Gemessen ist Folgendes:
+   - Ein fremdes, reines Rust-Crate (`filmcraft-mpeg2v`, MIT/Apache) dekodiert bitgleich zu ffmpeg,
+     wenn seine Gleitkomma-IDCT durch einen Nachbau von ffmpegs `simple_idct` (rund 100 Zeilen) ersetzt wird.
+     Das gilt für 3250 von 3250 Bildern, nämlich einen 10-s- und einen 120-s-Clip 1920×1080i.
+   - Die Wandlung 4:2:2 → RGB24 ist der bekannte Tabellenpfad (`yuv422p_rgb24_c`), jede Luma-Zeile mit ihrer
+     eigenen Chroma-Zeile. Ein Rust-Nachbau war bitgleich.
+   - Ende-zu-Ende stimmen 10 von 10 PDQ-Hashes mit der CLI überein.
+   - Es fehlt ein **MXF-Demuxer mit `read_at`**, also ohne die ganze Datei im Speicher; 2 h sind etwa 54 GB.
+     Ein fertiges Crate dafür gibt es nicht. Aufwand: **M bis L**.
+2. **Drei Fälle liefern heute stumm falsche Hashes.** Das verletzt den Vertrag „Fehler statt falscher Hash“.
+   Aufwand: **S**, sofort beheben.
+   - Matroska `PixelCrop*` [gemessen]: Die CLI beschneidet, `oxiframe-video` nicht. PDQ-Abstand im Mittel 29 bis 34 Bit.
+   - H.264-SEI „Display Orientation“ [gemessen]: Die CLI dreht, `oxiframe-video` nicht. Abstand im Mittel 126 Bit.
+   - MP4-Box `clap` [gelesen]: ffmpeg 8 beschneidet danach, der Demuxer liest sie nicht.
+3. **Billig und bitgleich (S) sind diese H.264-Fälle** (Decoder und RGB gemessen):
+   - 4:0:0 (Grau): ffmpeg liefert `yuvj420p` mit Chroma 128.
+   - 4:2:2 mit 8 Bit.
+   - 4:2:2 mit 10 Bit: auf 8 Bit runden mit `(x+2)>>2`, dann die 4:2:2-Tabelle.
+   - Interlaced (MBAFF/PAFF) und `fake-interlaced`.
+   - Drehung um 90/180/270° und Spiegelung, also reine Pixelumordnung.
+   - Ungerade Breite: die letzte Spalte wird schwarz.
+4. **Mittel (M) sind H.264 4:2:0 mit 10 Bit und ungerade Höhe.** Beide laufen in swscale über den allgemeinen
+   Skalierer mit Lanczos-Chroma-Interpolation. Das ist nachbaubar, aber mehr Code und mehr Risiko.
+   Die „nahezu gleiche“ Variante weicht im Mittel um 0,1 bis 0,5 Bit ab (höchstens 2 Bit).
+5. **HEVC später**, 4:4:4 und Exoten nein. Matroska ist im Kern robust: Spurauswahl, Cover, Untertitel,
+   Live-Cluster und Zeitversatz wurden gemessen und sind gleich zur CLI.
+
+| # | Kategorie | Befund (Kurz) | Aufwand | Risiko | Nutzen (Häufigkeit, Einschätzung) | Empfehlung |
+|---|---|---|---|---|---|---|
+| A | **XDCAM HD422 in MXF** (Hausstandard) | Decoder (gepatchtes Crate) und RGB bitgleich [gemessen]; MXF-Demux fehlt | M–L (10–15 Tage) | mittel: echte Sony-/Avid-MXF weichen von ffmpeg-MXF ab; Crate jung | sehr hoch (Hausstandard) | **Etappe 1** |
+| B | Stumm falsche Hashes (MKV PixelCrop, H.264-SEI-Drehung, MP4 `clap`) | 2 gemessen, 1 gelesen | S (≤ 1 Tag für die Ablehnung) | keines | selten, aber falsch | **Etappe 0** |
+| C | Matroska-Sonderfälle | 8 Fälle gleich [gemessen]; Lacing, ContentEncoding, ohne DefaultDuration werden abgelehnt | S–M | gering | hoch (MKV häufig) | Etappe 2 |
+| D | Drehung/Display Matrix | ffmpeg dreht automatisch, vor `scale`; ist Pixelumordnung [gemessen] | S | gering | mittel (Handyvideos), in Filmen selten | Etappe 2 |
+| E | Ungerade Breite / ungerade Höhe | Breite: Tabellenpfad, letzte Spalte 0 [gemessen]; Höhe: allgemeiner swscale-Pfad | S / M | Höhe: mittel | selten (Elephants Dream) | Breite Etappe 2, Höhe Etappe 4 |
+| F | H.264 interlaced | rust_h264 bitgleich (MBAFF, fake-interlaced, 70 JVT-Feldvektoren); kein Deinterlacing im Hashpfad | S | gering | mittel (TV-Mitschnitte, Blu-ray 1080i) | Etappe 2 |
+| G | H.264 4:2:2 8/10 Bit, Grau | Decoder und RGB bitgleich [gemessen] | S | gering | gering bis mittel (XAVC/AVC-Intra in Sendeanstalten) | Etappe 2 |
+| H | H.264 4:2:0 10 Bit (Hi10P) | Decoder bitgleich; RGB braucht den allgemeinen swscale-Pfad | M | mittel | mittel (Anime-Rips in MKV) | Etappe 4 |
+| I | 4:4:4 (H.264 High 4:4:4) | rust_h264 kann es nicht | L | hoch | sehr selten | nein |
+| J | HEVC | rust_h265 173/188 bitgleich, WASM kompiliert, nicht gemessen | L | mittel bis hoch | mittel (neuere MKV-Rips, 10 Bit) | Etappe 5 (später) |
+| K | MPEG-4 ASP, VP9, AV1, VP8, MPEG-2 außerhalb MXF | Crates vorhanden, Reife unterschiedlich | je M–L | verschieden | gering bis mittel | MPEG-2 in MKV/TS nach Etappe 1 billig; Rest später/nein |
+| L | Weitere Container (fMP4, TS, AVI, gleiche PTS) | abgelehnt mit Namen | je M | mittel | gering bis mittel | nach Bedarf |
+
+## 1. Hausstandard: XDCAM HD422 in MXF OP1a (Hauptziel)
+
+Vorgabe: MXF OP1a (SMPTE RDD 9 / ST 378), MPEG-2 Video 422P@HL, 50 Mbit/s, 1920×1080, 25i, oberes Feld zuerst,
+8 Bit, 4:2:2, BT.709; Audio 8× Mono PCM 48 kHz 24 Bit.
+
+### 1.1 Testmaterial [gemessen]
+
+`/work/study/formats/tools/mkxd.sh` baut aus `big_buck_bunny.mp4` einen Clip mit ffmpeg. Der Weg ist
+50p → `tinterlace=interleave_top`, also echte Bewegung zwischen den Halbbildern. Die Kodierung:
+`mpeg2video -pix_fmt yuv422p -profile:v 0 -level:v 2 -b:v 50M -minrate 50M -maxrate 50M -bufsize 17825792 -g 12 -bf 2
+-flags +ildct+ilme -top 1 -dc 10 -intra_vlc 1 -non_linear_quant 1 -qmax 28`, BT.709 markiert, 8 × `pcm_s24le` mono, `-f mxf`.
+
+- ffprobe meldet: `mpeg2video` Profil 4:2:2, Level 2 (High), `yuv422p`, `field_order=tt`, Zeitbasis 1/25,
+  `r_frame_rate = avg_frame_rate = 25/1`, dazu 8 Audiospuren. Erzeugt wurden `xd10.mxf` (10 s, 74 MB) und
+  `xd120.mxf` (120 s, 900 MB).
+- `non_linear_quant` verlangt in ffmpeg `-qmax 28`. Das ist ein Hinweis für spätere Testskripte.
+- **Grenze:** Das ist ffmpeg-MXF, nicht Sony-MXF. Echte XDCAM-Dateien haben andere Eigenschaften:
+  - ein System Item je Content Package (SMPTE 385M),
+  - AES3-Audioelemente,
+  - Body-Partitionen etwa alle 10 s,
+  - Index im Footer oder verteilt,
+  - eventuell ANC-Daten (ST 436).
+
+  **Eine echte Datei aus dem Bestand des Nutzers ist für die Abnahme unverzichtbar.**
+
+### 1.2 Was die CLI heute auf MXF tut [gemessen]
+
+- `oxiframe hash xd120.mxf` läuft ohne Fehler: 120 Hashes für 120 s, Zeiten 0,0 bis 119,0 s,
+  Frame 0 bis 2975 (N = 25). Wanduhr 18,8 s, CPU 25,2 s bei Last 5 bis 7. Es wurden 3000 Bilder dekodiert.
+- **Kein Deinterlacing im Hashpfad.** `src/ingest.rs` setzt keinen Deinterlace-Filter. `vf_scale` läuft mit
+  `interl:0` (im Debug-Log gesehen). Gehasht wird also das gewebte Vollbild, mit Kammartefakten bei Bewegung.
+- **Zeiten:** ffmpegs `mxfdec` setzt die PTS aus der Index Table [gelesen, `mxf_compute_ptses_fake_index`]:
+  - Das Bild an Speicherposition *x* bekommt die Anzeigeposition *x* + `TemporalOffset[x]`.
+  - `first_dts = -max(TemporalOffset)`.
+  - Zeitbasis = Edit Rate (1/25).
+
+  Gemessen beginnen die Paket-PTS mit 0, 3, 1, 2, 6, 4, 5, … und die DTS mit -1, 0, 1, …
+  `select=not(mod(n,25))` zählt die ausgegebenen Bilder in Anzeigereihenfolge, also jedes 25. Vollbild.
+  Der Timecode der Datei geht nicht in die PTS ein [gelesen]. Ein Startversatz würde ohnehin von `normalize_times` abgezogen.
+- **Kalibrierung (nur Anmerkung):** PDQ wird auf Vollbildern mit Halbbild-Kämmung berechnet.
+  - Zwei 25i-Dateien vom selben Material vergleichen sich gut.
+  - Gegen progressive oder deinterlacte Kopien desselben Inhalts (Web-Fassung) liegt der Hamming-Abstand
+    bei Bewegung vermutlich höher [vermutet, nicht gemessen].
+  - Die Schwellen in `docs/kalibrierung.md` wurden nicht auf 25i-Material geprüft.
+
+### 1.3 MPEG-2-Decoder in Rust
+
+Crates (crates.io, 15.12.2026; nur heruntergeladen und gelesen, ein Crate danach gebaut):
+
+| Crate | Version, Lizenz | Umfang | Stand | Eignung |
+|---|---|---|---|---|
+| `filmcraft-mpeg2v` | 0.9.0 (erstellt 2026-11-04, 1 Version, **kein Repo-Link**), MIT OR Apache-2.0 | 4,9 k Zeilen, `unsafe_code = "forbid"`, Abhängigkeiten `thiserror` (+ optional `rayon`) | MPEG-1/2, 4:2:2-Profil (XDCAM HD422, IMX), Feld- und Vollbilder, Field-DCT, 16×8, Dual Prime, Alternate Scan, Non-linear q, 10-Bit-DC; baut für wasm32 | **gut, nach IDCT-Tausch bitgleich (gemessen)** |
+| `oxideav-mpeg12video` | 0.0.15, MIT | 95 k Zeilen, Teil des oxideav-Ökosystems (`oxideav-core`) | Clean-room, inklusive Encoder | nicht geprüft; groß, 0.0.x |
+| `na_mpeg2_decoder` | 0.1.0, MPL-2.0 | 6 k Zeilen, mehrere Abhängigkeiten | `simple_idct` mit ffmpeg-Konstanten, also offenbar aus ffmpeg abgeleitet; Lizenzlage unklar | nicht empfohlen |
+
+**IDCT** [gelesen, gemessen]:
+- MPEG-2 schreibt keine exakte IDCT vor, nur die Genauigkeit nach IEEE 1180. Bitgleichheit verlangt deshalb
+  **ffmpegs IDCT**.
+- `ff_idctdsp_init` wählt bei 8 Bit und `idct_algo` auto im C-Pfad `ff_simple_idct_{put,add}_int16_8bit`
+  (`simple_idct_template.c`, W1..W7, ROW_SHIFT 11, COL_SHIFT 20, DC-Abkürzung je Zeile, Zwischenwerte als `int16`).
+- `-cpuflags 0` gilt in der CLI global, also auch für den Decoder. Auf `xd10` waren `-cpuflags 0` und SIMD
+  trotzdem byte-gleich [gemessen].
+
+Messung (`/work/study/formats/m2v-exp/`):
+- `filmcraft-mpeg2v` wurde in zwei Varianten gebaut: original und mit `src/idct_ff.rs`, einem Nachbau von ffmpegs
+  simple_idct, rund 100 Zeilen.
+- Vor dem Bauen wurde der Quelltext geprüft: keine Prozess-, Netz- oder Dateisystemaufrufe in `src/`,
+  `unsafe` verboten. Ausgeführt wurde mit `env -i`, `unshare -rn` und `ulimit`.
+- Verglichen wurde mit `ffmpeg -cpuflags 0 -threads 1 … -f rawvideo -pix_fmt yuv422p`:
+
+| Variante | xd10 (250 Bilder) | xd120 (3000 Bilder) |
+|---|---|---|
+| Crate original (f32-IDCT) | 12,7 Mio. von 1,04 Mrd. Bytes anders (Rundung) | – |
+| Crate mit ffmpeg-`simple_idct` | **BITGLEICH** | **BITGLEICH** (md5 gleich) |
+
+Noch zu prüfen (Etappe 1):
+- **Feldbilder und Dual Prime:** Der ffmpeg-Encoder schreibt keine Feldbilder, kein 16×8 und kein Dual Prime.
+  Das Crate enthält einen Generator für solche Ströme (`synth_tests.rs`), bisher nur mit Toleranz gegen ffmpeg verglichen.
+- **Offene GOPs am Stromanfang:** Wie verfährt ffmpeg mit führenden B-Bildern?
+- **Ein Sony-Strom.**
+
+### 1.4 RGB-Wandlung 4:2:2 [gemessen, gelesen]
+
+- Pfad in swscale: `yuv422p` → `rgb24` bei gerader Höhe ist der Sonderkonverter `yuv422p_rgb24_c`
+  (`swscale_unscaled.c`: Bedingung `!(dstH & 1)`; `yuv2rgb.c`: `YUV422FUNC`).
+- Luma-Zeile *y* nutzt Chroma-Zeile *y*; horizontal deckt ein Chroma-Paar 2 Pixel ab. Es gibt kein Dithering
+  und keine Interpolation, dieselben Tabellen wie für 4:2:0. Der Interlaced-Merker hat keinen Einfluss.
+- Gemessen mit `tools/yuvconv`: Rust, Tabellen aus `crates/oxiframe-video/src/yuv.rs`, 4:2:2 zeilenweise.
+  Bitgleich zu ffmpeg auf 30 Bildern `xd10` (BT.709, begrenzter Bereich) und 20 Bildern `p422.mp4` (BT.601).
+- Ende-zu-Ende: Ausgabe des Rust-Decoders → `yuvconv` → PDQ (über `oxiframe hash` auf RGB-Rohvideo).
+  Alle 10 Hashes und Qualitäten waren gleich der CLI-Liste von `xd10.mxf`.
+- **Farbmatrix:** Die Kette braucht dieselbe Rangfolge wie bei H.264. Werte aus dem Bitstrom
+  (`sequence_display_extension.matrix_coefficients`) gehen vor den Werten aus dem MXF-Descriptor
+  (`mxfdec` liest `ColorSpace`/`CodingEquations`, `ColorRange` aus Black/White Ref Level) [gelesen].
+- **Fehlen beide Farbangaben, rechnet swscale mit BT.601**, auch bei HD. Das ist nachzubauen, nicht zu
+  „korrigieren“. Ob Sony-XDCAM die Extension schreibt, ist ungeprüft.
+
+### 1.5 MXF-Demuxer
+
+**Crates** [gelesen]:
+- `filmcraft-mxf` 0.9.0 (MIT/Apache, 3,2 k Zeilen, ohne Abhängigkeiten, WASM): OP1a/OP-Atom, Index Tables,
+  Temporal Offsets, Frame- und Clip-Wrapping. **API über die ganze Datei als `&[u8]`**, also für 2-h-Dateien
+  (etwa 54 GB) in WASM unbrauchbar. Taugt als Lesevorlage oder als zweites Orakel in Tests.
+- `st377-1` 0.10.0 (rust-broadcast, MIT/Apache, `no_std`+`alloc`): KLV, Partitionen, Header-Metadaten.
+  Index Tables und Descriptors sind ausdrücklich **nicht** dekodiert.
+- `mxf` 0.1.2 (2017) ist veraltet. `veloster-mxf`/`veloce-mxf` (unter 100 Downloads) wurden nicht geprüft.
+
+**Empfehlung:** eigener Demuxer `mxf.rs` im Stil von `mp4.rs`/`mkv.rs`. Gelesen wird nur über `read_at`, die
+Ausgabe ist dieselbe Pakettabelle `Track`/`Sample`. Geschätzt 1000 bis 1500 Zeilen. Inhalt:
+
+1. **Run-in** (bis 64 KiB) und Header Partition Pack. Partitionen über die `FooterPartition`-Angabe oder
+   die **RIP** (Random Index Pack, optional) finden; ersatzweise Partitionen der Reihe nach ablaufen.
+2. **Header-Metadaten** der vollständigsten Partition (closed complete vor open complete und so weiter):
+   - Primer Pack für dynamische Tags,
+   - Preface → ContentStorage → Material Package → Source Clip → File Package Track mit Track Number,
+     Edit Rate und Origin,
+   - Descriptor: CDCI/MPEG Video Descriptor mit Frame Layout, Stored/Sampled/Display Size, Farbe, Field Dominance.
+3. **Index Table Segments:**
+   - Felder: IndexEditRate, IndexStartPosition, IndexDuration, EditUnitByteCount (0 = VBR), IndexSID/BodySID,
+     DeltaEntryArray, IndexEntryArray (TemporalOffset, KeyFrameOffset, Flags, StreamOffset).
+   - Segmente können in Header, Body oder Footer liegen und doppelt vorkommen.
+4. **Essence:**
+   - Frame-wrapped GC-Bildelemente (Schlüssel `06.0e.2b.34.01.02.01.01.0d.01.03.01.15.xx.xx.xx`).
+   - Ihren Dateioffset aus StreamOffset plus Body-Offset der Partition berechnen, oder die KLVs der
+     Body-Partitionen der Reihe nach lesen wie ffmpeg.
+   - Am sichersten ist beides mit Gegenprüfung.
+   - System Items, Audio (8 × PCM), ANC-Daten und KLV-Fill überspringen.
+5. **PTS** genau wie `mxf_compute_ptses_fake_index`; `avg_frame_rate` = Edit Rate. Bei MXF ohne Index Table
+   setzt ffmpeg nach dem Code keine Reorder-PTS. Das Verhalten ist nicht gemessen → zunächst
+   `unsupported:mxf_no_index`.
+6. **Ablehnen mit Namen:**
+   - Clip-Wrapping, OP-Atom, OP1b und höher, Verschlüsselung (ST 429-6),
+   - mehrere Essence Container für Video,
+   - unvollständige oder wachsende Dateien (offene Footer ohne Index),
+   - andere Bildcodecs (AVC-Intra/XAVC, DNxHD, ProRes, JPEG 2000, D-10/IMX).
+
+Fallstricke:
+- BER-Längen mit 4, 8 oder 9 Bytes.
+- KLV-Fill mit wechselnder Versionsbyte im Schlüssel.
+- Index-Segmente, die sich überlappen.
+- `IndexDuration` < Zahl der Elemente.
+- Byte-Offsets über 4 GB; 180 000 Bilder je 2 h, die Pakettabelle ist mit etwa 24 B je Paket unkritisch.
+- Body-Partitionen ohne Essence.
+- Footer ohne Header-Metadaten.
+
+**Teile/Päckchen:** XDCAM nutzt Long GOP (N = 12, M = 3). Der ffmpeg-Clip hat **offene GOPs** [gemessen:
+Keyframe-Paket mit PTS 12 bei DTS 9, danach B mit PTS 10, 11]. Teilgrenzen nur an GOPs mit `closed_gop = 1`,
+oder den Vorgänger-GOP mitdekodieren und dessen Bilder verwerfen. Der Überspring-Modus geht wie bei H.264:
+MPEG-2-B-Bilder sind nie Referenz. Im Testclip sind 66 % der Bilder B-Bilder mit 62 % der Bytes [gemessen].
+
+### 1.6 Geschwindigkeit (Schätzung, nicht in WASM gemessen)
+
+- Nativ, ein Thread, CPU-Zeit bei Last 5 bis 7, `xd10` (250 Bilder 1080i):
+  - ffmpeg `-cpuflags 0`: 1,36 s,
+  - ffmpeg SIMD: 0,89 s,
+  - Rust-Crate mit ffmpeg-IDCT: **2,97 s (11,9 ms je Bild, 2,2 × ffmpeg C)**, Spitzenspeicher 83 MB.
+- WASM, **Schätzung**: Bei H.264 war WASM (Fork mit simd128) etwa 1,5-mal so langsam wie nativ. Das Crate ist
+  skalar, also 1,5 bis 2,5 × → etwa 18 bis 30 ms je Bild.
+- Hochrechnung 2 h = 180 000 Bilder:
+
+| Modus | CPU-Zeit (Schätzung) | Fuel (bei 8,5–9·10⁹ Fuel/s wie bei H.264) |
+|---|---|---|
+| Voll | 54 bis 90 min | 3·10¹³ bis 5·10¹³ |
+| Skip | 25 bis 45 min | 1,3·10¹³ bis 2,4·10¹³ |
+
+- Dazu kommen 7200 RGB-Wandlungen plus PDQ bei 1080p (klein). Der Speicher liegt bei 100 bis 150 MiB, weil
+  4:2:2-Bilder bei 1080 Zeilen größer sind.
+- **E/A:** 2 h XDCAM sind etwa 54 GB. Im Überspring-Modus müssen B-Pakete nicht gelesen werden.
+  Bei kalter Platte (200 MB/s) dauert ein Volllauf allein für das Lesen etwa 4,5 min.
+- Optimierung später, falls nötig: simd128 in IDCT und MC wie beim H.264-Fork.
+
+### 1.7 Aufwand, Risiko
+
+- Aufwand gesamt **10 bis 15 Arbeitstage**: Demuxer 5 bis 7, Decoder-Einbindung und Vendoring 2 bis 3,
+  Tests und Doku 3 bis 5.
+- Risiken:
+  - (1) Echte MXF-Varianten (Sony, Avid, Harmonic) brechen den Demuxer. Gegenmittel: echte Dateien früh,
+    sonst Ablehnung mit Namen.
+  - (2) Das Crate ist sehr jung (eine Version, kein Repo-Link, Herkunft unklar). Gegenmittel: unter
+    `third_party/` vendoren wie `rust_h264`, mit ORIGIN.md, eigenem Review und eigenen Tests.
+  - (3) Der IDCT-Nachbau stammt aus ffmpeg (LGPL-2.1+), wie schon `yuv.rs`. Lizenzvermerk nötig.
+  - (4) Wie ffmpeg defekte Ströme verdeckt, ist nicht nachgebaut; die Kette meldet `decode:`.
+
+## 2. Stumm falsche Hashes (sofort)
+
+| Fall | Befund | Beleg |
+|---|---|---|
+| Matroska `PixelCropTop/Bottom/Left/Right` | ffmpeg 8 exportiert sie als `AV_PKT_DATA_FRAME_CROPPING`. Die CLI fügt per Default (`apply_cropping=all`) einen `crop`-Filter vor `scale` ein. `mkv.rs` ignoriert die Elemente | [gemessen] `cropb.mkv` (unten 8): CLI 640×352, `oxiframe-video` 640×360, Abstand im Mittel 29,1 Bit, alle 192 Bilder anders; `cropt.mkv` (oben 10): Mittel 33,8. CLI = physisch beschnittener Clip (0 Bit) |
+| H.264-SEI Display Orientation (Typ 47) | Der Decoder hängt eine Display Matrix an das Bild; die CLI dreht danach (`ffmpeg_filter.c`: Matrix aus den Frame-Side-Data, bei Wechsel neuer Filtergraph). Die Kette ignoriert die SEI | [gemessen] `sei90.mp4` (`h264_metadata=display_orientation=insert:rotate=90`): CLI = `transpose=cclock` (0 Bit), `oxiframe-video` liefert ungedreht (Mittel 125,5 Bit, kein Fehler) |
+| MP4/MOV `clap` (Clean Aperture) | `mov_read_clap` legt ebenfalls `FRAME_CROPPING` an [gelesen]; `mp4.rs` liest `clap` nicht | nicht gemessen |
+
+- **Rundung beim Container-Beschnitt** [gemessen, gelesen]: Der `crop`-Filter rundet ohne `exact` x, y, w und h
+  auf das Chroma-Raster ab (4:2:0: gerade). Beispiel: `PixelCropTop=5` ergibt 354 statt 355 Zeilen.
+- **Sofortmaßnahme (Etappe 0):** Alle drei Fälle mit `unsupported:container_crop` bzw. `unsupported:rotation`
+  ablehnen, also SEI 47 im ersten Zugriff jedes Pakets prüfen. Erst in Etappe 2 nachbauen.
+
+## 3. Ungerade Bildgrößen
+
+Ursache heute: `check_sps` lehnt ungerade Ausgabegrößen ab, und `YuvToRgb::convert` verlangt gerade Maße.
+In H.264 4:2:0 entsteht eine ungerade Größe nur über den Container-Beschnitt, denn die SPS-Crop-Einheit ist 2.
+Beispiel Elephants Dream: SPS 720×406, MOV 720×405.
+
+Verhalten von swscale (ffmpeg 8.1.2) [gelesen, gemessen mit `odd_*.mp4`, `stsd` gepatcht]:
+
+| Fall | Pfad | Ergebnis | Nachbau |
+|---|---|---|---|
+| Breite ungerade, Höhe gerade (639×360) | Tabellenpfad `yuv2rgb_c_24_rgb` (Bedingung prüft nur `dstH & 1`) | die letzte Spalte bleibt **schwarz (0,0,0)**, sonst wie gehabt. Mit `yuvconv` bitgleich [gemessen, 20 Bilder]. Die Spalte wird von swscale nie geschrieben; dass sie 0 ist, kommt vom frischen Puffer. Deterministisch in 2 Läufen × 30 Bildern | **S** |
+| Höhe ungerade (640×359, 639×359) | allgemeiner Skalierer: Luma 1:1 (Filtergröße 1), Chroma vertikal von 180 auf 359 Zeilen mit **Lanczos** interpoliert; bei ungerader Breite zusätzlich `SWS_FULL_CHR_H_INT` („Forcing full internal H chroma due to odd output size“, `utils.c`) | „Tabellenpfad auf 360 Zeilen, dann beschneiden“ ist **nicht** bitgleich: 77 770 von 689 280 Bytes anders, 311 Zeilen betroffen | **M** |
+
+Abweichung der Näherung „Tabellenpfad + beschneiden“ in PDQ, 192 Bilder [gemessen]:
+640×359 im Mittel 0,10 Bit (höchstens 2); 639×360 0,27 (höchstens 2); 639×359 0,49 (höchstens 2).
+
+Für die ungerade Höhe ist ein Nachbau des allgemeinen Pfads nötig:
+- `initFilter` (Lanczos, Phasen, Randbehandlung),
+- vertikaler Skalierer (`vscale.c`),
+- `yuv2rgb24_X_c` bzw. `_full_X_c`.
+
+Die Koeffizienten berechnet ffmpeg in `double` (sin/cos). Bei 2:1-Upsampling gibt es nur zwei Phasen, die Tabelle
+lässt sich also je Fall festlegen und aus ffmpeg-Läufen prüfen. Damit entfällt das Risiko, dass libm in WASM anders
+rundet. Aufwand **M (4 bis 6 Tage)**, Nutzen gering. Empfehlung: Breite in Etappe 2, Höhe in Etappe 4.
+
+## 4. Drehung und Display Matrix
+
+[gelesen: `fftools/ffmpeg_filter.c`, `get_rotation`; gemessen: `rot90/180/270`, `hflip`, `rot90h`]
+
+- Die CLI hat `autorotate` an (Default). `ingest.rs` setzt nichts dagegen.
+- Vor den Nutzerfilter (`select,scale`) setzt ffmpeg in dieser Reihenfolge:
+  `crop` (Container-Beschnitt), dann `transpose`, `hflip` oder `vflip`.
+  Die Matrix kommt aus den Frame-Side-Data: MP4 `tkhd` über die Stream-Side-Data, H.264-SEI je Bild.
+- Abbildung nach `theta = -round(av_display_rotation_get)`:
+  - 90 → `transpose=cclock_flip` bei m[3] > 0, sonst `clock`;
+  - 180 → `hflip` bei m[0] < 0, `vflip` bei m[4] < 0;
+  - 270 → `transpose=clock_flip` bei m[3] < 0, sonst `cclock`;
+  - 0 mit m[4] < 0 → `vflip`;
+  - andere Winkel → `rotate` mit Interpolation → **ablehnen**.
+- Gemessen ist jeder Fall **gleich einem physisch per YUV gedrehten Clip** (0 Bit über 192 Bilder), auch Drehung
+  plus Spiegelung (`clock_flip`).
+- Bei geraden Maßen ist die YUV-Umordnung gleich der Umordnung der RGB-Pixel. 2×2-Chromablöcke bleiben dabei
+  2×2-Blöcke, und die Tabellenwandlung ist pixelweise [gelesen, logisch]. Die Kette kann also nach `yuv→rgb`
+  drehen; dann ist die Breite für PDQ die alte Höhe.
+- Wechselt die Matrix mitten im Strom (SEI), baut ffmpeg den Filtergraph neu. Der Nachbau muss je Bild drehen
+  oder bei Wechsel ablehnen.
+- Aufwand **S (1 bis 2 Tage)**, mit Tests für alle 8 Matrizen und die SEI. Nutzen in Spielfilmen gering, bei
+  Handyvideos hoch.
+
+## 5. Interlaced H.264 (PAFF, MBAFF, Feldcodierung)
+
+- **Decoder:** Laut `logs/conf-rust_h264.tsv` sind alle Feld-, PAFF- und MBAFF-Vektoren der JVT-Suite bitgleich
+  (unter anderem CVPA1, CAMA*, CVFI*, camp_mot_fld/mbaff/picaff, Sharp_MP_Field/PAFF, CAPAMA3, 70 Vektoren) [gelesen].
+- Neu gemessen ist `rust_h264` 0.6.1 bitgleich zu ffmpeg `-cpuflags 0` auf zwei Clips:
+  - `ilace.mp4`: x264 `+ildct+ilme`, TFF, also MBAFF;
+  - `fakeil.mp4`: x264 `fake-interlaced`, also `frame_mbs_only=0`, aber progressive Bilder. So ist Blu-ray
+    1080p25 oft kodiert.
+- **Hashpfad:** Es gibt kein Deinterlacing (`ingest.rs`, `vf_scale interl:0`). Die RGB-Wandlung hängt nicht am
+  Interlaced-Merker: direkt gewandelt ist gleich über Rohvideo ohne Merker gewandelt [gemessen, 20 Bilder].
+- Zu ändern:
+  - die Prüfung `frame_mbs_only_flag` in `check_sps`;
+  - Matroska `FlagInterlaced` nicht mehr ablehnen;
+  - die SPS-Crop-Einheit in Y ist bei Feldcodierung 4. Das prüft `rust_h264` bereits.
+- **Offen:** Zwei Felder in getrennten Paketen (MPEG-TS) — in MP4/MKV liegt je Paket ein Vollbild.
+  Ungepaarte Felder am Stromende. Der Überspring-Modus mit nicht-referenzierten Feldern.
+- Aufwand **S (1 bis 2 Tage)**, Risiko gering. Nutzen: TV-Mitschnitte und Blu-ray-Remuxe (1080i) in MKV.
+
+## 6. H.264 mit 10 Bit, 4:2:2, 4:4:4, Grau
+
+| Format | rust_h264 | ffmpeg-Pfad nach rgb24 | bitgleich nachbaubar? | Aufwand |
+|---|---|---|---|---|
+| 4:0:0 (Grau) | ja: Ausgabe 4:2:0, U/V = 128 | ffmpeg liefert ebenfalls `yuvj420p` mit U/V = 128 [gemessen]; Bereich aus der VUI (x264 setzt full) | **ja**, Tabellenpfad, bitgleich gemessen (`gray.mp4`) | S |
+| 4:2:2 8 Bit | ja (Hi422-Vektoren und `p422.mp4` bitgleich) | `yuv422p_rgb24_c` | **ja**, gemessen | S |
+| 4:2:2 10 Bit | ja (PPH422I*, Hi422FR*, `p422_10.mp4` bitgleich) | allgemeiner Pfad, im Ergebnis gleich „auf 8 Bit runden mit `min(255,(x+2)>>2)`, dann 4:2:2-Tabelle“ | **ja**, gemessen mit `yuvconv round` (0 von 13,8 Mio. Bytes anders; Abschneiden `>>2`: 9,2 Mio. anders) | S |
+| 4:2:0 10 Bit (High10, Hi10P) | ja (PPH10I*, `p10.mp4` bitgleich) | allgemeiner Pfad mit vertikaler Lanczos-Chroma-Interpolation | ja, mit Nachbau wie in Abschnitt 3 | M |
+| 4:4:4 (High 4:4:4 Predictive) | **nein** (`Unsupported("4:4:4 chroma")`) | volle Chroma, `SWS_FULL_CHR_H_INT` erzwungen | Decoder fehlt | L |
+| 9/12/14 Bit | nein | – | – | – |
+
+- Die 4:2:2-10-Bit-Gleichheit gilt für 20 Bilder und 192 PDQ-Hashes eines Clips. Vor dem Einbau ist der
+  swscale-Pfad im Quelltext zu belegen.
+- „Nahezu gleich“ als Rückfall [gemessen, PDQ-Abstand gegen die CLI über 192 Bilder]:
+  - 4:2:0 10 Bit mit „10→8 ohne Dither, dann Tabellenpfad“: im Mittel 0,20 Bit, höchstens 2, 173 von 192 gleich.
+  - 4:4:4 mit „nach 4:2:0, dann Tabellenpfad“: im Mittel 0,46, höchstens 2.
+
+  Für die Suche wäre das brauchbar, verletzt aber das Prinzip „bitgleich oder Fehler“. **Nur als ausdrücklich
+  gekennzeichnete Option** (eigener Modus mit eigenem Feld in der Antwort), nicht als Default.
+- Nutzen:
+  - Hi10P: häufig bei Anime-Rips in MKV (2011 bis etwa 2020).
+  - 4:2:2 10 Bit: XAVC/AVC-Intra in Sendeanstalten, dort meist in MXF, also mit Etappe 1 kombinierbar.
+  - 4:4:4: sehr selten.
+
+## 7. HEVC
+
+- Stand [gelesen, `docs/studie-rust-decoder.md`]: `rust_h265` 0.4.1 ist auf 173 von 188 FATE-Vektoren bitgleich.
+  Abweichungen:
+  - 4:2:2/RExt abgelehnt;
+  - 4 Sonderfälle ungeklärt;
+  - 4 Fälle mit anderer Bildzahl (Ausgabe nicht auszugebender Bilder);
+  - `TSKIP_A_MS_2` falsch (14 von 17 Bildern).
+- Ein echter Clip (`reenc.mkv`, 320×180) war bitgleich. WASM kompiliert (0,9 MB), wurde **aber nie ausgeführt**.
+  Tempo nur auf einem Mini-Clip gemessen; die README nennt 1,5 bis 1,6 × ffmpeg.
+- Nötig wären:
+  - Demux: MP4 `hvc1`/`hev1` mit `hvcC`, Matroska `V_MPEGH/ISO/HEVC`. Ausgabe als NAL-Länge plus Parametersätze
+    aus `hvcC`-Arrays.
+  - Für 10 Bit (Main10, der Regelfall bei HEVC-Rips) der allgemeine swscale-Pfad aus Abschnitt 6 (4:2:0 10 Bit).
+  - Eigene Prüfungen für Bildzahl und Ausgabelogik.
+- Aufwand **L (3 bis 4 Wochen)**. Risiko mittel bis hoch, wegen der Bildzahl-Abweichungen (falsche Zahl heißt
+  falsches *n*) und des ungemessenen WASM-Tempos.
+- Empfehlung: **später** (Etappe 5), erst wenn MKV-HEVC beim Nutzer belegt ist.
+
+## 8. Weitere Codecs und Container (nur gelesen und recherchiert)
+
+| Codec/Container | Vorkommen in Filmdateien (Einschätzung) | Rust-Decoder (crates.io 12/2026) | Bitgleichheit | Empfehlung |
+|---|---|---|---|---|
+| MPEG-2 in MKV/MPEG-PS/TS (DVD-Rips, DVB) | mittel bei älteren Beständen | nach Etappe 1 vorhanden | ja (gleiche IDCT) | nach Etappe 1 billig: nur Demux (MKV `V_MPEG2` S, TS/PS M) |
+| MPEG-4 ASP (XviD/DivX) in AVI | alte Rips (2000 bis 2010) | `oxideav-mpeg4video` 0.1.12 (MIT, ungeprüft) | **kein exakter Standard-IDCT**; ffmpeg wählt bei XviD-Strömen die XviD-IDCT, sonst simple_idct [gelesen: `idct_algo`-Auswahl]; dazu Quarterpel, GMC und packed B-Frames im AVI | später, L |
+| VP9 (WebM) | Web-Downloads | `filmcraft-vp9`, `fabric_vp9`, `vp9-mt` (ungeprüft) | Dekodieren ist normativ exakt; Decoder-Reife offen | später |
+| AV1 | neue Web-Rips | `rav1d` (Port von dav1d; ffmpeg nutzt hier libdav1d, `--enable-libdav1d`) | normativ exakt; `rav1d` ohne Assembler für WASM nicht geprüft | später |
+| VP8 | selten | `oxideav-vp8` ist laut Beschreibung ein „Gerüst“ | – | nein |
+| 4:4:4, ProRes, DNxHD | Schnittzwischenformate | – | – | nein |
+
+Container:
+- **MPEG-TS/M2TS** (Blu-ray, DVB): Crates wie `mpeg2ts-reader` und `filmcraft-mpegts` gibt es. Schwer sind die
+  PTS-Semantik von ffmpeg (Wrap um 2³³, Startzeit, Felder in getrennten PES) und die avg/r-Bildrate.
+  Aufwand **M bis L**.
+- **AVI:** Aufwand M; Bildrate und B-Frame-Sonderfälle (`avg = 600/1`, siehe `ingest.rs`).
+- **Fragmentiertes MP4:** M; braucht `moof`/`traf`/`trun`/`tfdt`. Reine Live-Fragmente kommen in Filmen selten vor.
+
+## 9. Audio und andere Ströme [gemessen]
+
+Die Kette wählt wie die CLI (`-map 0:v:0`) den **ersten Videostrom**, nicht den „besten“. Audio, Untertitel und
+Anhänge sind egal. `unsupported:no_video` meint nur Dateien ganz ohne Videostrom (z. B. reines AAC, so in `tests/robust.rs`).
+
+Gemessen, CLI gegen `oxiframe-video` (sph 1):
+
+| Datei | Ströme | Ergebnis |
+|---|---|---|
+| `audio_first.mkv` | AAC, H.264 | gleich |
+| `sub_first.mkv` | SRT, H.264 | gleich |
+| `two_video.mkv` | H.264, H.264, AAC | gleich (erste Videospur) |
+| `two_video_422first.mkv` | H.264 4:2:2, H.264 4:2:0 | Kette: `unsupported:pix_fmt` (richtig: Spur 0 wäre 4:2:2); kein falscher Hash |
+| `cover_att.mkv` | H.264 + PNG-Anhang (ffmpeg: Videostrom mit `attached_pic`, Index 1) | gleich |
+| `cover_first.mp4` | H.264 + PNG-Cover (`covr`) | gleich (der Muxer schreibt das Cover als Strom 1) |
+| `xd10.mxf` | MPEG-2 + 8 × PCM | CLI gleich zum Rust-Nachbau (Abschnitt 1) |
+
+**Offen** [vermutet]: Ein MP4, in dem `udta/covr` vor dem Video-`trak` steht, könnte bei ffmpeg das Cover zu
+`v:0` machen, während `mp4.rs` den ersten `vide`-trak nimmt. Ein Testfall fehlt; ffmpeg selbst schreibt
+diese Reihenfolge nicht.
+
+## 10. Matroska-Sonderfälle (eigener Demuxer `mkv.rs`)
+
+| Fall | Stand | Beleg | Maßnahme |
+|---|---|---|---|
+| Cluster/Segment unbekannter Größe (Live) | unterstützt | `live.mkv` (`-live 1`) gleich [gemessen] | – |
+| SimpleBlock und BlockGroup | unterstützt | Code, Tests im Repo [gelesen] | – |
+| Lacing im Videostrom | `unsupported:lacing` | Code | bleibt (bei Video praktisch nie) |
+| ContentEncoding (Header-Stripping, zlib) | `unsupported:content_encoding` | Code; mkvmerge nicht installiert, Fall nicht erzeugt | Header-Stripping (ContentCompAlgo 3) nachbauen: S; ältere mkvmerge-Dateien [vermutet: Default zeitweise bei manchen Spurtypen, unsicher] |
+| Mehrere Video-, Audio-, Untertitelspuren, Anhänge | erste Videospur wie `-map 0:v:0` | Abschnitt 9 [gemessen] | – |
+| `PixelCrop*` | **ignoriert → falscher Hash** | Abschnitt 2 [gemessen] | Etappe 0 ablehnen, Etappe 2 nachbauen |
+| `FlagInterlaced` | abgelehnt | Code | mit Abschnitt 5 freigeben |
+| Projection | abgelehnt | Code | bleibt |
+| Ordered Chapters, Segment-Links, Editions | wird ignoriert; ffmpeg spielt nach Code auch nur die Datei selbst [vermutet] | nicht gemessen | Testclip mit mkvmerge nötig |
+| CodecPrivate fehlt (In-Band-SPS) | `invalid:CodecPrivate (avcC) fehlt` | Code | Parametersätze im Strom zulassen: S bis M |
+| Ohne DefaultDuration | `unsupported:no_default_duration` | Code | ffprobes `r_frame_rate`-Schätzung nachbauen: M, eher ablehnen lassen |
+| Zeitversatz (Start 5 s) | gleich | `offset5.mkv` [gemessen] | – |
+| Negative oder ungeordnete Zeitstempel, gleiche PTS | ungeordnete erlaubt (Sortierung nach PTS), gleiche abgelehnt | Code, Test `jitter.mp4` | siehe Abschnitt 11 |
+| Codecs in MKV | nur `V_MPEG4/ISO/AVC` | Code | MPEG-2 nach Etappe 1, HEVC Etappe 5 |
+
+Häufigkeit der Codecs in MKV allgemein (Einschätzung, **für den Bestand des Nutzers unbekannt**):
+- H.264 8 Bit 4:2:0 dominiert, darunter auch interlaced und fake-interlaced bei TV- und Blu-ray-Quellen;
+- dann HEVC 8/10 Bit (neuere Rips);
+- H.264 10 Bit (Anime);
+- VP9/AV1 (Web);
+- MPEG-4 ASP (alte Rips);
+- MPEG-2 (DVD/DVB-Remuxe).
+
+Eine Zählung im Bestand mit `ffprobe -show_entries stream=codec_name,profile,pix_fmt,field_order` wäre die
+billigste Entscheidungshilfe.
+
+## 11. Weitere Container-Fälle
+
+- **Gleiche PTS** (`pts_not_monotonic`): ffmpeg nimmt `best_effort_timestamp` (`guess_correct_pts`) und wechselt
+  bei fehlerhaften PTS auf DTS.
+  - Offen, nicht gemessen: Hängt das bei Frame-Threading (die CLI setzt `-threads` nicht) an der Kernzahl?
+  - Vor einem Nachbau messen: `ffmpeg -threads 1` gegen Default auf `jitter.mp4`, Vergleich der
+    `-stats_enc_pre`-Zeiten. Aufwand M, Nutzen gering.
+- **Fragmentiertes MP4, MPEG-TS, AVI:** siehe Abschnitt 8; heute mit Namen abgelehnt (`fragmented_mp4`, `container`).
+- **WebM:** derselbe Demuxer wie Matroska; Inhalt fast immer VP8/VP9/AV1 → `unsupported:codec`.
+
+## 12. Messwerkzeuge und Material (`/work/study/formats/`)
+
+- `clips/`: Testclips aus `tears_of_steel` (Ausschnitt 640×360, 8 s) und `big_buck_bunny` (XDCAM-artig).
+  Dazu `tools/mkxd.sh` (XDCAM HD422 MXF) und `tools/patchdims.sh` (`stsd`-Maße patchen).
+- `tools/hash.sh` (CLI) und `tools/pdqdist.sh` (Hamming-Abstand je Bild zweier JSON-Listen, Shell und jq).
+- `tools/yuvconv/`: Rust, YUV → RGB24 mit den Tabellen aus `yuv.rs`. Modi: 4:2:0 oder 4:2:2, ungerade Breite,
+  10 Bit gerundet oder abgeschnitten.
+- `m2v-exp/`: `filmcraft-mpeg2v` original und mit ffmpeg-IDCT (`ffidct/src/idct_ff.rs`), Treiber `drv-*`.
+- `crates/`: heruntergeladene Crates (nur gelesen; gebaut wurde nur `filmcraft-mpeg2v`).
+  `ffmpeg-src/`: ffmpeg 8.1.2 (nur gelesen).
+
+## 13. Empfohlene Reihenfolge (Etappen)
+
+Jede Etappe ist ein abgeschlossenes Paket für einen Entwicklungs-Agenten. Gemeinsame Regeln für jede Etappe:
+- Referenz ist `oxiframe hash`.
+- Vergleich als Textvergleich der ganzen JSON-Liste, nativ und WASM (wasmtime, `scripts/wasmrun`),
+  jeweils voll, skip und in Teilen.
+- Neues Unbekanntes wird mit `unsupported:<name>` abgelehnt.
+- Tests erzeugen Clips zur Laufzeit mit ffmpeg wie in `tests/video_pipeline.rs`.
+- `cargo test`, `clippy` und die robust-/Fuzz-Tests bleiben grün; Doku in `docs/wasm-video.md`.
+
+### Etappe 0 — Stumme Fehlhashes schließen (S, 0,5 bis 1 Tag)
+
+- Lieferumfang:
+  - `mkv.rs`: `PixelCrop*` lesen; ungleich 0 → `unsupported:container_crop`.
+  - `mp4.rs`: `clap` lesen; nicht neutral → `unsupported:container_crop`.
+  - `pipeline.rs`: SEI-NAL (Typ 6) nach payloadType 47 durchsuchen; vorhanden und nicht aufgehoben →
+    `unsupported:rotation`. Im Überspring-Modus auch bei übersprungenen Paketen prüfen.
+- Abnahme:
+  - Die Clips `cropb.mkv`, `cropt.mkv` (Element per Patch) und `sei90.mp4` liefern den benannten Fehler.
+  - Ein `clap`-Clip, wenn erzeugbar (ffmpeg-Muxer prüfen), sonst ein Byte-Patch-Test.
+  - Alle bisherigen 76 Vergleiche sind weiter gleich.
+
+### Etappe 1 — Hausstandard XDCAM HD422 / MXF OP1a (M bis L, 10 bis 15 Tage)
+
+- Lieferumfang:
+  1. `crates/oxiframe-video/src/mxf.rs`: Demuxer nach Abschnitt 1.5, nur `read_at`.
+     Erkennung in `demux::open` am Partition-Pack-Schlüssel `06 0e 2b 34 02 05 01 01 0d 01 02 01 01`,
+     auch nach einem Run-in.
+  2. `third_party/filmcraft-mpeg2v/`: vendoriert, mit ORIGIN.md und Patch
+     (`idct_ff.rs` = ffmpeg `simple_idct` 8 Bit, Lizenzvermerk LGPL-Herkunft wie `yuv.rs`).
+     Eigenes Review; `rayon` aus; Speicherverhalten bei 3000+ Bildern prüfen.
+  3. `pipeline.rs` codec-neutral machen (Trait „Decoder“: Pakete rein, Bilder mit Meta raus;
+     Nicht-Referenz-Erkennung je Codec).
+  4. `yuv.rs` um 4:2:2 erweitern (zeilenweise Chroma, Abschnitt 1.4).
+  5. Farbquelle: Bitstrom vor MXF-Descriptor, sonst BT.601 wie swscale.
+  6. Teile an `closed_gop` oder mit Vorlauf-GOP.
+  7. Überspring-Modus: B-Bilder ohne Lesen ihres Inhalts überspringen.
+- Abnahme:
+  - **Bitgleiche JSON-Liste** (nativ und WASM; voll, skip und 4 Teile) für:
+    - `mkxd.sh`-Clips von 10 s und 120 s;
+    - Varianten mit `-g 1` (nur I-Bilder), `-bf 0`, geschlossenem GOP (`-flags +cgop`), BFF (`-top 0`);
+    - ohne Farbangabe;
+    - mit 2 s langen Body-Partitionen, falls der ffmpeg-Muxer das kann.
+  - Dazu **mindestens eine echte XDCAM-HD422-Datei** aus dem Bestand: kurzer Ausschnitt und ganze Länge.
+  - Feld- und Dual-Prime-Ströme aus dem Generator des Crates: bitgleich zu ffmpeg (YUV).
+  - Messwerte Fuel, CPU und Speicher für 10 min 1080i in WASM und eine Hochrechnung auf 2 h.
+  - Benannte Fehler für: Clip-Wrapping, OP-Atom, MXF ohne Index, andere Bildcodecs in MXF.
+  - Fuzz: 200 verstümmelte MXF ohne Panik.
+
+### Etappe 2 — Matroska-/Container-Robustheit und billige H.264-Fälle (S je Punkt, zusammen 5 bis 7 Tage)
+
+- Lieferumfang:
+  - Container-Beschnitt nachbauen (MKV `PixelCrop*`, MP4 `clap`) mit der Rundung des `crop`-Filters.
+  - Drehung und Spiegelung (Abschnitt 4; tkhd und SEI, Wechsel im Strom ablehnen).
+  - H.264 interlaced und `fake-interlaced` freigeben (Abschnitt 5), MKV `FlagInterlaced` freigeben.
+  - H.264 Grau, 4:2:2 8 Bit, 4:2:2 10 Bit (gerundet).
+  - Ungerade Breite (letzte Spalte 0).
+  - MKV Header-Stripping (ContentCompAlgo 3).
+  - In-Band-Parametersätze ohne avcC.
+- Abnahme:
+  - Bitgleich auf den Clips aus Abschnitt 2 bis 6 (`ilace`, `fakeil`, `gray`, `p422`, `p422_10`, `rot*`,
+    `hflip`, `sei90`, `cropb`/`cropt`/`cropt5`, `odd_639x360`), je MP4 und MKV.
+  - JVT-Feldvektoren über einen Annex-B-Testpfad.
+  - Bei mkvmerge: Header-Stripping-Clip und Ordered Chapters (dort benannte Ablehnung oder Gleichheit belegen).
+
+### Etappe 3 — MPEG-2 außerhalb von MXF (S bis M, 3 bis 5 Tage, nur bei Bedarf)
+
+- MKV `V_MPEG2`. Optional MPEG-PS (VOB) und MPEG-TS, wenn der Bestand das zeigt.
+- Abnahme: wie Etappe 1 mit DVD-artigen Clips (720×576i, 4:2:0, 25i).
+
+### Etappe 4 — allgemeiner swscale-Pfad: 4:2:0 10 Bit und ungerade Höhe (M, 5 bis 8 Tage)
+
+- Nachbau von `initFilter`, Lanczos-Phasen (festgelegt und gegen ffmpeg geprüft), `vscale` und
+  `yuv2rgb24_X`/`_full_X` für genau die nötigen Fälle.
+- Abnahme:
+  - RGB byte-gleich zu ffmpeg auf `p10`, `odd_640x359` und `odd_639x359`, je 50 Bilder.
+  - Elephants Dream (720×405) und ein Hi10P-MKV als JSON bitgleich.
+- Optional der gekennzeichnete „Nah“-Modus (Abschnitt 6), nur auf ausdrücklichen Wunsch.
+
+### Etappe 5 — HEVC (L, 3 bis 4 Wochen, später)
+
+- Voraussetzung: Etappe 4 (wegen Main10) und ein Nachweis, dass HEVC im Bestand vorkommt.
+- Vorher: WASM-Tempo von `rust_h265` auf 1080p messen; die 15 FATE-Abweichungen klären, besonders die Bildzahl.
+- Abnahme: bitgleich auf einem HEVC-8-Bit- und einem HEVC-10-Bit-MKV (je 10 min), FATE-Liste ohne neue Abweichung.
+
+Nicht empfohlen (derzeit): 4:4:4, ProRes/DNxHD, VP8, MPEG-4 ASP/AVI, VP9/AV1. Neu prüfen, wenn eine
+Bestandszählung sie zeigt.
+
+## 14. Nicht geklärt
+
+- Wie sich echte Sony-/Avid-XDCAM-MXF verhält. Gemessen wurde nur ffmpeg-MXF. Zu prüfen: System Item,
+  AES3-Audio, Partitionierung, Index-Lage, Farbangaben, offene oder geschlossene GOPs.
+- Feldbilder, 16×8 und Dual Prime: bitgleich mit ffmpeg-IDCT? Die ffmpeg-Encoder erzeugen sie nicht;
+  der Generator des Crates ist nur gelesen.
+- Wie ffmpeg führende B-Bilder offener GOPs am Dateianfang und MXF ohne Index Table behandelt.
+- WASM-Tempo von MPEG-2 (nur hochgerechnet) und HEVC (nie ausgeführt).
+- `guess_correct_pts` bei gleichen PTS und seine mögliche Abhängigkeit von Frame-Threads.
+- Matroska Ordered Chapters, Segment-Links und Header-Stripping (kein mkvmerge vorhanden).
+- MP4-Cover vor dem Video-`trak`; `clap` in der Praxis.
+- Die Codec-Häufigkeiten im Bestand des Nutzers.
