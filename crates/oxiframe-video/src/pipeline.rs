@@ -3,15 +3,20 @@
 //! `-fps_mode passthrough`), `N = trunc(seconds_per_hash · Bildrate)` mit der Bildrate wie
 //! ffprobes `avg_frame_rate` (bei `avg > 2·r` gilt `r_frame_rate`), Zeit = PTS des Frames
 //! (`pts · time_base`), dann `normalize_times` wie in der CLI.
+//!
+//! Die Pipeline ist codec-neutral: sie kennt nur Pakete (`Track`/`Sample`) und dekodierte Bilder
+//! ([`crate::decoder::Decoded`]). H.264 und MPEG-2 stecken hinter [`PacketDecoder`]; die Wahl trifft
+//! [`codec_of`].
 
 use oxiframe_core::hash::FrameHash;
-use rust_h264::decoder::{ChromaFormat, Frame, OrderedDecoder};
-use rust_h264::nal::{NalUnit, NalUnitType, parse_avcc, parse_avcc_config};
+use rust_h264::nal::{NalUnit, parse_avcc_config};
 
 use crate::VideoError;
+use crate::decoder::{Decoded, H264Decoder, Output, PacketDecoder};
 use crate::demux::{self, DISCARD, Track};
-use crate::source::{ByteSource, read_exact_at};
-use crate::yuv::{ColorMatrix, YuvToRgb};
+use crate::mpeg2::{self, Mpeg2Decoder};
+use crate::source::ByteSource;
+use crate::yuv::{ColorMatrix, Subsampling, YuvToRgb};
 
 /// Wie viel dekodiert wird.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -117,14 +122,33 @@ fn frame_rate(track: &Track) -> Option<f64> {
     }
 }
 
-/// Geprüfte Stromparameter aus der ersten SPS.
+/// Bildcodec eines Stroms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    H264,
+    Mpeg2,
+}
+
+/// Codec des Tracks. **Vorläufig:** der Demuxer-`Track` hat noch kein Codec-Feld; mit `avcC` gilt
+/// H.264, ohne MPEG-2 (so liefert `mxf.rs` einen MPEG-2-Track: leeres `avcc`). Sobald `Track` ein
+/// Codec-Feld hat, hier ersetzen.
+pub fn codec_of(track: &Track) -> Codec {
+    if track.avcc.is_empty() {
+        Codec::Mpeg2
+    } else {
+        Codec::H264
+    }
+}
+
+/// Geprüfte Stromparameter (aus der ersten SPS bzw. dem ersten Sequenzkopf).
 struct StreamFormat {
-    /// Größe nach dem Beschnitt der SPS (so liefert `rust_h264` die Bilder).
+    /// Größe, wie der Dekoder die Bilder liefert (H.264: nach dem Beschnitt der SPS).
     decoded_width: u32,
     decoded_height: u32,
     /// Größe der Ausgabe (nach dem Container-Beschnitt, siehe [`output_size`]).
     width: u32,
     height: u32,
+    subsampling: Subsampling,
     matrix: ColorMatrix,
     full_range: bool,
 }
@@ -179,22 +203,7 @@ fn check_sps(nal: &NalUnit, track: &Track) -> Result<StreamFormat, VideoError> {
     }
     let (decoded_width, decoded_height) = (sps.width(), sps.height());
     let (width, height) = output_size((decoded_width, decoded_height), track.dims);
-    if width < oxiframe_core::pdq::MIN_DIM
-        || height < oxiframe_core::pdq::MIN_DIM
-        || width > 16384
-        || height > 16384
-    {
-        return Err(VideoError::unsupported(
-            "size",
-            &format!("{width}x{height}"),
-        ));
-    }
-    if width % 2 != 0 || height % 2 != 0 {
-        return Err(VideoError::unsupported(
-            "odd_size",
-            &format!("{width}x{height}"),
-        ));
-    }
+    check_dims(width, height)?;
     // Farbangaben: SPS (VUI) vor Container, wie libavcodec (die VUI überschreibt die Werte des
     // Containers nur, wenn sie welche enthält; „unbekannt“ = 2 gilt hier als „keine Angabe“).
     let matrix_code = if sps.matrix_coefficients != 2 {
@@ -206,6 +215,7 @@ fn check_sps(nal: &NalUnit, track: &Track) -> Result<StreamFormat, VideoError> {
         .ok_or_else(|| VideoError::unsupported("color_matrix", &matrix_code.to_string()))?;
     let full_range = sps.video_full_range_flag || track.color.full_range == Some(true);
     Ok(StreamFormat {
+        subsampling: Subsampling::Yuv420,
         decoded_width,
         decoded_height,
         width,
@@ -215,24 +225,90 @@ fn check_sps(nal: &NalUnit, track: &Track) -> Result<StreamFormat, VideoError> {
     })
 }
 
+/// Größenprüfung der Ausgabe (gilt für alle Codecs).
+fn check_dims(width: u32, height: u32) -> Result<(), VideoError> {
+    if width < oxiframe_core::pdq::MIN_DIM
+        || height < oxiframe_core::pdq::MIN_DIM
+        || width > 16384
+        || height > 16384
+    {
+        return Err(VideoError::unsupported(
+            "size",
+            &format!("{width}x{height}"),
+        ));
+    }
+    if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        return Err(VideoError::unsupported(
+            "odd_size",
+            &format!("{width}x{height}"),
+        ));
+    }
+    Ok(())
+}
+
+/// MPEG-2: Format aus dem ersten Sequenzkopf, Farbe nach dem Stromwert vor dem Containerwert,
+/// sonst BT.601 wie swscale (siehe [`mpeg2::matrix_for`]); Bereich immer begrenzt.
+fn check_mpeg2(src: &dyn ByteSource, track: &Track) -> Result<StreamFormat, VideoError> {
+    let first = track
+        .samples
+        .first()
+        .ok_or_else(|| VideoError::invalid("keine Pakete"))?;
+    let f = mpeg2::probe_format(src, first)?;
+    check_dims(f.width, f.height)?;
+    let matrix = mpeg2::matrix_for(&f, track.color.matrix)?;
+    Ok(StreamFormat {
+        decoded_width: f.width,
+        decoded_height: f.height,
+        width: f.width,
+        height: f.height,
+        subsampling: f.subsampling,
+        matrix,
+        full_range: false,
+    })
+}
+
 /// Hasht den ersten Videostrom der Quelle wie `oxiframe hash`.
 pub fn hash_video(src: &dyn ByteSource, options: &Options) -> Result<Report, VideoError> {
     let sph = options.seconds_per_hash;
     if !sph.is_finite() || sph < 0.0 {
         return Err(VideoError::invalid("Sekunden pro Hash müssen >= 0 sein"));
     }
-    let track = demux::open(src)?;
-    let rate = frame_rate(&track)
+    // MXF zuerst: `demux::open` meldet dafür noch `mpeg2_not_yet_wired`; hier wird der Track angebunden.
+    let track = if crate::mxf::probe(src)? {
+        mpeg2::track_from_mxf(&crate::mxf::open(src)?)
+    } else {
+        demux::open(src)?
+    };
+    hash_track(src, &track, options)
+}
+
+/// Wie [`hash_video`] für eine schon gelesene Pakettabelle (Demuxer, Tests ohne Demuxer).
+pub fn hash_track(
+    src: &dyn ByteSource,
+    track: &Track,
+    options: &Options,
+) -> Result<Report, VideoError> {
+    let sph = options.seconds_per_hash;
+    if !sph.is_finite() || sph < 0.0 {
+        return Err(VideoError::invalid("Sekunden pro Hash müssen >= 0 sein"));
+    }
+    let rate = frame_rate(track)
         .ok_or_else(|| VideoError::unsupported("no_frame_rate", "keine Bildrate"))?;
     let every = ((sph * rate) as u64).max(1);
 
-    let config =
-        parse_avcc_config(&track.avcc).map_err(|e| VideoError::Invalid(format!("avcC: {e}")))?;
-    let first_sps = config
-        .sps_nals
-        .first()
-        .ok_or_else(|| VideoError::invalid("avcC ohne SPS"))?;
-    let format = check_sps(first_sps, &track)?;
+    let (format, mut decoder): (StreamFormat, Box<dyn PacketDecoder>) = match codec_of(track) {
+        Codec::H264 => {
+            let config = parse_avcc_config(&track.avcc)
+                .map_err(|e| VideoError::Invalid(format!("avcC: {e}")))?;
+            let first_sps = config
+                .sps_nals
+                .first()
+                .ok_or_else(|| VideoError::invalid("avcC ohne SPS"))?;
+            let format = check_sps(first_sps, track)?;
+            (format, Box::new(H264Decoder::new(&track.avcc)?))
+        }
+        Codec::Mpeg2 => (check_mpeg2(src, track)?, Box::new(Mpeg2Decoder::new())),
+    };
     let converter = YuvToRgb::new(format.matrix, format.full_range);
 
     let samples = &track.samples;
@@ -260,9 +336,10 @@ pub fn hash_video(src: &dyn ByteSource, options: &Options) -> Result<Report, Vid
     let by_rank = rank_order(&rank);
     let planned: Vec<u32> = by_rank.iter().step_by(every as usize).copied().collect();
     let planned_pts: Vec<i64> = planned.iter().map(|&i| samples[i as usize].pts).collect();
-    let (start, end) = match options.part {
-        None => (0, samples.len()),
-        Some((k, parts)) => part_range(src, samples, config.length_size, k, parts)?,
+    // `warmup..start` sind Vorlaufpakete (Bilder verworfen), `start..end` der Bereich des Teils.
+    let (warmup, start, end) = match options.part {
+        None => (0, 0, samples.len()),
+        Some((k, parts)) => decoder.part_range(src, samples, k, parts)?,
     };
     let rank_based = options.mode == Mode::SkipNonRef || options.part.is_some();
 
@@ -275,18 +352,16 @@ pub fn hash_video(src: &dyn ByteSource, options: &Options) -> Result<Report, Vid
         frame_rate: rate,
         ..Default::default()
     };
-    let mut decoder: OrderedDecoder<u32> = OrderedDecoder::new();
-    for nal in config.sps_nals.iter().chain(&config.pps_nals) {
-        decoder
-            .decode_nal_with_meta(nal, u32::MAX)
-            .map_err(|e| VideoError::Decode(format!("Parametersatz: {e}")))?;
-    }
 
     let mut hashed: Vec<(u64, i64, oxiframe_core::hash::PdqHash, u8)> = Vec::new();
     let mut rgb = vec![0u8; format.width as usize * format.height as usize * 3];
     let mut out_count: u64 = 0;
     let mut last_pts: Option<i64> = None;
-    let mut emit = |frame: Frame, idx: u32, stats: &mut Stats| -> Result<(), VideoError> {
+    let mut emit = |frame: Decoded, idx: u32, stats: &mut Stats| -> Result<(), VideoError> {
+        if (idx as usize) < start {
+            // Vorlauf (nur MPEG-2): gehört zum vorigen Teil.
+            return Ok(());
+        }
         let sample = samples
             .get(idx as usize)
             .ok_or_else(|| VideoError::Decode("Bild ohne Paket".into()))?;
@@ -314,7 +389,7 @@ pub fn hash_video(src: &dyn ByteSource, options: &Options) -> Result<Report, Vid
         stats.output_frames += 1;
         if frame.width != format.decoded_width
             || frame.height != format.decoded_height
-            || frame.chroma_format != ChromaFormat::Yuv420
+            || frame.subsampling != Some(format.subsampling)
             || frame.bit_depth != 8
         {
             return Err(VideoError::unsupported(
@@ -327,7 +402,15 @@ pub fn hash_video(src: &dyn ByteSource, options: &Options) -> Result<Report, Vid
         }
         let (w, h) = (format.width as usize, format.height as usize);
         if (w, h) == (frame.width as usize, frame.height as usize) {
-            converter.convert(w, h, &frame.y, &frame.u, &frame.v, &mut rgb)
+            converter.convert_planar(
+                format.subsampling,
+                w,
+                h,
+                &frame.y,
+                &frame.u,
+                &frame.v,
+                &mut rgb,
+            )
         } else {
             // Container-Beschnitt rechts/unten: Ausschnitt oben links kopieren.
             let crop = |plane: &[u8], stride: usize, cw: usize, ch: usize| -> Vec<u8> {
@@ -338,11 +421,17 @@ pub fn hash_video(src: &dyn ByteSource, options: &Options) -> Result<Report, Vid
                     .copied()
                     .collect()
             };
-            let fw = frame.width as usize;
+            let (fw, ch) = (
+                frame.width as usize,
+                match format.subsampling {
+                    Subsampling::Yuv420 => h / 2,
+                    Subsampling::Yuv422 => h,
+                },
+            );
             let y = crop(&frame.y, fw, w, h);
-            let u = crop(&frame.u, fw / 2, w / 2, h / 2);
-            let v = crop(&frame.v, fw / 2, w / 2, h / 2);
-            converter.convert(w, h, &y, &u, &v, &mut rgb)
+            let u = crop(&frame.u, fw / 2, w / 2, ch);
+            let v = crop(&frame.v, fw / 2, w / 2, ch);
+            converter.convert_planar(format.subsampling, w, h, &y, &u, &v, &mut rgb)
         }
         .map_err(|e| VideoError::Decode(e.into()))?;
         let (hash, quality) = oxiframe_core::pdq::hash_rgb24(format.width, format.height, &rgb)
@@ -352,61 +441,20 @@ pub fn hash_video(src: &dyn ByteSource, options: &Options) -> Result<Report, Vid
     };
 
     let selected = |i: usize| rank[i] != u32::MAX && (rank[i] as u64).is_multiple_of(every);
-    let mut buf = Vec::new();
-    let mut first_slice = true;
-    for (i, sample) in samples.iter().enumerate().take(end).skip(start) {
-        buf.resize(sample.size as usize, 0);
-        read_exact_at(src, sample.offset, &mut buf)?;
-        let nals = parse_avcc(&buf, config.length_size);
-        let is_slice =
-            |n: &NalUnit| matches!(n.nal_unit_type, NalUnitType::Slice | NalUnitType::SliceIdr);
-        let skip = options.mode == Mode::SkipNonRef
-            && !selected(i)
-            && nals.iter().any(is_slice)
-            && nals
-                .iter()
-                .filter(|n| is_slice(n))
-                .all(|n| n.nal_ref_idc == 0);
-        let mut fed_slice = false;
-        for nal in &nals {
-            if is_slice(nal) {
-                if skip {
-                    continue;
-                }
-                if first_slice {
-                    if nal.nal_unit_type != NalUnitType::SliceIdr {
-                        return Err(VideoError::unsupported(
-                            "no_leading_idr",
-                            "Strom beginnt nicht mit IDR",
-                        ));
-                    }
-                    first_slice = false;
-                }
-                fed_slice = true;
-            }
-            if nal.nal_unit_type == NalUnitType::Sei && sei_has_rotation(&nal.rbsp) {
-                return Err(VideoError::unsupported(
-                    "rotation",
-                    "H.264-SEI Display Orientation",
-                ));
-            }
-            if let NalUnitType::Other(t) = nal.nal_unit_type
-                && matches!(t, 14 | 15 | 20)
-            {
-                return Err(VideoError::unsupported("svc_mvc", &format!("NAL {t}")));
-            }
-            let frames = decoder
-                .decode_nal_with_meta(nal, i as u32)
-                .map_err(|e| VideoError::Decode(format!("Paket {i}: {e}")))?;
-            for (frame, idx) in frames {
-                emit(frame, idx, &mut stats)?;
-            }
-        }
-        if fed_slice {
+    let mut produced: Output = Vec::new();
+    for (i, sample) in samples.iter().enumerate().take(end).skip(warmup) {
+        // Überspringen darf der Dekoder nur, was nicht gewählt ist (und Vorlaufbilder), und nur
+        // Nicht-Referenzbilder (das entscheidet er selbst).
+        let may_skip = i < start || (options.mode == Mode::SkipNonRef && !selected(i));
+        if decoder.decode(src, i as u32, sample, may_skip, &mut produced)? && i >= start {
             stats.decoded_packets += 1;
         }
+        for (frame, idx) in produced.drain(..) {
+            emit(frame, idx, &mut stats)?;
+        }
     }
-    for (frame, idx) in decoder.flush_with_meta() {
+    decoder.flush(&mut produced);
+    for (frame, idx) in produced.drain(..) {
         emit(frame, idx, &mut stats)?;
     }
     drop(emit);
@@ -452,50 +500,6 @@ pub fn hash_video(src: &dyn ByteSource, options: &Options) -> Result<Report, Vid
     Ok(Report { frames, stats })
 }
 
-/// Enthält die SEI-NAL (RBSP, Typ 6) eine „Display Orientation“ (payloadType 47), die ffmpeg als
-/// Display Matrix anhängt und die CLI per `transpose`/`hflip`/`vflip` umsetzt? Nicht gezählt:
-/// aufgehobene (`cancel_flag`) und neutrale Angaben (keine Drehung, keine Spiegelung). Nicht
-/// auswertbare Nachrichten dieses Typs zählen als Drehung. Kostet nur einen Lauf über die
-/// Nachrichtenköpfe der SEI-NALs.
-fn sei_has_rotation(rbsp: &[u8]) -> bool {
-    let mut i = 0;
-    // Mindestens Typ und Größe plus ein Byte; ein Rest aus dem Abschlussbyte 0x80 ist kein Eintrag.
-    while i + 2 < rbsp.len() || (i + 2 == rbsp.len() && rbsp[i] != 0x80) {
-        let mut ty = 0usize;
-        while i < rbsp.len() && rbsp[i] == 0xFF {
-            ty += 255;
-            i += 1;
-        }
-        let Some(&t) = rbsp.get(i) else { return false };
-        ty += t as usize;
-        i += 1;
-        let mut size = 0usize;
-        while i < rbsp.len() && rbsp[i] == 0xFF {
-            size += 255;
-            i += 1;
-        }
-        let Some(&s) = rbsp.get(i) else { return false };
-        size += s as usize;
-        i += 1;
-        if ty == 47 {
-            let p = rbsp.get(i..).unwrap_or(&[]);
-            let p = &p[..p.len().min(size)];
-            if p.len() < 3 {
-                return true;
-            }
-            let cancel = p[0] & 0x80 != 0;
-            let flips = p[0] & 0x60;
-            let angle =
-                (u32::from(p[0] & 0x1F) << 11) | (u32::from(p[1]) << 3) | u32::from(p[2] >> 5);
-            if !cancel && (flips != 0 || angle != 0) {
-                return true;
-            }
-        }
-        i = i.saturating_add(size);
-    }
-    false
-}
-
 /// Paketnummern nach Rang (Anzeigereihenfolge der behaltenen Pakete).
 fn rank_order(rank: &[u32]) -> Vec<u32> {
     let mut by_rank: Vec<u32> = (0..rank.len() as u32)
@@ -506,51 +510,6 @@ fn rank_order(rank: &[u32]) -> Vec<u32> {
 }
 
 /// Paketbereich von Teil `k` aus `parts`: Gruppen aufeinanderfolgender IDR-Pakete (Paket 0 zählt
-/// immer als Anfang).
-fn part_range(
-    src: &dyn ByteSource,
-    samples: &[crate::demux::Sample],
-    length_size: usize,
-    k: u32,
-    parts: u32,
-) -> Result<(usize, usize), VideoError> {
-    if parts == 0 || k >= parts {
-        return Err(VideoError::invalid(
-            "Teil k muss kleiner als die Zahl der Teile sein",
-        ));
-    }
-    // Nur IDR-Pakete taugen als Grenze (bei Open GOP sind Keyframes auch I-Bilder ohne IDR, deren
-    // führende B-Bilder die vorige Gruppe brauchen). Gelesen werden nur die NAL-Köpfe der
-    // Keyframe-Pakete (Länge + Typbyte), bis zum ersten Slice.
-    let mut keys = vec![0];
-    let mut head = [0u8; 5];
-    for (i, s) in samples.iter().enumerate().skip(1) {
-        if s.flags & crate::demux::KEY == 0 {
-            continue;
-        }
-        let mut pos = 0u64;
-        while pos + (length_size as u64) < s.size as u64 {
-            let head = &mut head[..length_size + 1];
-            read_exact_at(src, s.offset + pos, head)?;
-            let len = head[..length_size]
-                .iter()
-                .fold(0u64, |acc, &b| acc << 8 | b as u64);
-            match head[length_size] & 0x1f {
-                5 => {
-                    keys.push(i);
-                    break;
-                }
-                1..=4 => break,
-                _ => pos += length_size as u64 + len,
-            }
-        }
-    }
-    let (n, k, parts) = (keys.len() as u64, k as u64, parts as u64);
-    let (a, b) = ((n * k / parts) as usize, (n * (k + 1) / parts) as usize);
-    let at = |j: usize| keys.get(j).copied().unwrap_or(samples.len());
-    Ok((at(a), at(b)))
-}
-
 /// Zeiten wie `ingest::for_each_frame`: `pts · Zeitbasis`, dann `normalize_times`; bei mehr als
 /// 10 % Reparaturen `Frame/Bildrate` (mit Warnung).
 fn frame_times(
@@ -575,30 +534,4 @@ fn frame_times(
             .collect();
     }
     times
-}
-
-#[cfg(test)]
-mod tests {
-    use super::sei_has_rotation;
-
-    #[test]
-    fn sei_display_orientation() {
-        // payloadType 47, Größe 3: cancel=0, flips=0, Winkel 0x4000 (90 Grad), dann Abschlussbyte.
-        assert!(sei_has_rotation(&[47, 3, 0x08, 0x00, 0x20, 0x80]));
-        // Spiegelung ohne Drehung.
-        assert!(sei_has_rotation(&[47, 3, 0x40, 0, 0, 0x80]));
-        // Aufgehoben (cancel_flag) oder neutral.
-        assert!(!sei_has_rotation(&[47, 3, 0x80, 0x10, 0x00, 0x80]));
-        assert!(!sei_has_rotation(&[47, 3, 0x00, 0x00, 0x00, 0x80]));
-        // Vorgänger-Nachricht (Typ 5, Größe 2) und Typ 47 dahinter.
-        assert!(sei_has_rotation(&[5, 2, 1, 2, 47, 3, 0x20, 0, 0, 0x80]));
-        // Andere Typen, auch mit 0xFF-Verlängerung, und leere Reste.
-        assert!(!sei_has_rotation(&[5, 2, 1, 2, 0x80]));
-        assert!(!sei_has_rotation(&[0xFF, 47, 1, 0, 0x80]));
-        assert!(!sei_has_rotation(&[]));
-        assert!(!sei_has_rotation(&[0x80]));
-        // Abgeschnittene Nachricht Typ 47: nicht auswertbar, also ablehnen.
-        assert!(sei_has_rotation(&[47, 2, 0x00, 0x00]));
-        assert!(!sei_has_rotation(&[47]));
-    }
 }

@@ -7,6 +7,7 @@
 //! `--parts K`: K Aufrufe (Teil 0..K, je frische Instanz), Listen aneinandergehängt verglichen.
 //! `--threads N`: die K Teile auf N Threads verteilen (je Teil eigene Store/Instanz, gemeinsame Datei).
 //! `--bytes`: Datei als Base64 in der Anfrage (`hash_video_bytes`) statt über `read_at`.
+//! `--es`: die Datei ist ein roher MPEG-2-Elementarstrom (`"format":"mpeg2es"`, Zeit = Anzeigeindex/Bildrate).
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;
@@ -64,6 +65,7 @@ pub fn run(wasm: &[u8], args: &[String]) {
         mut bytes,
         mut parts,
         mut threads,
+        mut es,
     ) = (
         1.0f64,
         "full".to_owned(),
@@ -73,6 +75,7 @@ pub fn run(wasm: &[u8], args: &[String]) {
         false,
         0u32,
         1usize,
+        false,
     );
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
@@ -86,6 +89,7 @@ pub fn run(wasm: &[u8], args: &[String]) {
             "--bytes" => bytes = true,
             "--parts" => parts = it.next().unwrap().parse().unwrap(),
             "--threads" => threads = it.next().unwrap().parse().unwrap(),
+            "--es" => es = true,
             other => panic!("unbekannte Option {other}"),
         }
     }
@@ -110,6 +114,7 @@ pub fn run(wasm: &[u8], args: &[String]) {
         })
         .unwrap();
 
+    let esf = if es { r#","format":"mpeg2es""# } else { "" };
     // Ohne `--parts` ein Aufruf; sonst `parts` Aufrufe (je frische Instanz), Listen aneinander.
     let calls: Vec<String> = (0..parts.max(1))
         .map(|k| {
@@ -121,11 +126,11 @@ pub fn run(wasm: &[u8], args: &[String]) {
             if bytes {
                 let data = std::fs::read(path).unwrap();
                 format!(
-                    r#"{{"op":"hash_video_bytes","data":"{}","seconds_per_hash":{sph},"mode":"{mode}"{part}}}"#,
+                    r#"{{"op":"hash_video_bytes","data":"{}","seconds_per_hash":{sph},"mode":"{mode}"{part}{esf}}}"#,
                     oxiframe_core::base64::encode(&data)
                 )
             } else {
-                format!(r#"{{"op":"hash_video","seconds_per_hash":{sph},"mode":"{mode}"{part}}}"#)
+                format!(r#"{{"op":"hash_video","seconds_per_hash":{sph},"mode":"{mode}"{part}{esf}}}"#)
             }
         })
         .collect();

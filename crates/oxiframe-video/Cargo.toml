@@ -2,7 +2,7 @@
 name = "oxiframe-video"
 version = "0.1.0"
 edition = "2024"
-description = "Reine Rust-Videokette für oxiframe: MP4/MOV- und Matroska-Demux, H.264 (rust_h264), YUV→RGB24, PDQ"
+description = "Reine Rust-Videokette für oxiframe: MP4/MOV- und Matroska-Demux, H.264 (rust_h264) und MPEG-2 (filmcraft-mpeg2v), YUV→RGB24, PDQ"
 
 [features]
 default = ["std-fs"]
@@ -16,6 +16,8 @@ oxiframe-core = { path = "../oxiframe-core" }
 # Bewegungsdaten jedes Bildes nie frei (eigenes `OnceLock` ohne `Drop`, `src/once.rs`), der Speicher
 # wüchse je dekodiertem Bild. Mit `std` wählt es nativ zur Laufzeit SSSE3/AVX2.
 rust_h264 = { path = "../../third_party/rust_h264", default-features = false, features = ["std", "dev-internals"] }
+# MPEG-2 (XDCAM HD422): vendort, mit ffmpegs simple_idct statt der f32-IDCT und ohne rayon (third_party/filmcraft-mpeg2v/ORIGIN.md).
+filmcraft-mpeg2v = { path = "../../third_party/filmcraft-mpeg2v" }
 serde_json = "1.0.157"
 
 [[bin]]

@@ -1,4 +1,4 @@
-//! YUV 4:2:0 (8 Bit, planar) nach RGB24, bit-genau wie `swscale` von ffmpeg im reinen C-Pfad.
+//! YUV 4:2:0 und 4:2:2 (8 Bit, planar) nach RGB24, bit-genau wie `swscale` von ffmpeg im reinen C-Pfad.
 //!
 //! Herkunft: übernommen aus `src/yuv.rs` des Branches `rust-decoder` (Commit 272fac2, „Dekodieren
 //! mit SIMD und YUV→RGB in Rust“), dort gegen die alte Kette (`ffmpeg -cpuflags 0`, `scale`)
@@ -11,6 +11,12 @@
 //! alles in Ganzzahlen. Das Ergebnis ist auf jedem Prozessor gleich.
 //! Quelle der Koeffizienten ist `ff_yuv2rgb_coeffs` in `libswscale/yuv2rgb.c`
 //! (ffmpeg, LGPL-2.1 oder neuer).
+//!
+//! 4:2:2 (`yuv422p`, Etappe 1b, MPEG-2/XDCAM HD422): bei gerader Höhe nimmt `swscale` den Sonderkonverter
+//! `yuv422p_rgb24_c` (`swscale_unscaled.c`, `yuv2rgb.c` `YUV422FUNC`): dieselben Tabellen, aber jede
+//! Luma-Zeile nutzt ihre eigene Chroma-Zeile (nicht je zwei Zeilen eine); horizontal deckt ein
+//! Chroma-Paar zwei Pixel ab, ohne Interpolation. Interlace-Merker und Halbbilder haben keinen
+//! Einfluss. Gegen ffmpeg bitgleich geprüft (`tests/mpeg2_es.rs`, `tests/yuv422.rs`).
 
 /// Farbmatrix, für die der Nachbau gegen die alte Kette geprüft ist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +55,15 @@ impl ColorMatrix {
             Self::Bt2020Nc => [110013, 140363, 12277, 42626],
         }
     }
+}
+
+/// Chroma-Unterabtastung der Eingabe (8 Bit, planar).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subsampling {
+    /// `yuv420p`: Chroma halbe Breite, halbe Höhe.
+    Yuv420,
+    /// `yuv422p`: Chroma halbe Breite, volle Höhe.
+    Yuv422,
 }
 
 /// Rand der Tabellen (`YUVRGB_TABLE_HEADROOM`), damit ohne Begrenzung indiziert werden kann.
@@ -116,7 +131,7 @@ impl YuvToRgb {
         }
     }
 
-    /// Rechnet ein Bild um: Ebenen Y (`width·height`), U und V (je `width/2 · height/2`, ohne
+    /// Rechnet ein 4:2:0-Bild um: Ebenen Y (`width·height`), U und V (je `width/2 · height/2`, ohne
     /// Zeilenpolster); `rgb` bekommt `width · height · 3` Bytes. Breite und Höhe müssen gerade sein.
     pub fn convert(
         &self,
@@ -127,10 +142,60 @@ impl YuvToRgb {
         v_plane: &[u8],
         rgb: &mut [u8],
     ) -> Result<(), &'static str> {
+        self.convert_planar(
+            Subsampling::Yuv420,
+            width,
+            height,
+            luma,
+            u_plane,
+            v_plane,
+            rgb,
+        )
+    }
+
+    /// Wie [`convert`](Self::convert) für 4:2:2: U und V haben je `width/2 · height` Bytes, jede
+    /// Luma-Zeile nutzt die Chroma-Zeile mit derselben Nummer.
+    pub fn convert_422(
+        &self,
+        width: usize,
+        height: usize,
+        luma: &[u8],
+        u_plane: &[u8],
+        v_plane: &[u8],
+        rgb: &mut [u8],
+    ) -> Result<(), &'static str> {
+        self.convert_planar(
+            Subsampling::Yuv422,
+            width,
+            height,
+            luma,
+            u_plane,
+            v_plane,
+            rgb,
+        )
+    }
+
+    /// Umrechnung für beide Unterabtastungen (die Chroma-Zeile einer Luma-Zeile `y` ist bei 4:2:0
+    /// `y / 2`, bei 4:2:2 `y`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn convert_planar(
+        &self,
+        subsampling: Subsampling,
+        width: usize,
+        height: usize,
+        luma: &[u8],
+        u_plane: &[u8],
+        v_plane: &[u8],
+        rgb: &mut [u8],
+    ) -> Result<(), &'static str> {
         if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             return Err("YUV-Umrechnung braucht gerade, positive Maße");
         }
-        let (cw, ch) = (width / 2, height / 2);
+        let cw = width / 2;
+        let (ch, row_shift) = match subsampling {
+            Subsampling::Yuv420 => (height / 2, 1),
+            Subsampling::Yuv422 => (height, 0),
+        };
         if luma.len() != width * height
             || u_plane.len() != cw * ch
             || v_plane.len() != cw * ch
@@ -139,25 +204,22 @@ impl YuvToRgb {
             return Err("falsche Puffergrößen für die YUV-Umrechnung");
         }
         let row_bytes = width * 3;
-        let pairs = rgb
-            .chunks_exact_mut(2 * row_bytes)
-            .zip(luma.chunks_exact(2 * width));
-        for (cy, (rgb_rows, luma_rows)) in pairs.enumerate() {
-            let u_row = &u_plane[cy * cw..(cy + 1) * cw];
-            let v_row = &v_plane[cy * cw..(cy + 1) * cw];
-            let (rgb_top, rgb_bottom) = rgb_rows.split_at_mut(row_bytes);
-            let (luma_top, luma_bottom) = luma_rows.split_at(width);
-            for (rgb_row, luma_row) in [(rgb_top, luma_top), (rgb_bottom, luma_bottom)] {
-                for (cx, (&u, &v)) in u_row.iter().zip(v_row).enumerate() {
-                    let (u, v) = (u as usize + HEAD as usize, v as usize + HEAD as usize);
-                    let (r, g, b) = (self.rv[v], self.gu[u] + self.gv[v], self.bu[u]);
-                    let out = &mut rgb_row[6 * cx..6 * cx + 6];
-                    for (dx, &l) in luma_row[2 * cx..2 * cx + 2].iter().enumerate() {
-                        let l = l as i32;
-                        out[3 * dx] = self.clip[(r + l) as usize];
-                        out[3 * dx + 1] = self.clip[(g + l) as usize];
-                        out[3 * dx + 2] = self.clip[(b + l) as usize];
-                    }
+        for (y, (rgb_row, luma_row)) in rgb
+            .chunks_exact_mut(row_bytes)
+            .zip(luma.chunks_exact(width))
+            .enumerate()
+        {
+            let c = (y >> row_shift) * cw;
+            let (u_row, v_row) = (&u_plane[c..c + cw], &v_plane[c..c + cw]);
+            for (cx, (&u, &v)) in u_row.iter().zip(v_row).enumerate() {
+                let (u, v) = (u as usize + HEAD as usize, v as usize + HEAD as usize);
+                let (r, g, b) = (self.rv[v], self.gu[u] + self.gv[v], self.bu[u]);
+                let out = &mut rgb_row[6 * cx..6 * cx + 6];
+                for (dx, &l) in luma_row[2 * cx..2 * cx + 2].iter().enumerate() {
+                    let l = l as i32;
+                    out[3 * dx] = self.clip[(r + l) as usize];
+                    out[3 * dx + 1] = self.clip[(g + l) as usize];
+                    out[3 * dx + 2] = self.clip[(b + l) as usize];
                 }
             }
         }

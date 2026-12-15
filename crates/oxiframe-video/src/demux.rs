@@ -72,6 +72,14 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
             return crate::mp4::open(src);
         }
     }
+    if crate::mxf::probe(src)? {
+        let track = crate::mxf::open(src)?;
+        // Bis die MPEG-2-Dekodierung angebunden ist (Etappe 1b): klar abgelehnt.
+        return Err(VideoError::unsupported(
+            "mpeg2_not_yet_wired",
+            &format!("MXF-Demux fertig, {} Pakete", track.packets.len()),
+        ));
+    }
     Err(VideoError::unsupported(
         "container",
         "weder MP4/MOV noch Matroska",

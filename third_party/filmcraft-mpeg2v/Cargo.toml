@@ -1,0 +1,40 @@
+# Vendored from crates.io (filmcraft-mpeg2v 0.9.0); changes for oxiframe are listed in ORIGIN.md.
+
+[package]
+edition = "2024"
+rust-version = "1.95"
+name = "filmcraft-mpeg2v"
+version = "0.9.0"
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Clean-room MPEG-2 video (ITU-T H.262 | ISO/IEC 13818-2) and MPEG-1 video (ISO/IEC 11172-2) decoder"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "filmcraft_mpeg2v"
+path = "src/lib.rs"
+# oxiframe: keine Tests des Fremdcodes im Workspace-Lauf (die Tests des Originals brauchen ffmpeg und
+# Testdaten, die hier fehlen; die in-crate-Tests wurden einmalig ausserhalb gelaufen, siehe ORIGIN.md).
+test = false
+doctest = false
+
+[dependencies.thiserror]
+version = "2"
+
+[lints.clippy]
+dbg_macro = "warn"
+needless_range_loop = "allow"
+todo = "warn"
+too_many_arguments = "allow"
+type_complexity = "allow"
+# oxiframe: Fremdcode nicht mit Clippy pruefen (`cargo clippy --workspace -- -D warnings` soll nur eigenen
+# Code beanstanden; Pfad-Abhaengigkeiten sind sonst Workspace-Mitglieder). Siehe ORIGIN.md.
+all = { level = "allow", priority = -1 }
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -9,6 +9,9 @@
 //! - `{"op":"hash_video_bytes","data":"<Base64 der Datei>",…}`: ganze Datei in der Anfrage (Tests,
 //!   kleine Clips).
 //!
+//! Roher MPEG-2-Elementarstrom (ohne Container): `"format":"mpeg2es"` (optional `"fps":25`) bei `hash_video`/
+//! `hash_video_bytes`; Pakettabelle aus den Startcodes (`mpeg2::track_from_source`).
+//!
 //! `mode`: `full` (Standard) oder `skip`; `part`/`parts` (z. B. `0`/`8`): nur Teil `part` der an
 //! Keyframes geteilten Datei (Päckchen; die Antworten der Teile hintereinander ergeben die ganze
 //! Liste); `stats: true` liefert `{"frames":[…],"stats":{…}}` statt nur der Liste. Antwort sonst:
@@ -53,22 +56,22 @@ pub fn run(input: &[u8], host: Option<&dyn ByteSource>) -> Result<String, String
             .to_string())
         }
         "hash_video" => {
-            let (options, stats) = options(&mut object)?;
+            let (options, stats, es) = options(&mut object)?;
             no_more(&object)?;
             let src = host.ok_or("request:keine Leseschnittstelle (host.read_at) vorhanden")?;
-            answer(src, &options, stats)
+            answer(src, &options, stats, es)
         }
         "hash_video_bytes" => {
             let data = match object.remove("data") {
                 Some(Value::String(s)) => s,
                 _ => return Err("request:data (Base64) fehlt".into()),
             };
-            let (options, stats) = options(&mut object)?;
+            let (options, stats, es) = options(&mut object)?;
             no_more(&object)?;
             let bytes =
                 oxiframe_core::base64::decode(&data).map_err(|e| format!("request:data: {e}"))?;
             drop(data);
-            answer(&SliceSource(&bytes), &options, stats)
+            answer(&SliceSource(&bytes), &options, stats, es)
         }
         other => Err(format!("request:unbekannte op {other}")),
     }
@@ -81,7 +84,14 @@ fn no_more(object: &Map<String, Value>) -> Result<(), String> {
     }
 }
 
-fn options(object: &mut Map<String, Value>) -> Result<(Options, bool), String> {
+/// Roh-Elementarstrom statt Container (`"format":"mpeg2es"`, optional `"fps":25`; ohne `fps` gilt die Rate des
+/// Sequenzkopfs). Pakettabelle aus [`crate::mpeg2::track_from_source`], Zeit = Anzeigeindex/Bildrate.
+#[derive(Clone, Copy)]
+struct EsRequest {
+    fps: Option<i64>,
+}
+
+fn options(object: &mut Map<String, Value>) -> Result<(Options, bool, Option<EsRequest>), String> {
     let mut options = Options::default();
     if let Some(v) = object.remove("seconds_per_hash") {
         options.seconds_per_hash = v
@@ -116,11 +126,40 @@ fn options(object: &mut Map<String, Value>) -> Result<(Options, bool), String> {
         Some(Value::Bool(b)) => b,
         Some(_) => return Err("request:stats muss true/false sein".into()),
     };
-    Ok((options, stats))
+    let fps = object.remove("fps");
+    let has_fps = fps.is_some();
+    let es = match object.remove("format") {
+        None => None,
+        Some(Value::String(s)) if s == "mpeg2es" => Some(EsRequest {
+            fps: match fps {
+                None => None,
+                Some(v) => Some(
+                    v.as_i64()
+                        .filter(|&n| n > 0 && n <= 1000)
+                        .ok_or("request:fps muss eine ganze Zahl 1..1000 sein")?,
+                ),
+            },
+        }),
+        Some(_) => return Err("request:format muss mpeg2es sein".into()),
+    };
+    if has_fps && es.is_none() {
+        return Err("request:fps nur mit format mpeg2es".into());
+    }
+    Ok((options, stats, es))
 }
 
-fn answer(src: &dyn ByteSource, options: &Options, stats: bool) -> Result<String, String> {
-    let report = hash_video(src, options).map_err(|e| e.to_string())?;
+fn answer(
+    src: &dyn ByteSource,
+    options: &Options,
+    stats: bool,
+    es: Option<EsRequest>,
+) -> Result<String, String> {
+    let report = match es {
+        None => hash_video(src, options),
+        Some(es) => crate::mpeg2::track_from_source(src, es.fps.map(|n| (n, 1)))
+            .and_then(|track| crate::pipeline::hash_track(src, &track, options)),
+    }
+    .map_err(|e| e.to_string())?;
     // Direkt serialisieren (nicht über `Value`, das die Schlüssel sortieren würde): Byte für Byte
     // wie `oxiframe hash`.
     let frames = serde_json::to_string(&report.frames).map_err(|e| e.to_string())?;

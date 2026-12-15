@@ -135,7 +135,7 @@ Messung (`/work/study/formats/m2v-exp/`):
 | Crate original (f32-IDCT) | 12,7 Mio. von 1,04 Mrd. Bytes anders (Rundung) | – |
 | Crate mit ffmpeg-`simple_idct` | **BITGLEICH** | **BITGLEICH** (md5 gleich) |
 
-Noch zu prüfen (Etappe 1):
+Noch zu prüfen (Etappe 1; Ergebnisse siehe Etappe 1b unten: Generator-Ströme 0 Abweichungen, führende B-Bilder verworfen wie bei ffmpeg, kein Sony-Strom):
 - **Feldbilder und Dual Prime:** Der ffmpeg-Encoder schreibt keine Feldbilder, kein 16×8 und kein Dual Prime.
   Das Crate enthält einen Generator für solche Ströme (`synth_tests.rs`), bisher nur mit Toleranz gegen ffmpeg verglichen.
 - **Offene GOPs am Stromanfang:** Wie verfährt ffmpeg mit führenden B-Bildern?
@@ -517,6 +517,90 @@ Jede Etappe ist ein abgeschlossenes Paket für einen Entwicklungs-Agenten. Gemei
   - Benannte Fehler für: Clip-Wrapping, OP-Atom, MXF ohne Index, andere Bildcodecs in MXF.
   - Fuzz: 200 verstümmelte MXF ohne Panik.
 
+#### Etappe 1a (MXF-Demuxer `mxf.rs`) — ERLEDIGT 2026-12-15
+
+- Geliefert: `crates/oxiframe-video/src/mxf.rs` (nur `read_at`/`len`, kein `unsafe`, keine neuen Abhängigkeiten,
+  wasm32-Modul weiter nur mit den Importen `host.read_at`/`host.len`), Erkennung in `demux::open` (nach Run-in).
+  Bis zur Anbindung des MPEG-2-Decoders liefert `demux::open` für MXF `unsupported:mpeg2_not_yet_wired`
+  (der Demuxer läuft vorher komplett, also kommen alle benannten MXF-Fehler zuerst). Schnittstelle:
+  `mxf::probe(src)`, `mxf::open(src) -> MxfTrack` (Pakete mit `klv_offset`, `offset`, `size`, `pts`, `dts`,
+  Index-Flags, Keyframe), `MxfTrack::samples()` für die Pipeline. Beschreibung in `docs/wasm-video.md`, Abschnitt 3a.
+- Vergleich mit `ffprobe -show_packets -select_streams v:0` (Anzahl, `pts`, `dts`, `size`, `pos`, Keyframe-Flag):
+  **identisch auf allen 10 Clips, 4725 Pakete**: `xd10` (250), `xd120` (3000), `xd1s` (25, 1 s), `xd_bf0` (`-bf 0`),
+  `xd_g1` (`-g 1`), `xd_cgop` (`+cgop`), `xd_bff` (`-top 0`), `xd_nocol` (ohne Farbangabe), `xd_noaudio` (ohne Audio,
+  100), `xd_pal420` (720×576 4:2:0, 100). Dazu 7 kleine Clips zur Laufzeit in `tests/mxf_ffmpeg.rs`.
+- Gelesen wird fast nichts: `xd120` (900 MB, 3000 Bilder, mehrere Body-Partitionen mit verteiltem Index) braucht
+  3338 `read_at` und 204 KB (0,023 %), `xd10` 511 Aufrufe und 89 KB. Das sind rund 1,1 Aufrufe und 68 Byte je Bild; für
+  2 h (180 000 Bilder) sind das etwa 200 000 Aufrufe und 12 MB. Die Pakettabelle ist 40 Byte je Paket.
+- **Offsets aus dem Index, nicht aus sequentiellem Durchlauf**: Stream-Offset der Index Table → über BodySID und Body-Offset
+  der Partitionen in den Dateioffset → im Content Package (System Item, Bild, Ton ...) das Bildelement des Tracks per
+  KLV-Kopf suchen (nach dem ersten Paket genügt ein Kopf-Lesezugriff, sonst Suche). Ein sequentieller Durchlauf wäre bei
+  2 h mit 9 KLVs je Bild 1,6 Mio. Zugriffe. Nur als Rückfall, wenn weder RIP noch Footer-Kette passen, läuft die
+  Partitionssuche vorwärts durch alle KLVs.
+- **Ohne Index** (`unsupported:mxf_no_index`): Das sequentielle Durchlaufen würde zwar die Offsets liefern, nicht aber die
+  PTS (ffmpeg setzt ohne Temporal Offsets keine Reorder-PTS; bei Long-GOP wären sie nur zu raten). Auch ein CBR-Index
+  (`EditUnitByteCount`, ohne Entry-Array) hat keine Temporal Offsets und keine Frame-Flags: Offsets werden gelesen, die Datei
+  wird aber mit `unsupported:mxf_no_temporal_offsets` abgelehnt (die ffmpeg-PTS für diesen Fall hängen am Parser).
+- **DTS wie ffprobe**: `mxfdec` setzt `dts = n + first_dts`. ffprobe zeigt bei Strömen ohne Umordnung (alle Temporal Offsets 0,
+  `-bf 0`, `-g 1`) trotzdem `dts = pts - 1`, weil libavformat wegen `has_b_frames = 1` (Sequence Extension `low_delay = 0`)
+  neu rechnet. Das ist nachgebildet (`low_delay` aus der ersten Sequence Extension; mit `+low_delay` bleibt `dts = pts`).
+- Fehlerfälle (benannt): `unsupported:mxf_op_atom`, `mxf_op` (OP1b/c, OP2/3 ...), `mxf_clip_wrapped`, `mxf_wrapping`,
+  `mxf_codec` (D-10/IMX, anderer Container oder Bildcodec als MPEG-2), `mxf_encrypted`, `mxf_no_index`,
+  `mxf_no_temporal_offsets`, `mxf_no_video`, `mxf_index_start` (Index beginnt nicht bei 0), `mxf_index_rate`,
+  `mxf_too_long` (mehr als 2 Mio. Edit Units); kaputte Strukturen `invalid:mxf: ...`.
+- Mehrere Videotracks: es gilt der erste des Material Package (`-map 0:v:0`); die anderen werden ignoriert.
+- Tests: `tests/mxf_synth.rs` (selbstgebaute Dateien: Index in Header/Body/Footer, doppelte Segmente, mit und ohne RIP,
+  Footer-Kette, Vorwärts-Rückfall, Run-in bis 65535, lange BER-Längen, Füll- und Dark-KLVs, CBR, benannte Fehler),
+  `tests/mxf_ffmpeg.rs` (Vergleich mit ffprobe, Ablehnung per Byte-Patch von Clips, `mxf_opatom`),
+  `tests/mxf_fuzz.rs` (Bitflips, Abschneiden, Längenfelder, vertauschte Blöcke: 3000 Kopien je 4 synthetische Vorlagen
+  und einen ffmpeg-Clip, dazu 1000 Kopien von `xd1s.mxf`: 0 Paniken, kein Puffer über 64 MiB, langsamste Kopie unter 1 ms).
+- **Nicht geprüft**: echte Sony-/Avid-/Harmonic-Dateien (nur ffmpeg-MXF), System Items nach SMPTE 385M, AES3-Audio, ANC,
+  Index nur in Body-Partitionen mit mehreren IndexSIDs, offene/wachsende Dateien (nur der Vorwärts-Rückfall ist getestet),
+  `mxf_d10` (der ffmpeg-Muxer lieferte hier keine Datei; D-10 wird am Container-Label erkannt und per Byte-Patch getestet).
+  Body-Partitionen schreibt der ffmpeg-Muxer selbst (je etwa 75 MB mit Index), kurze 2-s-Partitionen nicht.
+
+
+#### Etappe 1b (Decoder, RGB 4:2:2, Pipeline) — ERLEDIGT 2026-12-15
+
+- Geliefert (Punkte 2 bis 5 und 7 der Etappe): `third_party/filmcraft-mpeg2v/` (mit `ORIGIN.md`, Review, `idct_ff.rs`),
+  `yuv.rs` mit 4:2:2, `decoder.rs` (Trait `PacketDecoder`, H.264-Decoder), `mpeg2.rs` (MPEG-2-Decoder, Pakettabellen für
+  Elementarströme und aus `MxfTrack`), `pipeline.rs` codec-neutral. `pipeline::hash_video` bindet MXF an (`mxf::probe` vor
+  `demux::open`); `demux.rs` blieb unangetastet und meldet für MXF weiter `mpeg2_not_yet_wired`. Beschreibung: `docs/wasm-video.md`, Abschnitt 9.
+- **Review des Fremdcodes** (Einzelheiten in `ORIGIN.md`): `unsafe` 0, kein `build.rs`, keine Datei-/Netz-/Prozess-Aufrufe,
+  einzige Abhängigkeit `thiserror`. `rayon` entfernt (Feature und Methode `set_threads`). Gefunden und behoben: Bildgrößen bis
+  16383×16383 aus dem Sequenzkopf (mehrere Hundert MB je Bild) → Grenze 4096×2304; die f32-IDCT rundet anders als ffmpeg → `idct_ff.rs`
+  (mit Wrapping-Arithmetik, damit feindliche Koeffizienten auch in Debug nicht überlaufen). Hinweis: `access_units` ist quadratisch in der
+  Bildzahl je Aufruf (nur für `track_from_es` im Speicher, die Pipeline ruft es nur je GOP auf). Fuzz: 13 500 Pipeline-Läufe und
+  4 500 Decoder-Läufe mit verstümmelten Strömen: 0 Panics, 0 Hänger, langsamster Lauf 0,02 s.
+- **IDCT**: `ff_idctdsp_init` (libavcodec/idctdsp.c) wählt bei 8 Bit und `idct_algo` auto `ff_simple_idct_*_int16_8bit`. Der Nachbau ist
+  bitgleich zum Vorarbeiter-Ergebnis (3250 von 3250 Bildern), hier mit dem vendorten Stand reproduziert und ausgeweitet:
+  **4500 von 4500 Bildern** gegen `ffmpeg -f rawvideo -pix_fmt yuv422p` (`xd10` 250, `xd120` 3000, `-g 1`, `-bf 0`, `+cgop`, `-top 0`,
+  ohne Farbangabe je 250). Dazu die Generator-Ströme des Crates (Feldbilder, 16×8, Dual Prime in Feld- und Frame-Bildern, 4:2:2 und
+  4:2:0, TFF und BFF, I/P/B): bild für bild **0 Abweichungen** gegen ffmpeg (mit der f32-IDCT bis 4).
+- **RGB 4:2:2** (`tests/yuv422.rs`): `convert_422` ist Byte für Byte gleich `ffmpeg -cpuflags 0 ... scale=lanczos,format=rgb24` für 6 Matrizen
+  (BT.709, BT.601 als `smpte170m` und `bt470bg`, FCC, SMPTE 240M, BT.2020nc) × begrenzt/voll, auf Zufallsbildern mit Extremwerten; ebenso 4:2:0.
+- **Pipeline**: H.264 unverändert (`tests/video_pipeline.rs`, `crates/oxiframe-video/tests/` weiter grün). Farbe: Strom
+  (`colour_description`) vor MXF-Descriptor, sonst BT.601, Bereich immer begrenzt. Überspring-Modus bei MPEG-2: reine B-Zugriffseinheiten
+  werden nicht dekodiert, ihre Köpfe aber verarbeitet (eine `quant_matrix_extension` gilt über Bilder hinweg); die ersten 1024 Bytes des
+  Pakets genügen, der Rest wird nicht gelesen (bei `xd10` 25,9 von 62,6 MB). Entscheidung: **Bitgleichheit vor Lesevolumen**, also im Zweifel dekodieren.
+  Teile: Grenzen an Keyframes mit Vorlauf ab dem vorigen Keyframe (offene GOP).
+- **Führende B-Bilder** [gemessen]: ffmpeg gibt B-Bilder ohne Vorwärtsreferenz am Stromanfang nicht aus (Strom ab dem 2. Sequenzkopf:
+  138 von 140 Bildern); der Decoder verwirft sie ebenso, Voll-Modus bitgleich. Der Überspring-Modus meldet dort einen `decode:`-Fehler
+  statt falscher Hashes (der Rang nach PTS zählt die verworfenen Pakete mit).
+- **Ende-zu-Ende ohne MXF-Demuxer** (Elementarstrom aus `ffmpeg -c copy -f mpeg2video`, Pakete aus den Startcodes, Zeit = Anzeigeindex/25) gegen
+  `oxiframe hash` auf der MXF-Datei, JSON Zeichen für Zeichen: `xd10`, `xd120` (3000 Hashes) und 5 Varianten bei `sph 0`; bei `sph 1` voll,
+  skip, 4 Teile voll, 4 Teile skip: gleich. Dasselbe mit dem MXF-Demuxer der Etappe 1a (Pakete und PTS aus dem Index, `oxiframe-video` auf der `.mxf`):
+  6 Clips gleich, `xd120` voll, skip und 8 Teile skip gleich. Repo-Tests: `tests/video_mpeg2.rs` (aus `testsrc2`, 8 Fälle, voll/skip/3 Teile),
+  `crates/oxiframe-video/tests/mpeg2_robust.rs`, `tests/yuv422.rs`.
+- **Tempo** (nativ, ein Thread, Rechner unter Last 5 bis 10, CPU-Zeit): 10,4 ms je Bild bei `xd10` (Vorarbeiter 11,9 ms), `xd120` mit MXF
+  und PDQ: voll 34,0 s für 3000 Bilder (11,3 ms), skip 17,0 s (5,7 ms je Bild), Spitzenspeicher 48 MB (kein Wachstum mit der Bildzahl).
+  WASM (wasmtime, Importe nur `host.len`/`host.read_at`, `xd10.mxf` `sph 1`): voll 4,72·10¹⁰ Fuel (1,9·10⁸ je Bild), skip 2,28·10¹⁰,
+  4 Teile voll: größter Aufruf 1,5·10¹⁰; Speicher 47,8 MiB. Hochrechnung 2 h: 3,4·10¹³ Fuel voll, rund 1,6·10¹³ skip (Schätzung). `xd120.mxf` (120 s, 3000 Bilder) in WASM, skip, 8 Teile: BITGLEICH (120 Hashes), 3,15·10¹¹ Fuel (1,05·10⁸ je Bild), größter Aufruf 4,3·10¹⁰; voll, 8 Teile: ebenfalls BITGLEICH, 6,36·10¹¹ Fuel (2,1·10⁸ je Bild), größter Aufruf 8,9·10¹⁰, Speicher 52,9 MiB.
+- **Nicht geprüft**: Ströme echter Encoder mit Feldbildern, 16×8 oder Dual Prime (nur der Generator des Crates); echte Sony-/Avid-Dateien;
+  Wechsel von Größe oder Chroma-Format mitten im Strom (abgelehnt); MPEG-1.
+- **Offen für die Anbindung**: `pipeline::codec_of` unterscheidet vorläufig an einem leeren `avcc`; ein Codec-Feld in `Track` wäre sauberer
+  (`demux.rs` gehört dem anderen Arbeitsstrang). Der Hinweis `mpeg2_not_yet_wired` in `demux::open` kann entfallen, sobald dort
+  `mpeg2::track_from_mxf(&mxf::open(src)?)` aufgerufen wird.
 ### Etappe 2 — Matroska-/Container-Robustheit und billige H.264-Fälle (S je Punkt, zusammen 5 bis 7 Tage)
 
 - Lieferumfang:
