@@ -644,7 +644,8 @@ nur Teil k ablehnen; **ahornblatt muss alles verwerfen, sobald ein Teil ablehnt.
   `.ts`, `.vob`, `.m2ts`. Alles Unklare wird benannt abgelehnt (Halbbild-Bilder, MPEG-1-System, unregelmäßige Zeiten, PTS-Überlauf, mehrere Programme …).
 - Einzelheiten, Messtabelle, Fehlernamen und offene Punkte: `docs/wasm-video.md`, Abschnitt 10.
 - Weitere Änderung: führende B-Bilder bei offenem GOP-Anfang sind jetzt auch für Überspring-Modus und Teile bitgleich (auch MXF).
-- Offen: MKV/MP4 mit Startzeit ≠ 0: Hashes gleich, `seconds` in der letzten Gleitkommastelle anders; echte DVD-/DVB-Dateien; Dateien über 256 MiB (bräuchten einen gespeicherten Index).
+- MKV/MP4 mit Startzeit ≠ 0 (früher: `seconds` in der letzten Gleitkommastelle anders): behoben, Ursache war `pts·tb − erste` statt ffmpegs `(pts − Start)·tb` mit ganzzahliger Startzeit (Minimum aller Spuren, auch Audio); `tests/video_start_time.rs`, Einzelheiten in `docs/wasm-video.md`, Abschnitt 10.
+- Offen: echte DVD-/DVB-Dateien; Dateien über 256 MiB (bräuchten einen gespeicherten Index).
 
 ### Etappe 4 — allgemeiner swscale-Pfad: 4:2:0 10 Bit und ungerade Höhe (M, 5 bis 8 Tage)
 

@@ -564,10 +564,21 @@ Abgelehnt: `container_crop` (PixelCrop), `content_encoding` (Header-Stripping mi
 - **Teilgrenzen** (`part_range`) sind nur Keyframes, deren Paket mit Sequenzkopf und I-Bild beginnt (Muxer markieren auch andere).
 - Pakete werden auf „genau ein Vollbild“ geprüft (`mpeg2_packet_structure`).
 
-**Bekannte Lücke (MKV, MP4):** Zieht ffmpeg eine Startzeit ab, die nicht 0 ist (z. B. MKV ohne Audio, das bei 5,04 s beginnt), stimmen die
-Hashes, aber `seconds` weicht in der letzten Gleitkommastelle ab (`0.04000000000000004` statt `0.04`): die CLI rechnet `(pts − Start)·tb`,
-`oxiframe-video` `pts·tb − erste`. Für MKV und MP4 ist das nicht nachgebaut (die Startzeit ist dort das Minimum aller Spuren, auch Audio);
-für PS/TS ist es nachgebaut (`Track::time_shift`). Gemessen mit `off5.mkv` und `off3.mkv` (Hashes gleich, Zeiten nicht).
+**Startzeit ungleich 0 (MKV, MP4; früher „bekannte Lücke“, behoben):** ffmpeg zieht die Startzeit der Datei als *ganze Ticks* von jeder PTS ab
+(`ts_offset = −start_time`, über Mikrosekunden gerundet; `ffmpeg_demux.c`/`ts_fixup`), danach entsteht `seconds = (pts − Start) · tb`. Der Nachbau
+rechnete `pts · tb − erste`; beides ist in Gleitkomma nicht gleich (`4.935 − 3.0 = 1.9349999999999996`, aber `1935 / 1000 = 1.935`). Die Hashes
+waren nie betroffen. Gemessen mit der CLI (ffmpeg 8.1.2): 36 von 96 MKV-Clips (H.264 und MPEG-2; 24, 25, 30000/1001 Bilder/s; Startzeit 3 s, 5 s,
+0,04 s, 1/3 s; `-itsoffset` und `-output_ts_offset`; B-Bilder an/aus) wichen ab, betroffen waren 30000/1001 (Startzeiten 3 s, 5 s, 1/3 s, 0,04 s) sowie `-itsoffset` 0,04 s bei 24 und 1/3 s bei 25 Bildern; Abweichung nur in der letzten Stelle (z. B. `1.9349999999999996` statt `1.935`). Bei 24 Bildern/s und ganzen Sekunden
+fällt es nicht auf (die Werte sind exakt darstellbar), deshalb war die Nachstellung mit `-output_ts_offset 5`, 24 fps bitgleich. Bei MP4 (nur H.264 wird
+gelesen) trat es nur mit einer Audiospur auf, die früher beginnt (die Startzeit der Datei ist das Minimum aller Spuren); 65 von 360 MP4-Clips (je Variante Voll und Überspringen). Nach dem Fix: 288 von 288 Läufen der Matrix aus MKV und H.264-MP4 ohne Audio bitgleich (MPEG-2 in MP4 bleibt `unsupported:codec`) und 680 von 720 MP4-Läufen mit und ohne Audio bitgleich, der Rest benannte Ablehnung (`pts_not_monotonic` bei 29,97 fps mit `-video_track_timescale 25`, schon vorher), dazu 96 MKV-Läufe mit früherer/späterer Audiospur (AAC, Opus) bitgleich.
+Fix: `Track::time_shift` wird jetzt auch für MKV und MP4 gesetzt (`demux::start_time_shift`/`ticks_to_micros`/`micros_to_shift`):
+- MKV (`mkv.rs::file_start`): Start = Minimum aus der kleinsten Video-PTS und dem ersten Block jeder Audio-/weiteren Videospur. Untertitel- und
+  Datenspuren, die vor dem Rest beginnen, werden als `unsupported:start_time` abgelehnt (ffmpegs Ergebnis hängt dort von der Probe-Tiefe ab).
+- MP4 (`mp4.rs::file_time_shift`): Startzeit einer Spur mit Edit-List = Summe der führenden leeren Edits (`mov_fix_index`:
+  `st->start_time = empty_edits_sum_duration`, je Eintrag Film- nach Spurzeitskala gerundet), ohne Edit-List die kleinste PTS (Video) bzw. 0 (Audio);
+  die Video-PTS der Pakettabelle beginnen bei 0, daher `+ leere Edits` zurück auf ffmpegs Rohzeit. Untertitel-/Zeitcode-/Datenspuren, die weniger als
+  1 s vor Video/Audio beginnen, sind `unsupported:start_time`.
+Nachher: alle Matrizen bitgleich (siehe `tests/video_start_time.rs`).
 
 ### 10.2 MPEG-Programmstrom (`mpegps.rs`) und Transportstrom (`mpegts.rs`, gemeinsam `pes.rs`): freigegeben im eindeutigen Fall
 

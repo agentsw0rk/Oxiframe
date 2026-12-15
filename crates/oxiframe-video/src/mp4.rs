@@ -17,7 +17,7 @@ use crate::VideoError;
 use crate::bytes::Bytes;
 use crate::demux::{
     Codec, ContainerColor, DISCARD, KEY, MAX_SAMPLE_SIZE, MAX_SAMPLES, Rational, Sample, Track,
-    av_reduce, av_rescale,
+    av_reduce, av_rescale, micros_to_shift, ticks_to_micros,
 };
 use crate::geometry::{Crop, Transform};
 use crate::source::{ByteSource, read_exact_at};
@@ -111,6 +111,7 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
     let mut b = Bytes::new(moov);
     let mut movie_timescale = 0u32;
     let mut video: Option<TrakInfo> = None;
+    let mut others: Vec<LightTrak> = Vec::new();
     let mut has_mvex = false;
     // Film-Matrix (`mvhd`); bis dahin 0 wie in ffmpeg (`movie_display_matrix` ist genullt).
     let mut movie_matrix = [0i32; 9];
@@ -130,10 +131,12 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
                 }
             }
             b"mvex" => has_mvex = true,
-            b"trak" if video.is_none() => {
-                let t = parse_trak(body, &movie_matrix)?;
-                if &t.handler == b"vide" {
-                    video = Some(t);
+            b"trak" => {
+                let light = light_trak(body)?;
+                if &light.handler == b"vide" && video.is_none() {
+                    video = Some(parse_trak(body, &movie_matrix)?);
+                } else {
+                    others.push(light);
                 }
             }
             _ => {}
@@ -187,13 +190,15 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
         return Err(VideoError::invalid("Videostrom ohne Pakete"));
     }
     let samples = build_samples(&t, movie_timescale, file_len)?;
+    let time_base = av_reduce(1, t.timescale as i64, i32::MAX as i64)
+        .ok_or_else(|| VideoError::invalid("Zeitbasis"))?;
+    let time_shift = file_time_shift(&t, &samples, &others, movie_timescale, time_base)?;
     let (avg, r) = frame_rates(&t);
     Ok(Track {
         container: "mov",
         codec: Codec::H264,
         avcc,
-        time_base: av_reduce(1, t.timescale as i64, i32::MAX as i64)
-            .ok_or_else(|| VideoError::invalid("Zeitbasis"))?,
+        time_base,
         avg_frame_rate: avg,
         r_frame_rate: r,
         color: t.color,
@@ -203,7 +208,7 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
         packet_prefix: Vec::new(),
         samples,
         es_map: None,
-        time_shift: 0,
+        time_shift,
     })
 }
 
@@ -739,6 +744,133 @@ fn apply_edit_list(
         s.pts = new_dts + dts_shift + ctts[i] - shift;
     }
     Ok(())
+}
+
+/// Was für die Startzeit der Datei von einer anderen Spur gebraucht wird.
+struct LightTrak {
+    handler: [u8; 4],
+    timescale: u32,
+    elst: Option<Vec<(u64, i64, i16, i16)>>,
+}
+
+fn light_trak(body: &[u8]) -> Result<LightTrak, VideoError> {
+    let mut t = LightTrak {
+        handler: [0; 4],
+        timescale: 0,
+        elst: None,
+    };
+    let mut b = Bytes::new(body);
+    while let Some((kind, body)) = b.next_box()? {
+        match &kind {
+            b"edts" => {
+                let mut e = Bytes::new(body);
+                while let Some((kind, body)) = e.next_box()? {
+                    if &kind == b"elst" {
+                        t.elst = Some(parse_elst(body)?);
+                    }
+                }
+            }
+            b"mdia" => {
+                let mut m = Bytes::new(body);
+                while let Some((kind, body)) = m.next_box()? {
+                    match &kind {
+                        b"mdhd" => {
+                            let (version, mut x) = full_box(body)?;
+                            x.skip(if version == 1 { 16 } else { 8 })?;
+                            t.timescale = x.u32()?;
+                        }
+                        b"hdlr" => {
+                            let (_, mut x) = full_box(body)?;
+                            x.skip(4)?;
+                            t.handler = x.fourcc()?;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(t)
+}
+
+/// Dauer der leeren Edits am Anfang der Edit-List in Ticks der Spur (`mov_fix_index`:
+/// `empty_edits_sum_duration`, jede Dauer einzeln von der Film- in die Spur-Zeitskala gerundet).
+fn leading_empty(
+    elst: &[(u64, i64, i16, i16)],
+    timescale: u32,
+    movie_timescale: u32,
+) -> Result<i64, VideoError> {
+    if movie_timescale == 0 {
+        return Err(VideoError::invalid("mvhd-Zeitskala 0"));
+    }
+    let mut empty = 0i64;
+    for &(duration, media_time, _, _) in elst {
+        if media_time != -1 {
+            break;
+        }
+        empty += av_rescale(
+            i64::try_from(duration).unwrap_or(i64::MAX),
+            timescale as i64,
+            movie_timescale as i64,
+        )
+        .ok_or_else(|| VideoError::invalid("Edit-Dauer"))?;
+    }
+    Ok(empty)
+}
+
+/// `Track::time_shift` wie ffmpeg-CLI: `ts_offset = -Startzeit der Datei`, die Startzeit der Datei ist
+/// das Minimum der Startzeiten aller Video- und Audiospuren (`update_stream_timings`), jeweils
+/// in Mikrosekunden. Startzeit einer Spur mit Edit-List: Summe der führenden leeren Edits
+/// (`mov_fix_index`), sonst die erste PTS (Video) bzw. 0 (Audio). Die PTS des Videos liegen hier ohne
+/// diese Startzeit (Bild 0 bei 0), also `+ leere Edits` zurück auf ffmpegs Rohzeit. Andere Spuren
+/// (Untertitel, Timecode, Daten) zählen nur, wenn sie weniger als 1 s vor dem Rest beginnen; dann
+/// hängt das Ergebnis von ffmpegs Probe ab und wird abgelehnt.
+fn file_time_shift(
+    t: &TrakInfo,
+    samples: &[Sample],
+    others: &[LightTrak],
+    movie_timescale: u32,
+    time_base: Rational,
+) -> Result<i64, VideoError> {
+    let bad = || VideoError::invalid("Startzeit");
+    let (base, video_start) = match &t.elst {
+        Some(elst) => {
+            let empty = leading_empty(elst, t.timescale, movie_timescale)?;
+            (empty, empty)
+        }
+        None => {
+            let kept = samples.iter().filter(|s| s.flags & DISCARD == 0);
+            (0, kept.map(|s| s.pts).min().unwrap_or(0))
+        }
+    };
+    let mut start = ticks_to_micros(video_start, time_base).ok_or_else(bad)?;
+    let mut text: Option<i64> = None;
+    for o in others {
+        if o.timescale == 0 {
+            continue;
+        }
+        let ticks = match &o.elst {
+            Some(elst) => leading_empty(elst, o.timescale, movie_timescale)?,
+            None => 0,
+        };
+        let micros = ticks_to_micros(ticks, (1, o.timescale as i64)).ok_or_else(bad)?;
+        if &o.handler == b"soun" || &o.handler == b"vide" {
+            start = start.min(micros);
+        } else {
+            text = Some(text.map_or(micros, |m: i64| m.min(micros)));
+        }
+    }
+    if let Some(text) = text
+        && text < start
+        && start - text < 1_000_000
+    {
+        return Err(VideoError::unsupported(
+            "start_time",
+            "Untertitel-/Datenspur beginnt knapp vor Video und Audio",
+        ));
+    }
+    Ok(base + micros_to_shift(start, time_base).ok_or_else(bad)?)
 }
 
 #[cfg(test)]

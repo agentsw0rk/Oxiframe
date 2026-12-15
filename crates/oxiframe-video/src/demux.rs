@@ -184,10 +184,39 @@ pub fn av_rescale(a: i64, b: i64, c: i64) -> Option<i64> {
     i64::try_from(r).ok()
 }
 
+/// Verschiebung (in Ticks der Zeitbasis `num/den`), die ffmpeg-CLI auf jede PTS addiert, wenn die
+/// Startzeit der Datei `start` (Ticks) ist: `ts_offset = -start_time` liegt in Mikrosekunden
+/// (`av_rescale_q(start, tb, 1/10^6)`) und wird je Paket mit `av_rescale_q(ts_offset, 1/10^6, tb)`
+/// zurückgerechnet (Rundung zur nächsten Zahl). Bei Zeitbasen, die Mikrosekunden nicht ganz
+/// auflösen, kann das von `-start` um einen Tick abweichen.
+pub fn start_time_shift(start: i64, time_base: Rational) -> Option<i64> {
+    micros_to_shift(ticks_to_micros(start, time_base)?, time_base)
+}
+
+/// `av_rescale_q(ticks, time_base, 1/10^6)`.
+pub fn ticks_to_micros(ticks: i64, time_base: Rational) -> Option<i64> {
+    av_rescale(ticks, time_base.0.checked_mul(1_000_000)?, time_base.1)
+}
+
+/// Negierte Rückrechnung `-av_rescale_q(micros, 1/10^6, time_base)` (siehe [`start_time_shift`]).
+pub fn micros_to_shift(micros: i64, time_base: Rational) -> Option<i64> {
+    av_rescale(micros, time_base.1, time_base.0.checked_mul(1_000_000)?)?.checked_neg()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn start_shift_is_whole_ticks() {
+        // Matroska (1/1000): Startzeit 3000 ms bleibt 3000 Ticks.
+        assert_eq!(start_time_shift(3000, (1, 1000)), Some(-3000));
+        // 1/12800: 38400 Ticks = 3 s = 3 000 000 µs, zurück genau 38400.
+        assert_eq!(start_time_shift(38400, (1, 12800)), Some(-38400));
+        // Gerundet über Mikrosekunden: 1 Tick bei 1/90000 = 11,1 µs -> 11 µs -> 0,99 Ticks -> 1.
+        assert_eq!(start_time_shift(1, (1, 90000)), Some(-1));
+        assert_eq!(start_time_shift(0, (1, 90000)), Some(0));
+    }
     #[test]
     fn reduce_like_ffmpeg() {
         // Matroska DefaultDuration 41666667 ns: ffprobe meldet 24/1.

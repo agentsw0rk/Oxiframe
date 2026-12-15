@@ -12,6 +12,7 @@
 use crate::VideoError;
 use crate::demux::{
     Codec, ContainerColor, KEY, MAX_SAMPLE_SIZE, MAX_SAMPLES, Sample, Track, av_reduce,
+    start_time_shift,
 };
 use crate::geometry::Crop;
 use crate::source::ByteSource;
@@ -274,6 +275,9 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
     let mut timestamp_scale = 1_000_000u64;
     let mut video: Option<VideoTrackInfo> = None;
     let mut samples: Vec<Sample> = Vec::new();
+    let mut kinds: Vec<(u64, u64)> = Vec::new();
+    // Zeit des ersten Blocks jeder anderen Spur (Dateireihenfolge).
+    let mut firsts: Vec<(u64, i64)> = Vec::new();
     let mut pos = segment_start;
     while pos < segment_end {
         let (id, size, head) = r.header(pos)?;
@@ -291,7 +295,7 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
             TRACKS => {
                 let size = size.ok_or_else(|| VideoError::invalid("Tracks ohne Größe"))?;
                 if video.is_none() {
-                    video = parse_tracks(&mut r, data, data + size)?;
+                    video = parse_tracks(&mut r, data, data + size, &mut kinds)?;
                 }
             }
             CLUSTER => {
@@ -309,6 +313,7 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
                     size.is_none(),
                     track.number,
                     &mut samples,
+                    &mut firsts,
                 )?;
                 continue;
             }
@@ -396,12 +401,16 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
         (default_duration / div as u64) as i64,
         30000,
     );
+    let time_base = av_reduce(timestamp_scale as i64, 1_000_000_000, i32::MAX as i64)
+        .ok_or_else(|| VideoError::invalid("Zeitbasis"))?;
+    let start = file_start(&samples, &kinds, &firsts)?;
+    let time_shift =
+        start_time_shift(start, time_base).ok_or_else(|| VideoError::invalid("Startzeit"))?;
     Ok(Track {
         container: "matroska",
         codec,
         avcc,
-        time_base: av_reduce(timestamp_scale as i64, 1_000_000_000, i32::MAX as i64)
-            .ok_or_else(|| VideoError::invalid("Zeitbasis"))?,
+        time_base,
         avg_frame_rate: avg,
         // matroskadec setzt r_frame_rate = avg_frame_rate (außer HEVC).
         r_frame_rate: avg,
@@ -415,7 +424,7 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
         packet_prefix: strip,
         samples,
         es_map: None,
-        time_shift: 0,
+        time_shift,
     })
 }
 
@@ -490,17 +499,32 @@ fn parse_tracks(
     r: &mut Reader,
     start: u64,
     end: u64,
+    kinds: &mut Vec<(u64, u64)>,
 ) -> Result<Option<VideoTrackInfo>, VideoError> {
     let mut found: Option<VideoTrackInfo> = None;
     children(r, start, end, |r, id, data, size| {
-        if id != TRACK_ENTRY || found.is_some() {
+        if id != TRACK_ENTRY {
+            return Ok(());
+        }
+        // Nummer und Typ jeder Spur (für die Startzeit der Datei), die Einzelheiten nur der ersten
+        // Videospur.
+        let (mut number, mut kind) = (0, 0);
+        children(r, data, data + size, |r, id, d, s| {
+            match id {
+                TRACK_NUMBER => number = uint(&r.bytes(d, s)?)?,
+                TRACK_TYPE => kind = uint(&r.bytes(d, s)?)?,
+                _ => {}
+            }
+            Ok(())
+        })?;
+        kinds.push((number, kind));
+        if found.is_some() {
             return Ok(());
         }
         let mut t = VideoTrackInfo {
             timestamp_scale_ok: true,
             ..Default::default()
         };
-        let mut kind = 0;
         children(r, data, data + size, |r, id, d, s| {
             match id {
                 TRACK_NUMBER => t.number = uint(&r.bytes(d, s)?)?,
@@ -572,6 +596,7 @@ fn scan_cluster(
     unknown_size: bool,
     track: u64,
     samples: &mut Vec<Sample>,
+    firsts: &mut Vec<(u64, i64)>,
 ) -> Result<u64, VideoError> {
     let mut cluster_ts: Option<u64> = None;
     let mut pos = start;
@@ -590,7 +615,7 @@ fn scan_cluster(
             CLUSTER_TIMESTAMP => cluster_ts = Some(uint(&r.bytes(data, size)?)?),
             SIMPLE_BLOCK => {
                 let ts = cluster_ts.ok_or_else(|| VideoError::invalid("Block vor Cluster-Zeit"))?;
-                block(r, data, size, ts, track, None, samples)?;
+                block(r, data, size, ts, track, None, samples, firsts)?;
             }
             BLOCK_GROUP => {
                 let ts = cluster_ts.ok_or_else(|| VideoError::invalid("Block vor Cluster-Zeit"))?;
@@ -605,7 +630,7 @@ fn scan_cluster(
                     Ok(())
                 })?;
                 if let Some((d, s)) = block_pos {
-                    block(r, d, s, ts, track, Some(!has_reference), samples)?;
+                    block(r, d, s, ts, track, Some(!has_reference), samples, firsts)?;
                 }
             }
             _ => {}
@@ -615,6 +640,7 @@ fn scan_cluster(
     Ok(end)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn block(
     r: &mut Reader,
     data: u64,
@@ -623,10 +649,22 @@ fn block(
     track: u64,
     group_key: Option<bool>,
     samples: &mut Vec<Sample>,
+    firsts: &mut Vec<(u64, i64)>,
 ) -> Result<(), VideoError> {
     let buf = r.head(data)?;
     let (number, len) = read_size(buf)?;
     if number != Some(track) {
+        if let Some(number) = number
+            && !firsts.iter().any(|&(n, _)| n == number)
+        {
+            let buf = r.at(data + len as u64, 3)?;
+            let rel = i16::from_be_bytes([buf[0], buf[1]]) as i64;
+            let pts = i64::try_from(cluster_ts)
+                .ok()
+                .and_then(|c| c.checked_add(rel))
+                .ok_or_else(|| VideoError::invalid("Zeitstempel"))?;
+            firsts.push((number, pts));
+        }
         return Ok(());
     }
     let buf = r.at(data + len as u64, 3)?;
@@ -657,4 +695,32 @@ fn block(
         flags: if key { KEY } else { 0 },
     });
     Ok(())
+}
+
+/// Startzeit der Datei in Ticks wie ffmpegs `ic->start_time`: das Minimum der Startzeiten aller
+/// Video- und Audiospuren (Startzeit einer Spur = Zeit ihres ersten Pakets; beim Video die kleinste
+/// PTS). Untertitel- und Datenspuren zählen nur, wenn sie früher beginnen; dann hängt die Startzeit
+/// von der Probe-Tiefe von ffmpeg ab und wird abgelehnt.
+fn file_start(
+    samples: &[Sample],
+    kinds: &[(u64, u64)],
+    firsts: &[(u64, i64)],
+) -> Result<i64, VideoError> {
+    let mut start = samples.iter().map(|s| s.pts).min().unwrap_or(0);
+    for &(number, first) in firsts {
+        let kind = kinds.iter().find(|k| k.0 == number).map(|k| k.1);
+        if matches!(kind, Some(1 | 2)) {
+            start = start.min(first);
+        }
+    }
+    for &(number, first) in firsts {
+        let kind = kinds.iter().find(|k| k.0 == number).map(|k| k.1);
+        if !matches!(kind, Some(1 | 2)) && first < start {
+            return Err(VideoError::unsupported(
+                "start_time",
+                "Untertitel-/Datenspur beginnt vor Video und Audio",
+            ));
+        }
+    }
+    Ok(start)
 }
