@@ -3,8 +3,9 @@
 //! Datei. Vergleicht die Antwort mit einer Referenz-Hashliste (`oxiframe hash`).
 //!
 //! Aufruf: `wasmrun <wasm> video <video> [--sph S] [--mode full|skip] [--fuel N|--nofuel]
-//! [--mem MiB] [--ref ref.json] [--bytes] [--parts K]`
+//! [--mem MiB] [--ref ref.json] [--bytes] [--parts K] [--threads N]`
 //! `--parts K`: K Aufrufe (Teil 0..K, je frische Instanz), Listen aneinandergehängt verglichen.
+//! `--threads N`: die K Teile auf N Threads verteilen (je Teil eigene Store/Instanz, gemeinsame Datei).
 //! `--bytes`: Datei als Base64 in der Anfrage (`hash_video_bytes`) statt über `read_at`.
 
 use std::fs::File;
@@ -15,7 +16,7 @@ use wasmtime::{Caller, Config, Engine, Linker, Module, Store, StoreLimits, Store
 
 struct Host {
     limits: StoreLimits,
-    file: File,
+    file: std::sync::Arc<File>,
     len: u64,
     reads: u64,
     bytes: u64,
@@ -54,7 +55,16 @@ fn read_at(mut caller: Caller<'_, Host>, offset: i64, ptr: i32, len: i32) -> i32
 
 pub fn run(wasm: &[u8], args: &[String]) {
     let path = &args[0];
-    let (mut sph, mut mode, mut fuel, mut mem_mib, mut reference, mut bytes, mut parts) = (
+    let (
+        mut sph,
+        mut mode,
+        mut fuel,
+        mut mem_mib,
+        mut reference,
+        mut bytes,
+        mut parts,
+        mut threads,
+    ) = (
         1.0f64,
         "full".to_owned(),
         Some(1u64 << 62),
@@ -62,6 +72,7 @@ pub fn run(wasm: &[u8], args: &[String]) {
         None,
         false,
         0u32,
+        1usize,
     );
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
@@ -74,6 +85,7 @@ pub fn run(wasm: &[u8], args: &[String]) {
             "--ref" => reference = Some(std::fs::read_to_string(it.next().unwrap()).unwrap()),
             "--bytes" => bytes = true,
             "--parts" => parts = it.next().unwrap().parse().unwrap(),
+            "--threads" => threads = it.next().unwrap().parse().unwrap(),
             other => panic!("unbekannte Option {other}"),
         }
     }
@@ -118,75 +130,53 @@ pub fn run(wasm: &[u8], args: &[String]) {
         })
         .collect();
 
+    let shared = std::sync::Arc::new(File::open(path).unwrap());
+    let file_len = shared.metadata().unwrap().len();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<std::sync::Mutex<Option<PartResult>>> =
+        calls.iter().map(|_| std::sync::Mutex::new(None)).collect();
     let started = Instant::now();
     let cpu0 = cpu_seconds();
+    // `threads` Arbeiter ziehen die Teile der Reihe nach (Nummer aufsteigend) aus einer Warteschlange;
+    // jeder Aufruf hat eigene Store und Instanz, die Datei ist gemeinsam und nur lesend (read_at).
+    std::thread::scope(|s| {
+        for _ in 0..threads.max(1) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if i >= calls.len() {
+                        break;
+                    }
+                    let r = run_part(
+                        &module, &linker, &shared, file_len, &calls[i], fuel, mem_mib,
+                    );
+                    *results[i].lock().unwrap() = Some(r);
+                }
+            });
+        }
+    });
     let (mut fuel_sum, mut fuel_max, mut peak, mut reads, mut read_bytes) = (0u64, 0u64, 0, 0, 0);
     let mut lists: Vec<String> = Vec::new();
     let mut error = None;
-    for request in &calls {
-        let file = File::open(path).unwrap();
-        let len = file.metadata().unwrap().len();
-        let host = Host {
-            limits: StoreLimitsBuilder::new().memory_size(mem_mib << 20).build(),
-            file,
-            len,
-            reads: 0,
-            bytes: 0,
-        };
-        let mut store = Store::new(&engine, host);
-        store.limiter(|h| &mut h.limits);
-        if let Some(f) = fuel {
-            store.set_fuel(f).unwrap();
-            store.set_epoch_deadline(u64::MAX / 2);
-        }
-        let instance = linker.instantiate(&mut store, &module).unwrap();
-        let memory = instance.get_memory(&mut store, "memory").unwrap();
-        let alloc = instance
-            .get_typed_func::<i32, i32>(&mut store, "gw_alloc")
-            .unwrap();
-        let gw_call = instance
-            .get_typed_func::<(i32, i32), i64>(&mut store, "gw_call")
-            .unwrap();
-        let outcome = (|| -> Result<String, String> {
-            let ptr = alloc
-                .call(&mut store, request.len() as i32)
-                .map_err(|e| format!("gw_alloc: {e:?}"))?;
-            memory
-                .write(&mut store, ptr as usize, request.as_bytes())
-                .map_err(|e| e.to_string())?;
-            let packed = gw_call
-                .call(&mut store, (ptr, request.len() as i32))
-                .map_err(|e| match e.downcast_ref::<wasmtime::Trap>() {
-                    Some(t) => format!("Trap {t}"),
-                    None => format!("{e}"),
-                })? as u64;
-            let (p, l) = ((packed >> 32) as usize, (packed & 0xffff_ffff) as usize);
-            let mut out = vec![0u8; l];
-            memory
-                .read(&store, p, &mut out)
-                .map_err(|e| e.to_string())?;
-            Ok(String::from_utf8_lossy(&out).into_owned())
-        })();
-        if let Some(f) = fuel {
-            let used = f - store.get_fuel().unwrap_or(0);
-            fuel_sum += used;
-            fuel_max = fuel_max.max(used);
-        }
-        peak = peak.max(memory.data_size(&store));
-        reads += store.data().reads;
-        read_bytes += store.data().bytes;
-        match outcome {
+    let mut per_part = Vec::new();
+    for (i, slot) in results.iter().enumerate() {
+        let r = slot.lock().unwrap().take().unwrap();
+        fuel_sum += r.fuel;
+        fuel_max = fuel_max.max(r.fuel);
+        peak = peak.max(r.memory);
+        reads += r.reads;
+        read_bytes += r.bytes;
+        per_part.push(format!("{i}:{:.3e}/{:.1}s", r.fuel as f64, r.secs));
+        match r.outcome {
             Err(e) => {
-                error = Some(e);
-                break;
+                error.get_or_insert(e);
             }
             Ok(out) => {
                 let v: serde_json::Value = serde_json::from_str(&out).unwrap();
                 match v.get("ok").and_then(|t| t.as_str()) {
                     Some(text) => lists.push(text.to_owned()),
                     None => {
-                        error = Some(format!("err {}", v["err"]));
-                        break;
+                        error.get_or_insert(format!("err {}", v["err"]));
                     }
                 }
             }
@@ -218,8 +208,9 @@ pub fn run(wasm: &[u8], args: &[String]) {
             "aus".to_owned()
         }
     };
+    let (rss, pp) = (peak_rss_mib(), per_part.join(" "));
     println!(
-        "{} mode={mode} sph={sph} parts={} imports={imports:?} compile={compile_s:.2}s wall={wall:.2}s cpu={cpu:.2}s fuel={} fuel_max_call={} mem={:.1}MiB reads={reads} read_bytes={read_bytes} {verdict}",
+        "{} mode={mode} sph={sph} parts={} threads={threads} rss_peak={rss:.1}MiB per_part=[{pp}] imports={imports:?} compile={compile_s:.2}s wall={wall:.2}s cpu={cpu:.2}s fuel={} fuel_max_call={} mem={:.1}MiB reads={reads} read_bytes={read_bytes} {verdict}",
         std::path::Path::new(path)
             .file_name()
             .unwrap()
@@ -238,4 +229,85 @@ fn cpu_seconds() -> f64 {
     let f: Vec<&str> = rest.split_whitespace().collect();
     let ticks = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
     (ticks(11) + ticks(12)) / 100.0
+}
+
+struct PartResult {
+    outcome: Result<String, String>,
+    fuel: u64,
+    memory: usize,
+    reads: u64,
+    bytes: u64,
+    secs: f64,
+}
+
+/// Ein Aufruf mit eigener Store und Instanz über die gemeinsame, nur lesend genutzte Datei.
+fn run_part(
+    module: &Module,
+    linker: &Linker<Host>,
+    file: &std::sync::Arc<File>,
+    len: u64,
+    request: &str,
+    fuel: Option<u64>,
+    mem_mib: usize,
+) -> PartResult {
+    let t = Instant::now();
+    let host = Host {
+        limits: StoreLimitsBuilder::new().memory_size(mem_mib << 20).build(),
+        file: file.clone(),
+        len,
+        reads: 0,
+        bytes: 0,
+    };
+    let mut store = Store::new(module.engine(), host);
+    store.limiter(|h| &mut h.limits);
+    if let Some(f) = fuel {
+        store.set_fuel(f).unwrap();
+        store.set_epoch_deadline(u64::MAX / 2);
+    }
+    let instance = linker.instantiate(&mut store, module).unwrap();
+    let memory = instance.get_memory(&mut store, "memory").unwrap();
+    let alloc = instance
+        .get_typed_func::<i32, i32>(&mut store, "gw_alloc")
+        .unwrap();
+    let gw_call = instance
+        .get_typed_func::<(i32, i32), i64>(&mut store, "gw_call")
+        .unwrap();
+    let outcome = (|| -> Result<String, String> {
+        let ptr = alloc
+            .call(&mut store, request.len() as i32)
+            .map_err(|e| format!("gw_alloc: {e:?}"))?;
+        memory
+            .write(&mut store, ptr as usize, request.as_bytes())
+            .map_err(|e| e.to_string())?;
+        let packed = gw_call
+            .call(&mut store, (ptr, request.len() as i32))
+            .map_err(|e| match e.downcast_ref::<wasmtime::Trap>() {
+                Some(t) => format!("Trap {t}"),
+                None => format!("{e}"),
+            })? as u64;
+        let (p, l) = ((packed >> 32) as usize, (packed & 0xffff_ffff) as usize);
+        let mut out = vec![0u8; l];
+        memory
+            .read(&store, p, &mut out)
+            .map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    })();
+    PartResult {
+        outcome,
+        fuel: fuel.map_or(0, |f| f - store.get_fuel().unwrap_or(0)),
+        memory: memory.data_size(&store),
+        reads: store.data().reads,
+        bytes: store.data().bytes,
+        secs: t.elapsed().as_secs_f64(),
+    }
+}
+
+/// Spitzen-RSS des Prozesses (VmHWM) in MiB.
+fn peak_rss_mib() -> f64 {
+    let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    s.lines()
+        .find_map(|l| l.strip_prefix("VmHWM:"))
+        .and_then(|v| v.split_whitespace().next()?.parse::<f64>().ok())
+        .unwrap_or(0.0)
+        / 1024.0
 }

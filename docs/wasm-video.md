@@ -90,10 +90,10 @@ Abgelehnt wird mit `unsupported:`, jeweils mit Grund:
 | testdata/crop.mp4 | MP4 | gleich | gleich | gleich (auch `--bytes`) | gleich |
 | tears_of_steel.mov (12:14) | MOV 1280×534 | gleich | gleich | gleich | gleich |
 | tears60.mov (60 s, Edit-List, 8 verworfen) | MOV | gleich | gleich | gleich | gleich |
-| tears60.mkv | MKV | gleich | gleich | – | – |
-| big_buck_bunny.mp4 | MP4 | gleich | gleich | – | – |
+| tears60.mkv | MKV | gleich | gleich | gleich (Fork) | gleich (Fork) |
+| big_buck_bunny.mp4 | MP4 1080p | gleich | gleich | gleich (Fork, 5b) | gleich (Fork, 5b) |
 | bbb30.mp4 (100 verworfen) | MP4 | gleich | gleich | – | – |
-| sintel.mkv | MKV 1920×818 | gleich | gleich | – | – |
+| sintel.mkv | MKV 1920×818 | gleich | gleich | gleich (Fork, 5b) | gleich (Fork, 5b) |
 | elephants_dream.mov | MOV 720×405 | `unsupported:odd_size (720x405)` | ebenso | ebenso | ebenso |
 
 Teile: tears60.mov nativ mit 5 Teilen (voll und skip) zusammengesetzt gleich, ebenso in WASM mit 4 Teilen (skip), 3 Teilen (voll) und 2 Teilen über `--bytes`; außerdem tears60.mkv mit 3 Teilen und orig.mp4 mit 2 Teilen. Der Aufschlag für Teile liegt unter 0,1 % Fuel, weil jeder Aufruf `moov` und die NAL-Köpfe der Keyframes liest.
@@ -136,7 +136,7 @@ simd128 ist im WASM-Build über `.cargo/config.toml` an (wie beim Kern); ohne si
 **Bitgleichheit (geprüft, Fork-Build, WASM in wasmtime gegen die Referenzlisten von `oxiframe hash`, `--ref`):**
 orig.mp4, crop.mp4, tears60.mov, tears60.mkv, bbb30.mp4 (je voll und skip), tears60.mov mit 4 Teilen (skip) und über
 `--bytes` (voll), tears_of_steel.mov 12:14 (voll und skip): alles BITGLEICH. Dazu grün: `tests/video_pipeline.rs`,
-`cargo test -p oxiframe-video -p oxiframe-video-wasm`. Nativ (x86, der Patch ändert auch `simd/x86.rs`): `oxiframe-video` voll und skip auf big_buck_bunny.mp4, sintel.mkv und tears_of_steel.mov (6 Läufe) Byte für Byte gleich den Referenzlisten (`cmp`; Wanduhr wegen Fremdlast nicht verwertbar). Nicht neu geprüft: WASM für sintel.mkv und big_buck_bunny.mp4 in voller Länge (waren auch vorher nicht gemessen).
+`cargo test -p oxiframe-video -p oxiframe-video-wasm`. Nativ (x86, der Patch ändert auch `simd/x86.rs`): `oxiframe-video` voll und skip auf big_buck_bunny.mp4, sintel.mkv und tears_of_steel.mov (6 Läufe) Byte für Byte gleich den Referenzlisten (`cmp`; Wanduhr wegen Fremdlast nicht verwertbar). WASM für sintel.mkv und big_buck_bunny.mp4 in voller Länge: siehe 5b.
 
 **Messwerte** (wasmtime 50.0.2, Fuel exakt; Wanduhr und CPU mit Fremdlast 3–8 auf der Maschine, also unsicher;
 CPU-Zeit ist die bessere Größe). Vorher = Zahlen aus Abschnitt 5 (Crate 0.6.1 ohne Patch):
@@ -168,6 +168,117 @@ wie tears, der Inhalt (Bewegung, Bitrate) aber nicht aus 12 Minuten Animationsfi
 
 Gegenüber der alten Hochrechnung (Voll 6,9·10¹³ Fuel, 1 h 44 min bei 534 Zeilen) ist das rund die Hälfte an Fuel und
 etwa 2/5 weniger Zeit, trotz 720p statt 534 Zeilen. Unsicher bleiben die Last (Wanduhr), andere CPUs und der Inhalt.
+## 5b. Volle Läufe in 1080p (mit SIMD-Fork)
+
+Gemessen mit `scripts/wasmrun` (wasmtime 50.0.2), eine Instanz, 256 MiB Speichergrenze, 1 Hash je Sekunde, jeweils gegen die Referenz der CLI. Alle Läufe sind **bitgleich**. Fuel ist exakt. Die Wandzeiten stammen von einer Maschine mit Fremdlast 2,4 bis 7,6 (Last je Lauf im Log `p56.log`); die CPU-Zeit ist belastbarer als die Wandzeit.
+
+| Film | Auflösung | Länge/Frames | Modus | Fuel | CPU-Zeit | Wand | Speicher Modul | Prozess-RSS |
+|---|---|---|---|---|---|---|---|---|
+| `big_buck_bunny.mp4` | 1920×1080 | 635 | skip | 2,79e12 | 298 s | 299 s | 114 MiB | 163 MiB |
+| `big_buck_bunny.mp4` | 1920×1080 | 635 | voll | 4,65e12 | 494 s | 541 s | 116 MiB | 158 MiB |
+| `sintel.mkv` | 1920×818 | 888 | skip | 4,18e12 | 470 s | 645 s | 94 MiB | 142 MiB |
+| `sintel.mkv` | 1920×818 | 888 | voll | 6,99e12 | 789 s | 1023 s | 94 MiB | 141 MiB |
+
+Die 64 MiB, die ahornblatt standardmäßig vergibt, reichen für 1080p nicht. Ein Modul braucht dort etwa 94 bis 118 MiB, Prozess-RSS bis 163 MiB.
+
+**Hochrechnung 2 h bei 1080p (Rechnung, nicht gemessen):** linear in der Länge aus den CPU-Zeiten je Filmsekunde.
+- `big_buck_bunny`-Basis (1920×1080): skip etwa 56 min, voll etwa 93 min CPU.
+- `sintel`-Basis (1920×818), auf 1080p umgerechnet mit dem Pixelfaktor 1,32: skip etwa 84 min, voll etwa 141 min CPU.
+- Die beiden Filme liegen deutlich auseinander (sintel kostet je Pixel mehr). Beide sind Animationsfilme. Ein Spielfilm mit Filmkorn kann teurer sein. Ich nehme für 1080p deshalb einen Bereich von etwa 55 bis 140 min je Kern an, die Streuung des Inhalts ist größer als die der Messung.
+
+## 5c. Parallele Teile
+
+`scripts/wasmrun video ... --parts K --threads N` verteilt die K Teile (Schnitt an IDR-Paketen) über eine Warteschlange auf N Threads. Jeder Teil hat eigene Store und Instanz, die Datei ist gemeinsam und nur lesend (`read_at`). Die Teile werden nach Nummer zusammengeführt. Alle Läufe sind **bitgleich** zum einteiligen Lauf und zur CLI. Modus skip, 16 Teile.
+
+| Film | Threads | Wand | CPU-Summe | Speedup (CPU-Summe ÷ Wand) | Effizienz | Prozess-RSS | größter Aufruf |
+|---|---|---|---|---|---|---|---|
+| `tears_of_steel` (720p) | 2 | 94,7 s | 185 s | 1,96 | 98 % | 118 MiB | 1,34e11 Fuel |
+| `tears_of_steel` (720p) | 4 | 54,0 s | 189 s | 3,50 | 87 % | 178 MiB | 1,34e11 Fuel |
+| `big_buck_bunny` (1080p) | 2 | 162,7 s | 307 s | 1,89 | 94 % | 271 MiB | 3,60e11 Fuel |
+| `big_buck_bunny` (1080p) | 4 | 95,8 s | 307 s | 3,21 | 80 % | 490 MiB | 3,60e11 Fuel |
+
+- **Zusatzkosten der Teilung:** Der Gesamt-Fuel steigt kaum (tears 1,5629e12 auf 1,5621e12 bei einem Teil gegenüber 16 Teilen, bbb 2,792e12 auf 2,793e12) und ist auch unabhängig von der Threadzahl. Die CPU-Zeit ändert sich um höchstens 4 %.
+- **Speedup nur als Verhältnis CPU-Summe zu Wand angegeben.** Der 16-Teile-Lauf mit einem Thread hatte eine verfälschte Wandzeit (494 s bei tears, 499 s bei bbb), weil gleichzeitig Fremdlast lief. Er taugt nicht als Vergleichswert.
+- **Ungleiche Teile:** Der größte Teil macht bei tears 8,6 % und bei bbb 12,9 % des Gesamt-Fuels aus. Das begrenzt den Speedup bei 16 Teilen auf etwa 11,6 (tears) bzw. 7,7 (bbb). Mehr Teile (z. B. 32) verbessern das.
+- **Speicher:** Der Prozess-RSS wächst mit jeder Instanz. Bei 1080p kommen je Thread etwa 110 MiB dazu (4 Threads: 490 MiB), bei 720p etwa 30 MiB.
+- **Nicht gemessen:** mehr als 4 Threads (die Kerne gehören zum Teil anderen Prozessen) und Lesedurchsatz auf langsamen Datenträgern. Die Dateien lagen im Seitencache.
+
+**Hochrechnung 2 h bei 720p, skip, ca. 43 min CPU (Rechnung, nicht gemessen):** mit der gemessenen Effizienz von 80 bis 98 % bis 4 Threads
+- 4 Kerne: etwa 11 bis 13 min,
+- 8 Kerne: etwa 5 bis 7 min (ideal bis 80 % Effizienz), **über 4 Threads nicht gemessen**,
+- 16 Kerne: untere Grenze durch den größten Teil. Bei 32 Teilen liegt ein Aufruf bei etwa 6,5e11 Fuel (rund 80 s), die Wandzeit also im Bereich einiger Minuten, wenn ahornblatt so viele Instanzen parallel laufen lässt.
+
+Voraussetzung für ahornblatt: mehrere Instanzen gleichzeitig, `host.read_at`/`host.len` auf eine gemeinsame, schreibgeschützte Datei und genug Speicher je Instanz (bei 1080p mehr als die Standardgrenze von 64 MiB).
+
+## 5b. Volle Läufe 1080p
+
+Gemessen mit wasmtime 50.0.2 (`scripts/wasmrun`), Fork-Modul (Abschnitt 5a), Speichergrenze des Moduls **256 MiB** (`--mem 256`, die Grenze wurde nie erreicht), Fuel exakt gezählt, je ein Aufruf über die ganze Datei (`read_at`). Die Referenz ist die JSON-Liste der CLI (`oxiframe hash`, `vref`); der Vergleich ist ein Textvergleich der ganzen Liste (Frame, Sekunde, Qualität, Hash, Lauf). Die Maschine hatte Fremdlast (Load Average 2,6 bis 8,3 zu Beginn und Ende der Läufe), die Wanduhr ist deshalb unsicher; CPU-Zeit und Fuel sind die brauchbaren Größen. Die CPU-Zeit zählt nur den Lauf, nicht das Übersetzen des Moduls (2 bis 40 s je nach Last).
+
+| Film | Modus | Frames | Fuel | Wand | CPU | Fuel je CPU-s | Modul-Speicher (Spitze) | Prozess-RSS (Spitze) | Ergebnis |
+|---|---|---|---|---|---|---|---|---|---|
+| sintel.mkv 1920×818, 14:48 | voll | 888 | 6,99·10¹² | 1023 s | 789 s | 8,9·10⁹ | 93,9 MiB | 141 MiB | BITGLEICH |
+| sintel.mkv | skip | 888 | 4,18·10¹² | 645 s | 470 s | 8,9·10⁹ | 93,9 MiB | 142 MiB | BITGLEICH |
+| big_buck_bunny.mp4 1920×1080, 10:35 | voll | 635 | 4,65·10¹² | 541 s | 494 s | 9,4·10⁹ | 116,2 MiB | 158 MiB | BITGLEICH |
+| big_buck_bunny.mp4 | skip | 635 | 2,79·10¹² | 299 s | 298 s | 9,4·10⁹ | 114,1 MiB | 163 MiB | BITGLEICH |
+
+Der Prozess-RSS (`VmHWM`) enthält Wasmtime, das übersetzte Modul und die Instanz; er liegt etwa 45 MiB über dem Modul-Speicher. Der Überspring-Modus spart bei sintel 40 % und bei bbb 40 % Fuel (bei 720p, tears_of_steel, 39 %).
+
+**Fuel je Filmsekunde und Megapixel (aus den Messungen):** tears_of_steel (0,68 Mpx) voll 5,1·10⁹, skip 3,1·10⁹; sintel (1,57 Mpx) voll 5,0·10⁹, skip 3,0·10⁹; bbb (2,07 Mpx) voll 3,5·10⁹, skip 2,1·10⁹. Fuel wächst also bei tears und sintel genau mit der Pixelzahl, bei bbb schwächer (die Ursache ist nicht untersucht, vermutlich der Inhalt).
+
+**Hochrechnung 2 h bei 1080p / 2,35:1 (Rechnung, nicht gemessen).** 1920×818 wie sintel; 7200 s Film. Mitte: sintel je Filmsekunde (voll 7,87·10⁹, skip 4,71·10⁹ Fuel) mal 7200. Untere Grenze: Fuel je Megapixel von bbb auf 1,57 Mpx. Obere Grenze: Mitte plus 20 % für anderen Inhalt (Annahme, nicht belegt). CPU-Zeit mit 8,9·10⁹ (Mitte, obere) bzw. 9,4·10⁹ Fuel/s (untere), gemessen unter Last.
+
+| Größe | Voll | Skip |
+|---|---|---|
+| Fuel Mitte | 5,7·10¹³ | 3,4·10¹³ |
+| Fuel Streubereich | 4,0·10¹³ bis 6,8·10¹³ | 2,4·10¹³ bis 4,1·10¹³ |
+| CPU-Zeit Mitte | etwa 107 min | etwa 64 min |
+| CPU-Zeit Streubereich | 71 bis 127 min | 42 bis 76 min |
+| Speicher (Modul) | 94 bis 116 MiB, unabhängig von der Länge | wie Voll |
+
+Vergleich mit den älteren Rechnungen: Abschnitt 5 (vor dem Fork, 1280×534) kam bei Voll auf 6,9·10¹³ Fuel und 1 h 44 min, mit „Faktor 1,5 bis 2,5“ für 1080p also etwa 1,0 bis 1,7·10¹⁴ Fuel; die neue Rechnung ist daran gemessen etwa 2- bis 3-mal kleiner. Die Rechnung in 5a (720p, Voll 3,4·10¹³, Skip 2,1·10¹³) lässt sich mit dem Pixelverhältnis 1,70 (1,57 Mpx gegen 0,92 Mpx) auf 5,8·10¹³ bzw. 3,6·10¹³ umrechnen; das passt zu den gemessenen sintel-Werten (5,7·10¹³ bzw. 3,4·10¹³). Der Speicher von 100 MiB in Abschnitt 8 ist bestätigt (94 bis 116 MiB).
+
+## 5c. Parallele Teile
+
+`scripts/wasmrun` hat die Option `--threads N`: die K Teile (`--parts K`, Grenzen an IDR-Paketen im Modul) werden von N Threads aus einer Warteschlange gezogen (aufsteigende Teilnummer). Jeder Teil hat eigene Store und Instanz, die Datei wird gemeinsam und nur lesend über `read_at` (`pread`, ein `Arc<File>`) genutzt, das übersetzte Modul ist gemeinsam. Die Teillisten werden nach Teilnummer zusammengesetzt und als ganzer Text mit der CLI-Referenz verglichen (Frame-Zeiten und Hashes). Gemessen im Überspring-Modus mit K = 16, Speichergrenze 256 MiB je Instanz. **Alle 8 Läufe waren BITGLEICH** (tears_of_steel 735 Frames, bbb 635 Frames), ebenso der einteilige Lauf. Zusätzlich tears60.mov mit 4 Teilen auf 2 Threads (Vorversuch, 61 Frames).
+
+Die Last auf der Maschine schwankte stark (Load 2,6 bis 8,6). Deshalb sind die Wandzeiten bei N = 1 verzerrt (tears: 494 s im ersten, 298 s im zweiten Lauf bei 186 CPU-s). Der Speedup ist darum gegen die **CPU-Zeit-Summe** gerechnet (das ist die Wandzeit, die ein einzelner Thread ohne Fremdlast bräuchte, Obergrenze der Aussage); in Klammern gegen die tatsächlich gemessene Wandzeit bei N = 1 (zweiter Lauf), die durch Last zu hoch ist.
+
+tears_of_steel.mov 12:14 (1280×534), skip, 16 Teile:
+
+| N | Wand | Summe CPU | Speedup (CPU-Basis 187 s) | Effizienz | RSS Prozess | Fuel gesamt |
+|---|---|---|---|---|---|---|
+| 1 | 298 s (erster Lauf 494 s, Last) | 186 s | 1,0 (Wand-Basis 1,0) | – | 85 MiB | 1,562·10¹² |
+| 2 | 94,7 s | 185 s | 1,97 (3,1) | 99 % | 118 MiB | 1,562·10¹² |
+| 4 | 54,0 s | 189 s | 3,46 (5,5) | 87 % | 178 MiB | 1,562·10¹² |
+
+big_buck_bunny.mp4 (1920×1080), skip, 16 Teile:
+
+| N | Wand | Summe CPU | Speedup (CPU-Basis 297 s) | Effizienz | RSS Prozess | Fuel gesamt |
+|---|---|---|---|---|---|---|
+| 1 | 378 s (erster Lauf 499 s, Last) | 297 s (erster Lauf 309 s) | 1,0 (Wand-Basis 1,0) | – | 162 MiB | 2,793·10¹² |
+| 2 | 162,7 s | 307 s | 1,83 (2,3) | 91 % | 271 MiB | 2,793·10¹² |
+| 4 | 95,8 s | 307 s | 3,10 (3,9) | 78 % | 490 MiB | 2,793·10¹² |
+
+N = 6 wurde nicht gemessen (Fremdlast, Kerne gehören zum Teil anderen Projekten; höchstens 4 Threads).
+
+Fuel je Teil (größter Einzelaufruf = Grenze für das Fuel-Budget): tears 1,34·10¹¹ (Teil 10; Mittel 9,8·10¹⁰, kleinster 8,1·10¹⁰), bbb 3,60·10¹¹ (Teil 15; Mittel 1,75·10¹¹, kleinster 9,3·10¹⁰). Zum Vergleich der einteilige Aufruf: 1,56·10¹² bzw. 2,79·10¹². Speicher je Instanz (Modul): 36,9 MiB (tears), 117,9 MiB (bbb). Der Aufschlag durch Teile ist beim Fuel unter 0,1 % (tears 1,5629 gegen 1,5621·10¹²; bbb 2,7920 gegen 2,7926·10¹²), die Zahl der `read_at`-Aufrufe steigt aber auf das 1,9- bzw. 1,1-Fache und die gelesenen Bytes um 2,6 % bzw. 1,5 %.
+
+**Hochrechnung 2 h bei 720p auf 1, 4, 8, 16 Kerne (Rechnung).** Basis: tears_of_steel skip hat 0,25 CPU-Sekunden je Filmsekunde (187 s auf 735 s); mal Faktor 1,35 (Pixel 1280×720 zu 1280×534) mal 7200 s ergibt 41 min CPU-Summe (Streubereich 31 bis 46 min mit Faktor 1,0 bis 1,35 auf die Basis; 5a nennt bei Faktor bis 1,5 bis zu 47 min). Wandzeit = Summe / (N · Effizienz). Effizienz: N = 4 aus der tears-Messung (87 %); bei N = 8 und 16 **angenommen** (80 % und 70 %, nicht gemessen). Mit 32 Teilen ist der größte Teil etwa 6,6·10¹¹ Fuel mal 1,4 (Ungleichheit tears) bis 2,1 (bbb), also 1,0 bis 1,4·10¹² Fuel, etwa 2 bis 3 min: das ist die untere Schranke der Wandzeit.
+
+| Kerne | Effizienz | Wandzeit Mitte | Streubereich |
+|---|---|---|---|
+| 1 | 100 % | 41 min | 31 bis 46 min |
+| 4 | 87 % (gemessen bei tears 12 min) | 11,8 min | 9 bis 13 min |
+| 8 | 80 % (Annahme) | 6,4 min | 5 bis 7 min |
+| 16 | 70 % (Annahme) | 3,7 min | 3 bis 4,1 min, nicht unter etwa 2 bis 3 min wegen des größten Teils |
+
+**Grenzen.**
+- **Ungleiche Teile:** Die Teile haben ungleich viel Arbeit (größter Teil bei bbb 2,1-mal, bei tears 1,4-mal so groß wie der Durchschnitt). Mit K = 16 und N = 4 kostet das schon etwa 13 bis 22 % Effizienz (bbb 78 %, tears 87 %). Mehr Teile als Kerne (K ≥ 4·N) und eine Warteschlange helfen; die Teilgröße ist durch IDR-Abstände nach unten begrenzt, und ein Film mit wenigen IDR lässt sich nicht aufteilen.
+- **Dateilesen:** Jeder Aufruf liest `moov` und die Köpfe der Keyframes neu. Die Datei wird dabei mit `pread` geteilt; bei 4 Threads war das kein Engpass (Seitencache, 238 bis 365 MB je Lauf). Kalter Plattencache und langsame Platte wurden nicht geprüft.
+- **Speicher je Instanz:** 37 MiB (720p, tears), 118 MiB (1080p, bbb); der Prozess-RSS wuchs bei bbb mit etwa 110 MiB je zusätzlichem Thread (490 MiB bei 4), bei tears mit etwa 31 MiB. Bei 16 Kernen und 1080p sind das rechnerisch etwa 1,9 GiB (Rechnung, nicht gemessen); die Speicherlimits je Instanz und für den Prozess müssen dazu passen.
+- **Fremdlast und Takt:** Alle Wandzeiten sind unter Fremdlast gemessen; bei mehr Threads als freien Kernen sinkt die Effizienz, ebenso bei SMT-Kernen.
+- **Nicht gemessen:** N > 4, kalte Platte, andere CPUs, Filme mit anderem Inhalt, K ≠ 16.
+
 ## 6. Grenzen und Risiken
 
 - **Tempo** (Zahlen dieses Absatzes: Stand vor dem Fork, Abschnitt 5; mit SIMD-Fork siehe 5a): `rust_h264` ohne Patch ist skalar. Nativ ist es etwa 6-mal langsamer als ffmpeg mit Threads, in WASM
