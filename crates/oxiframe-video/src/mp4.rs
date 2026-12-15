@@ -7,6 +7,9 @@
 //!   `cts` außerhalb `[media_time, media_time + Dauer)` werden dekodiert, aber verworfen, und die
 //!   Zeiten werden so verschoben, dass das früheste behaltene Bild bei 0 liegt;
 //! - alles andere (mehrere Abschnitte, Rate ≠ 1, Dauer 0) ist `unsupported:edit_list`.
+//!
+//! `clap` im Sample-Entry (ffmpeg beschneidet) wird mit `unsupported:container_crop` abgelehnt, wenn
+//! ffmpeg daraus einen Rand ableitet; die `tkhd`-Matrix ≠ Einheit mit `unsupported:rotation`.
 
 use crate::VideoError;
 use crate::bytes::Bytes;
@@ -89,6 +92,7 @@ struct TrakInfo {
     avcc: Option<Vec<u8>>,
     color: ContainerColor,
     dims: Option<(u32, u32)>,
+    clap_crop: bool,
     stts: Vec<(u32, u32)>,
     ctts: Vec<(u32, i32)>,
     stss: Option<Vec<u32>>,
@@ -141,6 +145,12 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
         return Err(VideoError::unsupported(
             "stsd_entries",
             &t.entries.to_string(),
+        ));
+    }
+    if t.clap_crop {
+        return Err(VideoError::unsupported(
+            "container_crop",
+            "MP4 clap (Clean Aperture)",
         ));
     }
     if !t.matrix_identity {
@@ -392,6 +402,57 @@ fn parse_stbl(body: &[u8], t: &mut TrakInfo) -> Result<(), VideoError> {
     Ok(())
 }
 
+/// `clap` (Clean Aperture) wie `mov_read_clap` in ffmpeg: `true`, wenn ffmpeg daraus einen Rand
+/// ableitet (die CLI beschneidet dann per `crop`-Filter), `false` bei neutraler oder von ffmpeg
+/// als ungültig verworfener Angabe. Unklare Fälle (Nenner 0, zu kurze Box) zählen als Beschnitt,
+/// damit die Kette ablehnt statt einen anderen Hash zu liefern.
+fn clap_crops(body: &[u8], width: u32, height: u32) -> bool {
+    let mut b = Bytes::new(body);
+    let mut v = [0i32; 8];
+    for x in &mut v {
+        match b.i32() {
+            Ok(n) => *x = n,
+            Err(_) => return true,
+        }
+    }
+    if width == 0 || height == 0 {
+        return false;
+    }
+    let [awn, awd, ahn, ahd, hon, hod, von, vod] = v;
+    if awd == 0 || ahd == 0 || hod == 0 || vod == 0 {
+        return true;
+    }
+    if awn < 0 || awd < 0 || ahn < 0 || ahd < 0 || hod < 0 || vod < 0 {
+        return false;
+    }
+    let q = |n: i32, d: i32| f64::from(n) / f64::from(d);
+    let (w, h) = (f64::from(width), f64::from(height));
+    let (aw, ah) = (q(awn, awd), q(ahn, ahd));
+    if w < aw || h < ah {
+        return false;
+    }
+    let pc_x = (w - 1.0) / 2.0 + q(hon, hod);
+    let pc_y = (h - 1.0) / 2.0 + q(von, vod);
+    let (hw, hh) = ((aw - 1.0) / 2.0, (ah - 1.0) / 2.0);
+    const EPS: f64 = 1e-9;
+    let (left, right) = (pc_x - hw, pc_x + hw);
+    let (top, bottom) = (pc_y - hh, pc_y + hh);
+    if left < -EPS || top < -EPS {
+        // ffmpeg wandelt negative Werte nach uint64: Ergebnis hängt von der Plattform ab.
+        return true;
+    }
+    let (left, right) = ((left + EPS).floor(), (right + EPS).floor());
+    let (top, bottom) = ((top + EPS).floor(), (bottom + EPS).floor());
+    if bottom > h - 1.0 || right > w - 1.0 {
+        return false;
+    }
+    let (bottom, right) = (h - 1.0 - bottom, w - 1.0 - right);
+    if left == 0.0 && right == 0.0 && top == 0.0 && bottom == 0.0 {
+        return false;
+    }
+    left + right < w && top + bottom < h
+}
+
 /// VisualSampleEntry: 78 Bytes fest, danach Kind-Boxen (`avcC`, `colr`, …).
 fn parse_visual_entry(entry: &[u8], t: &mut TrakInfo) -> Result<(), VideoError> {
     let mut m = Bytes::new(entry);
@@ -402,6 +463,7 @@ fn parse_visual_entry(entry: &[u8], t: &mut TrakInfo) -> Result<(), VideoError> 
     while let Some((kind, body)) = m.next_box()? {
         match &kind {
             b"avcC" => t.avcc = Some(body.to_vec()),
+            b"clap" => t.clap_crop = clap_crops(body, w, h),
             b"colr" => {
                 let mut c = Bytes::new(body);
                 let colour_type = c.fourcc()?;
@@ -620,4 +682,33 @@ fn apply_edit_list(
         s.pts = new_dts + dts_shift + ctts[i] - shift;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clap_crops;
+
+    fn clap(v: [i32; 8]) -> Vec<u8> {
+        v.iter().flat_map(|n| n.to_be_bytes()).collect()
+    }
+
+    #[test]
+    fn clap_semantics_like_ffmpeg() {
+        // Volle Größe, mittig: neutral.
+        assert!(!clap_crops(&clap([640, 1, 360, 1, 0, 1, 0, 1]), 640, 360));
+        // Rand 20/20/10/10.
+        assert!(clap_crops(&clap([600, 1, 340, 1, 0, 1, 0, 1]), 640, 360));
+        // Versatz allein (Apertur voll, Offset 1): ffmpeg lehnt als ungültig ab (bottom > h-1).
+        assert!(!clap_crops(&clap([640, 1, 360, 1, 1, 1, 0, 1]), 640, 360));
+        // Gebrochene Werte: Apertur 639 breit, Offset 0 -> links 0, rechts 1.
+        assert!(clap_crops(&clap([639, 1, 360, 1, 0, 1, 0, 1]), 640, 360));
+        // Größer als das Bild, negativ: ungültig, ignoriert.
+        assert!(!clap_crops(&clap([700, 1, 360, 1, 0, 1, 0, 1]), 640, 360));
+        assert!(!clap_crops(&clap([-1, 1, 360, 1, 0, 1, 0, 1]), 640, 360));
+        // Nenner 0 und zu kurze Box: unklar, ablehnen.
+        assert!(clap_crops(&clap([600, 0, 340, 1, 0, 1, 0, 1]), 640, 360));
+        assert!(clap_crops(&[0; 12], 640, 360));
+        // Unbekannte Bildgröße: ffmpeg bricht ab, kein Rand.
+        assert!(!clap_crops(&clap([600, 1, 340, 1, 0, 1, 0, 1]), 0, 0));
+    }
 }

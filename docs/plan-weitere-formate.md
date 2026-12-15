@@ -28,11 +28,10 @@ Alle Häufigkeitsangaben unten sind allgemeine Einschätzungen.
    - Ende-zu-Ende stimmen 10 von 10 PDQ-Hashes mit der CLI überein.
    - Es fehlt ein **MXF-Demuxer mit `read_at`**, also ohne die ganze Datei im Speicher; 2 h sind etwa 54 GB.
      Ein fertiges Crate dafür gibt es nicht. Aufwand: **M bis L**.
-2. **Drei Fälle liefern heute stumm falsche Hashes.** Das verletzt den Vertrag „Fehler statt falscher Hash“.
-   Aufwand: **S**, sofort beheben.
+2. **Drei Fälle lieferten stumm falsche Hashes; seit Etappe 0 (2026-12-15) werden sie abgelehnt** (`unsupported:container_crop`, `unsupported:rotation`). Nachbau: Etappe 2.
    - Matroska `PixelCrop*` [gemessen]: Die CLI beschneidet, `oxiframe-video` nicht. PDQ-Abstand im Mittel 29 bis 34 Bit.
    - H.264-SEI „Display Orientation“ [gemessen]: Die CLI dreht, `oxiframe-video` nicht. Abstand im Mittel 126 Bit.
-   - MP4-Box `clap` [gelesen]: ffmpeg 8 beschneidet danach, der Demuxer liest sie nicht.
+   - MP4-Box `clap` [gemessen 2026-12-15]: ffmpeg 8.1.2 beschneidet H.264 danach (`mov_read_clap` legt `FRAME_CROPPING` an, die CLI setzt den `crop`-Filter); der Demuxer las sie nicht.
 3. **Billig und bitgleich (S) sind diese H.264-Fälle** (Decoder und RGB gemessen):
    - 4:0:0 (Grau): ffmpeg liefert `yuvj420p` mit Chroma 128.
    - 4:2:2 mit 8 Bit.
@@ -49,7 +48,7 @@ Alle Häufigkeitsangaben unten sind allgemeine Einschätzungen.
 | # | Kategorie | Befund (Kurz) | Aufwand | Risiko | Nutzen (Häufigkeit, Einschätzung) | Empfehlung |
 |---|---|---|---|---|---|---|
 | A | **XDCAM HD422 in MXF** (Hausstandard) | Decoder (gepatchtes Crate) und RGB bitgleich [gemessen]; MXF-Demux fehlt | M–L (10–15 Tage) | mittel: echte Sony-/Avid-MXF weichen von ffmpeg-MXF ab; Crate jung | sehr hoch (Hausstandard) | **Etappe 1** |
-| B | Stumm falsche Hashes (MKV PixelCrop, H.264-SEI-Drehung, MP4 `clap`) | 2 gemessen, 1 gelesen | S (≤ 1 Tag für die Ablehnung) | keines | selten, aber falsch | **Etappe 0** |
+| B | Stumm falsche Hashes (MKV PixelCrop, H.264-SEI-Drehung, MP4 `clap`) | 3 gemessen; Ablehnung erledigt 2026-12-15 | S | keines | selten | **Etappe 0 erledigt** |
 | C | Matroska-Sonderfälle | 8 Fälle gleich [gemessen]; Lacing, ContentEncoding, ohne DefaultDuration werden abgelehnt | S–M | gering | hoch (MKV häufig) | Etappe 2 |
 | D | Drehung/Display Matrix | ffmpeg dreht automatisch, vor `scale`; ist Pixelumordnung [gemessen] | S | gering | mittel (Handyvideos), in Filmen selten | Etappe 2 |
 | E | Ungerade Breite / ungerade Höhe | Breite: Tabellenpfad, letzte Spalte 0 [gemessen]; Höhe: allgemeiner swscale-Pfad | S / M | Höhe: mittel | selten (Elephants Dream) | Breite Etappe 2, Höhe Etappe 4 |
@@ -250,7 +249,7 @@ MPEG-2-B-Bilder sind nie Referenz. Im Testclip sind 66 % der Bilder B-Bilder mit
 |---|---|---|
 | Matroska `PixelCropTop/Bottom/Left/Right` | ffmpeg 8 exportiert sie als `AV_PKT_DATA_FRAME_CROPPING`. Die CLI fügt per Default (`apply_cropping=all`) einen `crop`-Filter vor `scale` ein. `mkv.rs` ignoriert die Elemente | [gemessen] `cropb.mkv` (unten 8): CLI 640×352, `oxiframe-video` 640×360, Abstand im Mittel 29,1 Bit, alle 192 Bilder anders; `cropt.mkv` (oben 10): Mittel 33,8. CLI = physisch beschnittener Clip (0 Bit) |
 | H.264-SEI Display Orientation (Typ 47) | Der Decoder hängt eine Display Matrix an das Bild; die CLI dreht danach (`ffmpeg_filter.c`: Matrix aus den Frame-Side-Data, bei Wechsel neuer Filtergraph). Die Kette ignoriert die SEI | [gemessen] `sei90.mp4` (`h264_metadata=display_orientation=insert:rotate=90`): CLI = `transpose=cclock` (0 Bit), `oxiframe-video` liefert ungedreht (Mittel 125,5 Bit, kein Fehler) |
-| MP4/MOV `clap` (Clean Aperture) | `mov_read_clap` legt ebenfalls `FRAME_CROPPING` an [gelesen]; `mp4.rs` liest `clap` nicht | nicht gemessen |
+| MP4/MOV `clap` (Clean Aperture) | `mov_read_clap` legt ebenfalls `FRAME_CROPPING` an [gelesen]; `mp4.rs` liest `clap` nicht | [gemessen 2026-12-15] Clip mit eingefügter `clap`-Box (Apertur 600×340 in 640×360, Rand 20/20/10/10): CLI liefert 600×340, `oxiframe-video` lieferte den unbeschnittenen Hash (gleich `plain.mp4`). Neutrale, übergroße oder nur versetzte Apertur: ffmpeg ignoriert, CLI = `plain.mp4` |
 
 - **Rundung beim Container-Beschnitt** [gemessen, gelesen]: Der `crop`-Filter rundet ohne `exact` x, y, w und h
   auf das Chroma-Raster ab (4:2:0: gerade). Beispiel: `PixelCropTop=5` ergibt 354 statt 355 Zeilen.
@@ -467,7 +466,7 @@ Jede Etappe ist ein abgeschlossenes Paket für einen Entwicklungs-Agenten. Gemei
 - Tests erzeugen Clips zur Laufzeit mit ffmpeg wie in `tests/video_pipeline.rs`.
 - `cargo test`, `clippy` und die robust-/Fuzz-Tests bleiben grün; Doku in `docs/wasm-video.md`.
 
-### Etappe 0 — Stumme Fehlhashes schließen (S, 0,5 bis 1 Tag)
+### Etappe 0 — Stumme Fehlhashes schließen (S, 0,5 bis 1 Tag) — ERLEDIGT 2026-12-15
 
 - Lieferumfang:
   - `mkv.rs`: `PixelCrop*` lesen; ungleich 0 → `unsupported:container_crop`.
@@ -478,6 +477,18 @@ Jede Etappe ist ein abgeschlossenes Paket für einen Entwicklungs-Agenten. Gemei
   - Die Clips `cropb.mkv`, `cropt.mkv` (Element per Patch) und `sei90.mp4` liefern den benannten Fehler.
   - Ein `clap`-Clip, wenn erzeugbar (ffmpeg-Muxer prüfen), sonst ein Byte-Patch-Test.
   - Alle bisherigen 76 Vergleiche sind weiter gleich.
+- Ergebnis (2026-12-15):
+  - Reproduziert vor der Änderung (CLI gegen `oxiframe-video`, `--seconds-per-hash 0`): `cropb.mkv`, `cropt.mkv`,
+    `sei90.mp4` und ein `clap`-Clip (aus `plain.mp4`, Box hinter `avcC` eingefügt, 600×340 in 640×360) lieferten
+    verschiedene Hashes; die Rust-Kette lieferte jeweils den Hash des unbeschnittenen/ungedrehten `plain.mp4`.
+  - ffmpeg 8.1.2 beschneidet `clap` bei H.264 wirklich (`ffmpeg -i` zeigt 600×340, `Frame Cropping: 20/20/10/10`).
+    `clap` mit voller Apertur, größerer Apertur oder nur Versatz ignoriert ffmpeg (CLI = `plain.mp4`); `clap_crops`
+    in `mp4.rs` bildet die Rechnung von `mov_read_clap` nach und lehnt nur bei echtem Rand ab (unklare Fälle: ablehnen).
+  - Jetzt: `unsupported:container_crop` (MKV `PixelCrop*` ≠ 0, MP4 `clap`) und `unsupported:rotation` (SEI 47 nicht
+    aufgehoben, mit Drehung oder Spiegelung; neutrale SEI mit Drehung 0 bleibt gültig, CLI = ohne SEI).
+  - Tests: `crates/oxiframe-video/tests/reject.rs` (MP4 `clap`, MKV `PixelCrop`, SEI in MP4 und MKV), Einheiten in
+    `mp4.rs` und `pipeline.rs`. Bit-gleiche Fälle (`orig`, `crop`, `tears60.mov/.mkv`, `bbb30`) weiter gleich.
+  - Grenze: Bei `--part k/K` prüft jeder Teil nur die SEI seiner eigenen Pakete.
 
 ### Etappe 1 — Hausstandard XDCAM HD422 / MXF OP1a (M bis L, 10 bis 15 Tage)
 

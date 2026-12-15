@@ -384,6 +384,12 @@ pub fn hash_video(src: &dyn ByteSource, options: &Options) -> Result<Report, Vid
                 }
                 fed_slice = true;
             }
+            if nal.nal_unit_type == NalUnitType::Sei && sei_has_rotation(&nal.rbsp) {
+                return Err(VideoError::unsupported(
+                    "rotation",
+                    "H.264-SEI Display Orientation",
+                ));
+            }
             if let NalUnitType::Other(t) = nal.nal_unit_type
                 && matches!(t, 14 | 15 | 20)
             {
@@ -444,6 +450,50 @@ pub fn hash_video(src: &dyn ByteSource, options: &Options) -> Result<Report, Vid
         })
         .collect();
     Ok(Report { frames, stats })
+}
+
+/// Enthält die SEI-NAL (RBSP, Typ 6) eine „Display Orientation“ (payloadType 47), die ffmpeg als
+/// Display Matrix anhängt und die CLI per `transpose`/`hflip`/`vflip` umsetzt? Nicht gezählt:
+/// aufgehobene (`cancel_flag`) und neutrale Angaben (keine Drehung, keine Spiegelung). Nicht
+/// auswertbare Nachrichten dieses Typs zählen als Drehung. Kostet nur einen Lauf über die
+/// Nachrichtenköpfe der SEI-NALs.
+fn sei_has_rotation(rbsp: &[u8]) -> bool {
+    let mut i = 0;
+    // Mindestens Typ und Größe plus ein Byte; ein Rest aus dem Abschlussbyte 0x80 ist kein Eintrag.
+    while i + 2 < rbsp.len() || (i + 2 == rbsp.len() && rbsp[i] != 0x80) {
+        let mut ty = 0usize;
+        while i < rbsp.len() && rbsp[i] == 0xFF {
+            ty += 255;
+            i += 1;
+        }
+        let Some(&t) = rbsp.get(i) else { return false };
+        ty += t as usize;
+        i += 1;
+        let mut size = 0usize;
+        while i < rbsp.len() && rbsp[i] == 0xFF {
+            size += 255;
+            i += 1;
+        }
+        let Some(&s) = rbsp.get(i) else { return false };
+        size += s as usize;
+        i += 1;
+        if ty == 47 {
+            let p = rbsp.get(i..).unwrap_or(&[]);
+            let p = &p[..p.len().min(size)];
+            if p.len() < 3 {
+                return true;
+            }
+            let cancel = p[0] & 0x80 != 0;
+            let flips = p[0] & 0x60;
+            let angle =
+                (u32::from(p[0] & 0x1F) << 11) | (u32::from(p[1]) << 3) | u32::from(p[2] >> 5);
+            if !cancel && (flips != 0 || angle != 0) {
+                return true;
+            }
+        }
+        i = i.saturating_add(size);
+    }
+    false
 }
 
 /// Paketnummern nach Rang (Anzeigereihenfolge der behaltenen Pakete).
@@ -525,4 +575,30 @@ fn frame_times(
             .collect();
     }
     times
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sei_has_rotation;
+
+    #[test]
+    fn sei_display_orientation() {
+        // payloadType 47, Größe 3: cancel=0, flips=0, Winkel 0x4000 (90 Grad), dann Abschlussbyte.
+        assert!(sei_has_rotation(&[47, 3, 0x08, 0x00, 0x20, 0x80]));
+        // Spiegelung ohne Drehung.
+        assert!(sei_has_rotation(&[47, 3, 0x40, 0, 0, 0x80]));
+        // Aufgehoben (cancel_flag) oder neutral.
+        assert!(!sei_has_rotation(&[47, 3, 0x80, 0x10, 0x00, 0x80]));
+        assert!(!sei_has_rotation(&[47, 3, 0x00, 0x00, 0x00, 0x80]));
+        // Vorgänger-Nachricht (Typ 5, Größe 2) und Typ 47 dahinter.
+        assert!(sei_has_rotation(&[5, 2, 1, 2, 47, 3, 0x20, 0, 0, 0x80]));
+        // Andere Typen, auch mit 0xFF-Verlängerung, und leere Reste.
+        assert!(!sei_has_rotation(&[5, 2, 1, 2, 0x80]));
+        assert!(!sei_has_rotation(&[0xFF, 47, 1, 0, 0x80]));
+        assert!(!sei_has_rotation(&[]));
+        assert!(!sei_has_rotation(&[0x80]));
+        // Abgeschnittene Nachricht Typ 47: nicht auswertbar, also ablehnen.
+        assert!(sei_has_rotation(&[47, 2, 0x00, 0x00]));
+        assert!(!sei_has_rotation(&[47]));
+    }
 }

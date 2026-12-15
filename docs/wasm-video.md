@@ -76,7 +76,11 @@ Abgelehnt wird mit `unsupported:`, jeweils mit Grund:
 - Codec: anderer Codec, `encrypted`, `svc_mvc`
 - Bildformat: `pix_fmt` (Grau, 4:2:2, 4:4:4), `bit_depth`, `interlaced`, `odd_size`
   (z. B. Elephants Dream mit 720×405)
-- Bildgeometrie: `crop_offset`, `rotation`
+- Bildgeometrie: `crop_offset`, `rotation` (MP4 `tkhd`-Matrix und H.264-SEI „Display Orientation“ (payloadType 47,
+  nicht aufgehoben, mit Drehung oder Spiegelung); die CLI dreht automatisch), `container_crop` (Matroska
+  `PixelCrop*` ≠ 0 und MP4 `clap`, soweit ffmpeg daraus einen Rand ableitet; die CLI beschneidet per `crop`-Filter).
+  Die SEI-Prüfung läuft für jedes eingelesene Paket (auch übersprungene) und liest nur die Nachrichtenköpfe der
+  SEI-NALs. Bei `--part k/K` sieht ein Teil nur die SEI seiner eigenen Pakete
 - Farbe: `color_matrix` (z. B. YCgCo, GBR)
 - Container: `fragmented_mp4`, `edit_list` (alles außer der Form oben), Lacing, `no_default_duration`
 - Zeitstempel: `pts_not_monotonic` (gleiche oder fallende PTS; ffmpeg wechselt dann auf DTS-Zeiten, das ist
@@ -260,7 +264,7 @@ Fuel je Teil (größter Einzelaufruf = Grenze für das Fuel-Budget): tears 1,34�
 ```sh
 export CARGO_TARGET_DIR=/work/ahornblatt-target
 cargo test --release -p oxiframe --test video_pipeline   # 76 Vergleiche gegen `oxiframe hash` (braucht ffmpeg)
-cargo test --release -p oxiframe-video -p oxiframe-video-wasm   # Einheiten, abgeschnittene/verstümmelte Dateien
+cargo test --release -p oxiframe-video -p oxiframe-video-wasm   # Einheiten, abgeschnittene/verstümmelte Dateien, Ablehnung von Beschnitt/SEI-Drehung (tests/reject.rs)
 VIDEO_FUZZ=2000 cargo test --release -p oxiframe-video --test robust mutated   # mehr verstümmelte Kopien
 cargo build --release -p oxiframe-video-wasm --target wasm32-unknown-unknown
 oxiframe-video [--seconds-per-hash S] [--skip] [--part k/K] [--stats] film.mp4    # nativ, eine Zeile JSON

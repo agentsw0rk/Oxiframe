@@ -5,7 +5,8 @@
 //! (`av_reduce(10^9, DefaultDuration, 30000)`).
 //!
 //! Nicht unterstützt (Fehler `unsupported:…`): Lacing im Videostrom, `ContentEncoding`
-//! (Kompression, Verschlüsselung), `TrackTimestampScale ≠ 1`, fehlende `DefaultDuration`,
+//! (Kompression, Verschlüsselung), `TrackTimestampScale ≠ 1`, `PixelCrop*` ≠ 0 (ffmpeg beschneidet),
+//! fehlende `DefaultDuration`,
 //! andere Codecs als `V_MPEG4/ISO/AVC`.
 
 use crate::VideoError;
@@ -30,6 +31,10 @@ const VIDEO: u32 = 0xE0;
 const FLAG_INTERLACED: u32 = 0x9A;
 const PIXEL_WIDTH: u32 = 0xB0;
 const PIXEL_HEIGHT: u32 = 0xBA;
+const PIXEL_CROP_BOTTOM: u32 = 0x54AA;
+const PIXEL_CROP_TOP: u32 = 0x54BB;
+const PIXEL_CROP_LEFT: u32 = 0x54CC;
+const PIXEL_CROP_RIGHT: u32 = 0x54DD;
 const COLOUR: u32 = 0x55B0;
 const MATRIX_COEFFICIENTS: u32 = 0x55B1;
 const RANGE: u32 = 0x55B9;
@@ -186,6 +191,7 @@ struct VideoTrackInfo {
     encoded: bool,
     interlaced: bool,
     projection: bool,
+    crop: bool,
     color: ContainerColor,
     width: u64,
     height: u64,
@@ -325,6 +331,12 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
     if t.projection {
         return Err(VideoError::unsupported("projection", ""));
     }
+    if t.crop {
+        return Err(VideoError::unsupported(
+            "container_crop",
+            "Matroska PixelCrop*",
+        ));
+    }
     let avcc = t
         .private
         .ok_or_else(|| VideoError::invalid("CodecPrivate (avcC) fehlt"))?;
@@ -397,6 +409,9 @@ fn parse_tracks(
                         PIXEL_WIDTH => t.width = uint(&r.bytes(d, s)?)?,
                         PIXEL_HEIGHT => t.height = uint(&r.bytes(d, s)?)?,
                         PROJECTION => t.projection = true,
+                        PIXEL_CROP_BOTTOM | PIXEL_CROP_TOP | PIXEL_CROP_LEFT | PIXEL_CROP_RIGHT => {
+                            t.crop |= uint(&r.bytes(d, s)?)? != 0
+                        }
                         COLOUR => children(r, d, d + s, |r, id, d, s| {
                             match id {
                                 MATRIX_COEFFICIENTS => {
