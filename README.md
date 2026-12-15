@@ -99,8 +99,8 @@ Alle Messwerte und Grenzen: [docs/technik.md](docs/technik.md). Konzept und Road
 
 ## Präsentation
 
-Eine eigenständige Erklärseite mit echten Hashes und Standbildern liegt unter [docs/praesentation/index.html](docs/praesentation/index.html). Lokal im Browser öffnen, sie braucht kein Netz.
+Eine eigenständige Erklärseite mit echten Hashes und Standbildern liegt unter [docs/praesentation/index.html](docs/praesentation/index.html). Lokal im Browser öffnen, sie braucht kein Netz. Online (nach Aktivierung von GitHub Pages): <https://agentsw0rk.github.io/Oxiframe/praesentation/>.
 
 ## Lizenz und Credits
 
-Eine Lizenzdatei liegt im Repository nicht vor. Grundlage ist Metas PDQ/vPDQ (ThreatExchange); die Hashes sind zu dessen Referenz bit-kompatibel. Das SigLIP-Modell `google/siglip-base-patch16-224` steht unter Apache-2.0.
+Der Code steht wahlweise unter der [MIT-Lizenz](LICENSE-MIT) oder der [Apache-Lizenz 2.0](LICENSE-APACHE). Grundlage ist Metas PDQ/vPDQ (ThreatExchange); die Hashes sind zu dessen Referenz bit-kompatibel. Das SigLIP-Modell `google/siglip-base-patch16-224` steht unter Apache-2.0 (eigene Lizenz, nicht Teil dieses Repositorys).
