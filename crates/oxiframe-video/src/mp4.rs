@@ -14,8 +14,8 @@
 use crate::VideoError;
 use crate::bytes::Bytes;
 use crate::demux::{
-    ContainerColor, DISCARD, KEY, MAX_SAMPLE_SIZE, MAX_SAMPLES, Rational, Sample, Track, av_reduce,
-    av_rescale,
+    Codec, ContainerColor, DISCARD, KEY, MAX_SAMPLE_SIZE, MAX_SAMPLES, Rational, Sample, Track,
+    av_reduce, av_rescale,
 };
 use crate::source::{ByteSource, read_exact_at};
 
@@ -176,6 +176,7 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
     let (avg, r) = frame_rates(&t);
     Ok(Track {
         container: "mov",
+        codec: Codec::H264,
         avcc,
         time_base: av_reduce(1, t.timescale as i64, i32::MAX as i64)
             .ok_or_else(|| VideoError::invalid("Zeitbasis"))?,

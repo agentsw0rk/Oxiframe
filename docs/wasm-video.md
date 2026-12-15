@@ -91,9 +91,8 @@ Abgelehnt wird mit `unsupported:`, jeweils mit Grund:
 
 ## 3a. Unterstützte Container: MXF OP1a (`mxf.rs`)
 
-Stand: Demuxer fertig und gegen `ffprobe` geprüft. Die MPEG-2-Dekodierung (Abschnitt 9) ist über `pipeline::hash_video`
-angebunden (`mpeg2::track_from_mxf`); `demux::open` allein meldet für MXF weiter `unsupported:mpeg2_not_yet_wired`
-(nach vollständigem Demux, mit Paketzahl).
+Stand: Demuxer fertig und gegen `ffprobe` geprüft. Die MPEG-2-Dekodierung (Abschnitt 9) ist
+über `demux::open` angebunden (`mpeg2::track_from_mxf`); alle Container laufen über denselben Pfad.
 
 **Schnittstelle** (`oxiframe_video::mxf`):
 - `probe(src) -> Result<bool>`: `true`, wenn die Quelle (nach einem Run-in von höchstens 65535 Bytes) mit dem Header
@@ -335,8 +334,7 @@ plus riesige Bildgröße im Sequenzkopf; `VIDEO_FUZZ=1500` lief mit 13 500 Pipel
 ## 9. MPEG-2 und XDCAM HD422 (Etappe 1b)
 
 Stand: MPEG-2-Video (4:2:2 Profile bis High Level, also XDCAM HD422 mit 1920×1080 25i bei 50 Mbit/s, und Main Profile
-4:2:0) wird dekodiert und gehasht, bitgleich zu `oxiframe hash`. Container: MXF OP1a (Abschnitt 3a). `pipeline::hash_video`
-fragt zuerst `mxf::probe`; `demux::open` meldet für MXF weiter `mpeg2_not_yet_wired`, ohne dass das den Weg stört. Roher
+4:2:0) wird dekodiert und gehasht, bitgleich zu `oxiframe hash`. Container: MXF OP1a (Abschnitt 3a). `demux::open` erkennt MXF (`mxf::probe`) wie MP4 und Matroska. Roher
 Elementarstrom (nur Tests und Messungen, keine Container-Erkennung): `{"format":"mpeg2es"}` im Aufruf von `hash_video`
 (`mpeg2::track_from_source`).
 
@@ -347,7 +345,7 @@ Elementarstrom (nur Tests und Messungen, keine Container-Erkennung): `{"format":
 - `decoder.rs`: Trait `PacketDecoder` (Paket rein, Bilder mit Etikett raus, `may_skip`, `part_range`) und der H.264-Decoder
   (Verhalten unverändert: alle Vergleiche von Abschnitt 4 und `tests/video_pipeline.rs` weiter gleich). `mpeg2.rs`: der
   MPEG-2-Decoder und die Pakettabellen für Elementarströme. `pipeline.rs` kennt nur noch Pakete und `Decoded`-Bilder;
-  `codec_of(track)` wählt den Codec (vorläufig: leeres `avcc` = MPEG-2; sobald `Track` ein Codec-Feld hat, ersetzen).
+  `Track::codec` (`demux::Codec`) wählt den Codec.
 - `yuv.rs`: `convert_422`/`convert_planar`. `swscale` nimmt bei `yuv422p → rgb24` und gerader Höhe den Sonderkonverter
   `yuv422p_rgb24_c`: dieselben Tabellen, jede Luma-Zeile nutzt ihre eigene Chroma-Zeile. Gemessen gegen `ffmpeg -cpuflags 0`
   (`tests/yuv422.rs`): 6 Matrizen × begrenzt/voll, 4:2:2 und 4:2:0, Byte für Byte gleich.
@@ -398,7 +396,7 @@ Elementarstrom (nur Tests und Messungen, keine Container-Erkennung): `{"format":
 - WASM `xd10.mxf`, `sph 1`: voll **4,72·10¹⁰ Fuel (1,9·10⁸ je Bild)**, Überspring-Modus 2,28·10¹⁰ (48 %), lineares Speicher 47,8 MiB
   (RSS des Prozesses 101 MiB mit dem übersetzten Modul), Importe unverändert nur `host.len` und `host.read_at`.
   Mit 4 Teilen: größter Aufruf 1,5·10¹⁰ (voll) bzw. 7,9·10⁹ (skip), Summe 4,95·10¹⁰ bzw. 2,52·10¹⁰ (Vorlauf kostet 5 %).
-- Hochrechnung 2 h = 180 000 Bilder (1,9·10⁸ Fuel je Bild): **3,4·10¹³ Fuel voll**, im Überspring-Modus rund 1,6·10¹³; bei 8,5–9·10⁹
+- Hochrechnung 2 h (früher, durch 9a überholt: 4,35·10¹³ voll, 2,05·10¹³ skip) = 180 000 Bilder (1,9·10⁸ Fuel je Bild): **3,4·10¹³ Fuel voll**, im Überspring-Modus rund 1,6·10¹³; bei 8,5–9·10⁹
   Fuel/s sind das 63 min bzw. 30 min CPU (Schätzung, nicht in WASM über 2 h gemessen).
 
 **Nicht geprüft**
@@ -406,4 +404,46 @@ Elementarstrom (nur Tests und Messungen, keine Container-Erkennung): `{"format":
   Crates und `ffmpeg`-Ströme; der ffmpeg-Encoder schreibt keine Feldbilder, kein 16×8 und kein Dual Prime).
 - Ströme mit Wechsel der Bildgröße, des Chroma-Formats oder der Quantisierungsmatrizen mitten im Strom (Größen-/Formatwechsel
   werden als `unsupported:format_change` abgelehnt); MPEG-1; 4:4:4; ungerade Höhe/Breite (`unsupported:odd_size`).
-- WASM-Läufe über 10 Minuten oder 2 Stunden (nur 10 s und, wo oben genannt, 120 s).
+- WASM-Läufe über 2 Stunden (gemessen: 10 min, 9a; 2 h ist Hochrechnung).
+
+### 9a. Langer Lauf: XDCAM-HD422-artiger MXF, 10 Minuten (`xd600.mxf`)
+
+Quelle: `big_buck_bunny.mp4` (634,6 s), mit `tools/mkxd.sh 0 599.8` zu MXF OP1a (MPEG-2 422P@HL 1920×1080 25i TFF, 50 Mbit/s CBR, GOP 12 mit 2 B, 8× PCM): **14 995 Bilder, 4,50 GB**, Referenz `oxiframe --seconds-per-hash 1 hash` (600 Hashes). Alle Läufe **BITGLEICH** (JSON als Ganzes, Teile hintereinander). Die Datei wurde nach den Messungen gelöscht (Referenz-JSON behalten).
+Rechner: 6 Kerne, 15 GiB RAM (Swap voll, 4,5 GB Datei passen nicht zusätzlich zu den Fremdprozessen in den Seitencache); fremde Last (Load 1,2 bis 8,6, auch `k3s`, `podman build`). **Wandzeiten sind daher unsicher; CPU-Zeit und Fuel sind die brauchbaren Größen.** Wasmtime, Fuel exakt, Speichergrenze 256 MiB je Instanz, Importe nur `host.len`/`host.read_at`.
+
+| Lauf | Fuel gesamt | größter Aufruf | CPU | Wand | Spitzen-RSS | Modulspeicher | `read_at`-Aufrufe | gelesen |
+|---|---|---|---|---|---|---|---|---|
+| CLI-Referenz (ffmpeg, mehrere Threads, Load 2,3) | – | – | 128 s (user 118 + sys 9,5) | 34,5 s | 104 MiB | – | – | – |
+| nativ `oxiframe-video`, voll | – | – | 178 s (11,9 ms je Bild) | 197 s | 48 MiB | – | – | – |
+| nativ, skip (5399 von 14 995 Paketen dekodiert) | – | – | 86 s (5,7 ms je Bild) | 99 s | 48 MiB | – | – | – |
+| WASM voll, einteilig (Load 1,5) | 3,620·10¹² | 3,620·10¹² | 405 s | 422 s | 100 MiB | 47,8 MiB | 30 660 | 3,75 GB |
+| WASM voll, 16 Teile, 1 Thread (Load 3,5 bis 8, Platte/Cache) | 3,638·10¹² | 2,916·10¹¹ | 431 s | 1110 s | 100 MiB | 52,8 MiB | 265 875 | 3,78 GB |
+| WASM voll, 16 Teile, 2 Threads (Load 4,3) | 3,638·10¹² | 2,916·10¹¹ | 412 s | 244 s | 145 MiB | 52,8 MiB | 265 875 | 3,78 GB |
+| WASM voll, 16 Teile, 4 Threads (Load 3,4) | 3,638·10¹² | 2,916·10¹¹ | 418 s | 118 s | 234 MiB | 52,8 MiB | 265 875 | 3,78 GB |
+| WASM skip, einteilig (Load 5,8) | 1,709·10¹² | 1,709·10¹² | 174 s | 214 s | 100 MiB | 47,8 MiB | 35 459 | 1,77 GB |
+| WASM skip, 16 Teile, 1 Thread (Load 4,4) | 1,727·10¹² | 1,307·10¹¹ | 175 s | 204 s | 101 MiB | 52,8 MiB | 270 674 | 1,81 GB |
+| WASM skip, 16 Teile, 2 Threads (Wiederholung, Load 7) | 1,727·10¹² | 1,307·10¹¹ | 176 s | 102 s | 145 MiB | 52,8 MiB | 270 674 | 1,81 GB |
+| WASM skip, 16 Teile, 4 Threads (Wiederholung, Load 7) | 1,727·10¹² | 1,307·10¹¹ | 178 s | 57,7 s | 234 MiB | 52,8 MiB | 270 674 | 1,81 GB |
+
+Der erste Lauf skip mit 2 und 4 Threads (Wand 209 s und 322 s, Übersetzen des Moduls 43 s) fiel in eine Phase mit Speicherdruck und viel I/O-Wartezeit und wurde wiederholt (Zeilen oben); er war ebenfalls BITGLEICH. Die 16-Teile-Läufe kosten 0,5 % (voll) bzw. 1,1 % (skip) Fuel mehr als der einteilige; die `read_at`-Aufrufe steigen auf das 8,7- bzw. 7,6-Fache (Köpfe und Index je Teil), die gelesenen Bytes um 0,9 bzw. 1,8 %.
+Wert je Bild: voll 2,41·10⁸ Fuel (27,0 ms CPU), skip 1,14·10⁸ Fuel (11,6 ms CPU) (Fuel-Rate 8,9·10⁹ bzw. 9,8·10⁹ je CPU-Sekunde). Gegen die Messung an `xd120` (2,1·10⁸ bzw. 1,05·10⁸ je Bild) liegt der Film-Mittelwert um 15 % bzw. 9 % höher (anderer Inhalt: ganzer Film statt der ersten 120 s). Speedup auf CPU-Basis: voll N = 2: 1,66 (83 %), N = 4: 3,43 (86 %); skip N = 2: 1,70 (85 %), N = 4: 3,01 (75 %), unter Fremdlast.
+
+**Hochrechnung 2 h** (180 000 Bilder, Rechnung aus den Werten je Bild; Vorgänger: 3,4·10¹³ voll, 1,6·10¹³ skip):
+
+| | Fuel | CPU-Summe (1 Kern) | vorherige Schätzung |
+|---|---|---|---|
+| voll | **4,35·10¹³** (16 Teile 4,37·10¹³) | 81 min | 3,4·10¹³ (63 min) |
+| skip | **2,05·10¹³** (16 Teile 2,07·10¹³) | 35 min | 1,6·10¹³ (30 min) |
+
+Die frühere Schätzung war 22 % (voll) bzw. 28 % (skip) zu niedrig, weil sie aus einem 10-s-Clip mit 1,9·10⁸ Fuel je Bild stammt; der Film-Mittelwert ist höher. Wandzeit = CPU-Summe / (N · Effizienz), Effizienz wie 5c (N = 4: 87 %, hier gemessen 75 bis 86 %; N = 8 80 % und N = 16 70 % **angenommen**, nicht gemessen):
+
+| Kerne | Effizienz | Wand voll | Wand skip |
+|---|---|---|---|
+| 1 | 100 % | 81 min | 35 min |
+| 4 | 87 % | 23 min | 10,0 min |
+| 8 | 80 % (Annahme) | 12,7 min | 5,4 min |
+| 16 | 70 % (Annahme) | 7,2 min | 3,1 min |
+
+Bei festem K = 16 wüchse der größte Aufruf auf das 12-Fache (voll 3,5·10¹², skip 1,6·10¹²): für 2 h sollte K mit der Länge wachsen (etwa ein Teil je 30 bis 60 s Film, also 120 bis 240 Teile; größter Aufruf wie hier 1 bis 3·10¹¹ Fuel), sonst ist der größte Teil die untere Schranke der Wandzeit (voll rund 6,5 min bei 9·10⁹ Fuel/s).
+
+**Auffälligkeit (Datei-Ende):** Der erste Versuch mit `-t 600` (genau 15 000 Bilder) lieferte eine MXF-Datei, deren letzter Indexeintrag (14 999) einen Temporal Offset +1 hat, der hinter das Ende zeigt; `ffprobe` warnt (`index entry 14999 + TemporalOffset 1 = 15000, which is out of bounds`) und gibt dem Paket 14 997 keine PTS. Unser Demuxer lehnt die Datei mit `invalid:mxf: Temporal Offset ergibt keine PTS` ab (alle Modi, WASM und nativ), statt falsch zu hashen; ffmpeg macht weiter. Das ist kein Fehler im Hash, aber eine strengere Haltung als ffmpeg (nicht untersucht, ob die CLI für das fehlende Bild eine Zeit rät). Der Ablauf für die Messung nahm daher 599,8 s (14 995 Bilder).

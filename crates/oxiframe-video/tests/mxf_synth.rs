@@ -178,10 +178,12 @@ fn named_errors() {
 }
 
 #[test]
-fn open_via_demux_reports_not_yet_wired() {
+fn open_via_demux_wires_mxf() {
     let (file, _) = build(&Opts::default());
-    let e = demux::open(&SliceSource(&file)).unwrap_err();
-    assert!(is_unsupported(&e, "mpeg2_not_yet_wired"), "{e}");
+    let t = demux::open(&SliceSource(&file)).unwrap();
+    assert_eq!(t.container, "mxf");
+    assert_eq!(t.codec, oxiframe_video::demux::Codec::Mpeg2);
+    assert!(t.avcc.is_empty());
 }
 
 #[test]

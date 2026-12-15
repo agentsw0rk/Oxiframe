@@ -521,8 +521,8 @@ Jede Etappe ist ein abgeschlossenes Paket für einen Entwicklungs-Agenten. Gemei
 
 - Geliefert: `crates/oxiframe-video/src/mxf.rs` (nur `read_at`/`len`, kein `unsafe`, keine neuen Abhängigkeiten,
   wasm32-Modul weiter nur mit den Importen `host.read_at`/`host.len`), Erkennung in `demux::open` (nach Run-in).
-  Bis zur Anbindung des MPEG-2-Decoders liefert `demux::open` für MXF `unsupported:mpeg2_not_yet_wired`
-  (der Demuxer läuft vorher komplett, also kommen alle benannten MXF-Fehler zuerst). Schnittstelle:
+  `demux::open` bindet MXF vollständig an (`mpeg2::track_from_mxf(&mxf::open(src)?)`); alle benannten MXF-Fehler
+  kommen aus `mxf::open`. Schnittstelle:
   `mxf::probe(src)`, `mxf::open(src) -> MxfTrack` (Pakete mit `klv_offset`, `offset`, `size`, `pts`, `dts`,
   Index-Flags, Keyframe), `MxfTrack::samples()` für die Pipeline. Beschreibung in `docs/wasm-video.md`, Abschnitt 3a.
 - Vergleich mit `ffprobe -show_packets -select_streams v:0` (Anzahl, `pts`, `dts`, `size`, `pos`, Keyframe-Flag):
@@ -564,8 +564,7 @@ Jede Etappe ist ein abgeschlossenes Paket für einen Entwicklungs-Agenten. Gemei
 
 - Geliefert (Punkte 2 bis 5 und 7 der Etappe): `third_party/filmcraft-mpeg2v/` (mit `ORIGIN.md`, Review, `idct_ff.rs`),
   `yuv.rs` mit 4:2:2, `decoder.rs` (Trait `PacketDecoder`, H.264-Decoder), `mpeg2.rs` (MPEG-2-Decoder, Pakettabellen für
-  Elementarströme und aus `MxfTrack`), `pipeline.rs` codec-neutral. `pipeline::hash_video` bindet MXF an (`mxf::probe` vor
-  `demux::open`); `demux.rs` blieb unangetastet und meldet für MXF weiter `mpeg2_not_yet_wired`. Beschreibung: `docs/wasm-video.md`, Abschnitt 9.
+  Elementarströme und aus `MxfTrack`), `pipeline.rs` codec-neutral. `Track` hat ein Feld `codec` (`demux::Codec`); `demux::open` bindet MXF an, alle Container laufen über denselben Pfad. Beschreibung: `docs/wasm-video.md`, Abschnitt 9.
 - **Review des Fremdcodes** (Einzelheiten in `ORIGIN.md`): `unsafe` 0, kein `build.rs`, keine Datei-/Netz-/Prozess-Aufrufe,
   einzige Abhängigkeit `thiserror`. `rayon` entfernt (Feature und Methode `set_threads`). Gefunden und behoben: Bildgrößen bis
   16383×16383 aus dem Sequenzkopf (mehrere Hundert MB je Bild) → Grenze 4096×2304; die f32-IDCT rundet anders als ffmpeg → `idct_ff.rs`
@@ -598,9 +597,8 @@ Jede Etappe ist ein abgeschlossenes Paket für einen Entwicklungs-Agenten. Gemei
   4 Teile voll: größter Aufruf 1,5·10¹⁰; Speicher 47,8 MiB. Hochrechnung 2 h: 3,4·10¹³ Fuel voll, rund 1,6·10¹³ skip (Schätzung). `xd120.mxf` (120 s, 3000 Bilder) in WASM, skip, 8 Teile: BITGLEICH (120 Hashes), 3,15·10¹¹ Fuel (1,05·10⁸ je Bild), größter Aufruf 4,3·10¹⁰; voll, 8 Teile: ebenfalls BITGLEICH, 6,36·10¹¹ Fuel (2,1·10⁸ je Bild), größter Aufruf 8,9·10¹⁰, Speicher 52,9 MiB.
 - **Nicht geprüft**: Ströme echter Encoder mit Feldbildern, 16×8 oder Dual Prime (nur der Generator des Crates); echte Sony-/Avid-Dateien;
   Wechsel von Größe oder Chroma-Format mitten im Strom (abgelehnt); MPEG-1.
-- **Offen für die Anbindung**: `pipeline::codec_of` unterscheidet vorläufig an einem leeren `avcc`; ein Codec-Feld in `Track` wäre sauberer
-  (`demux.rs` gehört dem anderen Arbeitsstrang). Der Hinweis `mpeg2_not_yet_wired` in `demux::open` kann entfallen, sobald dort
-  `mpeg2::track_from_mxf(&mxf::open(src)?)` aufgerufen wird.
+- **Anbindung erledigt** (Aufräumen nach Etappe 1b): `Track::codec` ersetzt die Unterscheidung am leeren `avcc`, `demux::open` ruft `track_from_mxf` auf, `hash_video` kennt keinen Sonderweg mehr; der Hinweis `mpeg2_not_yet_wired` ist entfernt. Hashes bitgleich wie zuvor.
+- **Langer WASM-Lauf (10 min, `xd600.mxf`, 14 995 Bilder, 4,5 GB)**: CLI-Referenz, nativ (voll/skip) und WASM (voll/skip, einteilig und 16 Teile auf 1/2/4 Threads, 256 MiB) alle BITGLEICH; Einzelheiten und Messtabelle in `docs/wasm-video.md`, Abschnitt 9a. Fuel je Bild voll 2,41·10⁸, skip 1,14·10⁸; Hochrechnung 2 h neu: 4,35·10¹³ voll (früher 3,4·10¹³), 2,05·10¹³ skip (früher 1,6·10¹³), CPU-Summe 81 bzw. 35 min. Auffälligkeit: eine Datei mit Temporal Offset hinter dem Ende (letzter Indexeintrag, ffmpeg warnt nur) wird als `invalid:mxf: Temporal Offset ergibt keine PTS` abgelehnt. Datei und Rohdaten danach gelöscht.
 ### Etappe 2 — Matroska-/Container-Robustheit und billige H.264-Fälle (S je Punkt, zusammen 5 bis 7 Tage)
 
 - Lieferumfang:

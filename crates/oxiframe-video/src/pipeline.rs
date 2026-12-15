@@ -6,14 +6,14 @@
 //!
 //! Die Pipeline ist codec-neutral: sie kennt nur Pakete (`Track`/`Sample`) und dekodierte Bilder
 //! ([`crate::decoder::Decoded`]). H.264 und MPEG-2 stecken hinter [`PacketDecoder`]; die Wahl trifft
-//! [`codec_of`].
+//! [`Track::codec`].
 
 use oxiframe_core::hash::FrameHash;
 use rust_h264::nal::{NalUnit, parse_avcc_config};
 
 use crate::VideoError;
 use crate::decoder::{Decoded, H264Decoder, Output, PacketDecoder};
-use crate::demux::{self, DISCARD, Track};
+use crate::demux::{self, Codec, DISCARD, Track};
 use crate::mpeg2::{self, Mpeg2Decoder};
 use crate::source::ByteSource;
 use crate::yuv::{ColorMatrix, Subsampling, YuvToRgb};
@@ -119,24 +119,6 @@ fn frame_rate(track: &Track) -> Option<f64> {
         (Some(avg), Some(r)) if avg > 2.0 * r => Some(r),
         (Some(avg), _) => Some(avg),
         (None, r) => r,
-    }
-}
-
-/// Bildcodec eines Stroms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Codec {
-    H264,
-    Mpeg2,
-}
-
-/// Codec des Tracks. **Vorläufig:** der Demuxer-`Track` hat noch kein Codec-Feld; mit `avcC` gilt
-/// H.264, ohne MPEG-2 (so liefert `mxf.rs` einen MPEG-2-Track: leeres `avcc`). Sobald `Track` ein
-/// Codec-Feld hat, hier ersetzen.
-pub fn codec_of(track: &Track) -> Codec {
-    if track.avcc.is_empty() {
-        Codec::Mpeg2
-    } else {
-        Codec::H264
     }
 }
 
@@ -273,12 +255,7 @@ pub fn hash_video(src: &dyn ByteSource, options: &Options) -> Result<Report, Vid
     if !sph.is_finite() || sph < 0.0 {
         return Err(VideoError::invalid("Sekunden pro Hash müssen >= 0 sein"));
     }
-    // MXF zuerst: `demux::open` meldet dafür noch `mpeg2_not_yet_wired`; hier wird der Track angebunden.
-    let track = if crate::mxf::probe(src)? {
-        mpeg2::track_from_mxf(&crate::mxf::open(src)?)
-    } else {
-        demux::open(src)?
-    };
+    let track = demux::open(src)?;
     hash_track(src, &track, options)
 }
 
@@ -296,7 +273,7 @@ pub fn hash_track(
         .ok_or_else(|| VideoError::unsupported("no_frame_rate", "keine Bildrate"))?;
     let every = ((sph * rate) as u64).max(1);
 
-    let (format, mut decoder): (StreamFormat, Box<dyn PacketDecoder>) = match codec_of(track) {
+    let (format, mut decoder): (StreamFormat, Box<dyn PacketDecoder>) = match track.codec {
         Codec::H264 => {
             let config = parse_avcc_config(&track.avcc)
                 .map_err(|e| VideoError::Invalid(format!("avcC: {e}")))?;

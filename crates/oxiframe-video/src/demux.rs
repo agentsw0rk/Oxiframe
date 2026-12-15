@@ -29,12 +29,21 @@ pub struct ContainerColor {
     pub full_range: Option<bool>,
 }
 
+/// Bildcodec eines Stroms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    H264,
+    Mpeg2,
+}
+
 /// Der gewählte Videostrom (erster Videostrom der Datei, wie `-map 0:v:0`).
 #[derive(Debug, Clone)]
 pub struct Track {
-    /// `mov` oder `matroska`.
+    /// `mov`, `matroska`, `mxf` oder `mpeg2es`.
     pub container: &'static str,
-    /// `avcC` (AVCDecoderConfigurationRecord).
+    /// Bildcodec; bestimmt den Dekoder der Pipeline.
+    pub codec: Codec,
+    /// `avcC` (AVCDecoderConfigurationRecord); nur bei H.264, bei MPEG-2 leer.
     pub avcc: Vec<u8>,
     /// Zeitbasis als gekürzter Bruch (Zähler, Nenner), wie ffmpegs `time_base` des Stroms.
     pub time_base: Rational,
@@ -73,12 +82,7 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
         }
     }
     if crate::mxf::probe(src)? {
-        let track = crate::mxf::open(src)?;
-        // Bis die MPEG-2-Dekodierung angebunden ist (Etappe 1b): klar abgelehnt.
-        return Err(VideoError::unsupported(
-            "mpeg2_not_yet_wired",
-            &format!("MXF-Demux fertig, {} Pakete", track.packets.len()),
-        ));
+        return Ok(crate::mpeg2::track_from_mxf(&crate::mxf::open(src)?));
     }
     Err(VideoError::unsupported(
         "container",

@@ -10,7 +10,9 @@
 //! andere Codecs als `V_MPEG4/ISO/AVC`.
 
 use crate::VideoError;
-use crate::demux::{ContainerColor, KEY, MAX_SAMPLE_SIZE, MAX_SAMPLES, Sample, Track, av_reduce};
+use crate::demux::{
+    Codec, ContainerColor, KEY, MAX_SAMPLE_SIZE, MAX_SAMPLES, Sample, Track, av_reduce,
+};
 use crate::source::ByteSource;
 
 const EBML: u32 = 0x1A45_DFA3;
@@ -363,6 +365,7 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
     );
     Ok(Track {
         container: "matroska",
+        codec: Codec::H264,
         avcc,
         time_base: av_reduce(timestamp_scale as i64, 1_000_000_000, i32::MAX as i64)
             .ok_or_else(|| VideoError::invalid("Zeitbasis"))?,

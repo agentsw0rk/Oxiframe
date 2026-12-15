@@ -20,7 +20,7 @@ use filmcraft_mpeg2v::{ChromaFormat, Decoder, PictureType, headers, probe, scan_
 
 use crate::VideoError;
 use crate::decoder::{Decoded, Output, PacketDecoder, check_part};
-use crate::demux::{KEY, Sample};
+use crate::demux::{Codec, KEY, Sample};
 use crate::source::{ByteSource, read_exact_at};
 use crate::yuv::{ColorMatrix, Subsampling};
 
@@ -300,6 +300,7 @@ impl Order {
         let (num, den) = rate;
         Ok(Track {
             container: "mpeg2es",
+            codec: Codec::Mpeg2,
             avcc: Vec::new(),
             time_base: (den, num),
             avg_frame_rate: Some((num, den)),
@@ -414,11 +415,11 @@ pub fn track_from_source(
 }
 
 /// Pakettabelle der Pipeline aus dem MXF-Track (`mxf.rs`): Pakete, PTS und Keyframes aus dem Index,
-/// Farbmatrix aus dem Descriptor (gilt nur, wenn der Strom keine eigene hat). `avcc` bleibt leer,
-/// das kennzeichnet MPEG-2 (siehe `pipeline::codec_of`).
+/// Farbmatrix aus dem Descriptor (gilt nur, wenn der Strom keine eigene hat). `avcc` bleibt leer (nur H.264 hat eins).
 pub fn track_from_mxf(m: &crate::mxf::MxfTrack) -> crate::demux::Track {
     crate::demux::Track {
         container: "mxf",
+        codec: Codec::Mpeg2,
         avcc: Vec::new(),
         time_base: m.time_base,
         avg_frame_rate: Some(m.frame_rate),
