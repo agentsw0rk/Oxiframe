@@ -68,10 +68,10 @@ etwa 50 Fuel je Pixel (640×360: 12 Mio., 1920×1080: 100 Mio.; WASM-SIMD, eigen
 werden stückweise gehasht.
 
 **Video ohne ffmpeg (WASM):** `crates/oxiframe-video` demuxt MP4/MOV und Matroska selbst, dekodiert H.264 mit
-`rust_h264` und liefert dieselbe Hash-Liste wie `oxiframe hash`, Zeichen für Zeichen. Was sich nicht exakt
+`rust_h264` (Fork mit WASM-SIMD unter `third_party/rust_h264`, Herkunft und Lizenz dort) und liefert dieselbe Hash-Liste wie `oxiframe hash`, Zeichen für Zeichen. Was sich nicht exakt
 nachbauen lässt, lehnt es als `unsupported:<grund>` ab. Das Modul `crates/oxiframe-video-wasm` liest die Datei
 über die Importe `host.read_at`/`host.len` und bietet einen Überspring-Modus sowie Päckchen (`part`/`parts`).
-Vertrag, Messwerte und Grenzen: [docs/wasm-video.md](docs/wasm-video.md).
+Der SIMD-Fork senkt den Fuel je Film auf 0,36 bis 0,47 des Originals (gemessen, Abschnitt 5a dort). Vertrag, Messwerte und Grenzen: [docs/wasm-video.md](docs/wasm-video.md).
 
 ## So funktioniert es
 

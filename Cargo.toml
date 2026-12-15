@@ -16,13 +16,15 @@ candle-transformers = "0.11.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 memmap2 = "0.9.12"
 oxiframe-core = { path = "crates/oxiframe-core", features = ["mmap"] }
-pdqhash = "0.1.1"
+image = "0.23.14"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 
 [dev-dependencies]
 # Bitgleichheit der reinen Rust-Videokette gegen die CLI (tests/video_pipeline.rs).
 oxiframe-video = { path = "crates/oxiframe-video" }
+# Referenz für PDQ: die CLI rechnet mit dem Port im Kern; `pdqhash` belegt in den Tests, dass er bitgleich ist.
+pdqhash = "0.1.1"
 
 # Für das WASM-Modul (crates/oxiframe-wasm) bei `--release`: ohne Debug-Symbole.
 # `panic = "abort"` ist bei `wasm32-unknown-unknown` ohnehin Standard; `lto` lässt sich nicht je

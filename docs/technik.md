@@ -68,7 +68,8 @@ Originalgröße und 128×128, geprüft mit `tests/reference.rs`):
 
 - Originalgröße: **bit-identisch** bei allen Videos außer `test-padded-dimensions` (höchstens 4 Bit Abweichung).
 - 128×128: bit-identisch bis auf vereinzelte Frames mit 2 Bit Abweichung.
-- Die PDQ-Berechnung selbst (`pdqhash`) liefert auf denselben RGB-Frames exakt dieselben Hashes wie Metas C++-Code.
+- Die PDQ-Berechnung selbst (`pdqhash`, und der bitgleiche schnellere Port `oxiframe-core::pdq`, den die CLI seit der
+  Umstellung benutzt, siehe unten) liefert auf denselben RGB-Frames exakt dieselben Hashes wie Metas C++-Code.
   Abweichungen können also nur aus Dekodierung und Skalierung stammen.
 
 Was dafür nötig war (alles in `src/ingest.rs`):
@@ -80,6 +81,36 @@ Was dafür nötig war (alles in `src/ingest.rs`):
 - Die Referenz von `test-padded-dimensions` stimmt dagegen nur mit den SIMD-Pfaden bit-genau überein, vermutlich
   wurde sie auf anderer Hardware oder mit anderer `ffmpeg`-Version erzeugt. Mit dem C-Pfad bleibt sie 4 Bit entfernt.
 - Getestet mit `ffmpeg` 8.1.2 (`libswscale` 9.5). Andere Versionen können anders runden.
+
+**PDQ-Port in der CLI.** `oxiframe hash` (und alle Befehle, die Frames hashen) rechnet seit der Umstellung mit dem
+schnelleren, bitgleichen Port aus `crates/oxiframe-core` (`pdq_fast.rs`, `pdq_dct.rs`, `strip.rs`; `hash_image` in
+`src/hash.rs` ruft `oxiframe_core::pdq::hash_rgb24`). Das Crate `pdqhash` ist nur noch Dev-Abhängigkeit (Referenz in den
+Tests); für `RgbImage` hängt die CLI direkt vom Crate `image` 0.23 ab (dieselbe Version wie vorher über `pdqhash`).
+Frames mit einer Kante unter 5 Pixeln lehnt `hash_image` jetzt mit einem Fehler ab (vorher lag das Verhalten bei `pdqhash`;
+ffmpeg liefert solche Frames nicht). Belege, dass die CLI-Hashes unverändert sind:
+
+- `tests/hash_frames.rs`: 300 Zufallsbilder (Größen ab 5×5, drei Bildarten) und alle 10. Frames von `testdata/orig.mp4`,
+  `crop.mp4`, `clip.mp4` (120 Frames, über ffmpeg): `hash_image` gleich `pdqhash::generate_pdq_full_size`, Hash und
+  Qualität (`(q·100) as u8`); dazu CLI-gegen-Modul als JSON-Text. Manuell: `HASH_FRAMES_RANDOM=2000` (0 Abweichungen).
+- Ausgabe von `oxiframe hash --seconds-per-hash 0` vor (Binary mit `pdqhash`) und nach der Umstellung Byte für Byte
+  gleich (`cmp`): orig.mp4 (500 Frames), crop.mp4 (500), tears60.mov (1441), bbb30.mp4 (902), und mit Standardrate
+  big_buck_bunny.mp4 (635). Das schließt Qualität und Zeiten ein.
+- `tests/reference.rs` (Metas vPDQ-Referenz, `THREATEXCHANGE_DIR=… cargo test --release --test reference`) ist grün
+  (66 s).
+
+Zeit (nativ, `oxiframe hash --seconds-per-hash 0`, je Frame hashen; Wand / CPU inkl. ffmpeg, Median von 3 Läufen, die
+Maschine hatte Fremdlast, also etwa ±10 %):
+
+| Clip | vorher (`pdqhash`) | nachher (Port) |
+|---|---|---|
+| orig.mp4 640×360, 500 Frames | 2,46 s / 3,35 s | 1,45 s / 2,39 s |
+| crop.mp4 384×216, 500 Frames | 1,00 s / 1,33 s | 0,57 s / 1,02 s |
+| tears60.mov 1280×534, 1441 Frames | 21,3 s / 27,9 s | 11,6 s / 19,1 s |
+| bbb30.mp4 1920×1080, 902 Frames | 60,0 s / 63,4 s | 31,6 s / 34,7 s |
+
+Bei der Standardrate (1 Hash je Sekunde) dominiert das Dekodieren in ffmpeg: big_buck_bunny.mp4 (635 Hashes) brauchte
+CPU 255 s vorher und 225 s nachher; die Wanduhr dieses Vergleichs ist wegen gleichzeitig laufender Messungen nicht
+verwertbar.
 
 ## 3. Frame-Auswahl und Zeitbasis (PTS)
 
@@ -329,7 +360,7 @@ der Scorequelle.
 | Datei | Inhalt |
 |---|---|
 | `src/ingest.rs` | Frames über `ffmpeg`-Unterprozess |
-| `src/hash.rs` | PDQ pro Frame (Crate `pdqhash`); Typen `PdqHash`/`FrameHash` in `crates/oxiframe-core/src/hash.rs` |
+| `src/hash.rs` | PDQ pro Frame (Port `oxiframe_core::pdq`; Crate `pdqhash` nur als Referenz in den Tests); Typen `PdqHash`/`FrameHash` in `crates/oxiframe-core/src/hash.rs` |
 | `crates/oxiframe-core/src/matching.rs` | vPDQ-Matching in beide Richtungen, Zusammenfassen gleicher Frames |
 | `crates/oxiframe-core/src/align.rs` | Alignment: gemeinsame Abschnitte, Zeitversatz, Länge |
 | `src/embed.rs` | SigLIP-Bild-Embeddings (candle, rein Rust); Vergleich per Kosinus-Ähnlichkeit in `crates/oxiframe-core/src/embed.rs` |

@@ -3,16 +3,25 @@
 
 use std::path::Path;
 
-use anyhow::{Result, ensure};
-use pdqhash::image::{DynamicImage, RgbImage};
+use anyhow::{Context, Result, ensure};
+use image::RgbImage;
 
 pub use oxiframe_core::hash::{FrameHash, PdqHash};
 
 use crate::ingest::{self, Sampling};
 
-pub fn hash_image(image: RgbImage) -> (PdqHash, u8) {
-    let (hash, quality) = pdqhash::generate_pdq_full_size(&DynamicImage::ImageRgb8(image));
-    (PdqHash(hash), (quality * 100.0) as u8)
+/// PDQ-Hash und Qualität eines Frames in seiner Originalgröße (kein Skalieren). Rechnet mit dem schnelleren
+/// Port im Kern (`oxiframe_core::pdq`), der bitgleich zu `pdqhash::generate_pdq_full_size` ist (Qualität
+/// `(q * 100) as u8`); `pdqhash` selbst dient nur noch als Referenz in den Tests. Fehler bei Kanten unter
+/// [`oxiframe_core::pdq::MIN_DIM`] Pixeln.
+pub fn hash_image(image: &RgbImage) -> Result<(PdqHash, u8)> {
+    let (w, h) = image.dimensions();
+    oxiframe_core::pdq::hash_rgb24(w, h, image.as_raw()).with_context(|| {
+        format!(
+            "Frame {w}x{h} zu klein für PDQ (mindestens {} Pixel je Kante)",
+            oxiframe_core::pdq::MIN_DIM
+        )
+    })
 }
 
 /// Hasht ein Video. Siehe [`Sampling`] für die Frame-Auswahl; `seconds` stammt aus den Zeitstempeln
@@ -20,9 +29,16 @@ pub fn hash_image(image: RgbImage) -> (PdqHash, u8) {
 pub fn hash_video(path: &Path, sampling: Sampling) -> Result<Vec<FrameHash>> {
     let rate = ingest::frame_rate(path)?;
     let mut frames = Vec::new();
+    let mut failure = None;
     // Die Zeiten liegen erst nach dem Dekodieren vor und werden dann eingetragen.
     let times = ingest::for_each_frame(path, rate, sampling, |frame| {
-        let (hash, quality) = hash_image(frame.image);
+        let (hash, quality) = match hash_image(&frame.image) {
+            Ok(result) => result,
+            Err(error) => {
+                failure.get_or_insert(error);
+                return;
+            }
+        };
         frames.push(FrameHash {
             frame: frame.number,
             seconds: 0.0,
@@ -31,6 +47,9 @@ pub fn hash_video(path: &Path, sampling: Sampling) -> Result<Vec<FrameHash>> {
             run: 1,
         });
     })?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
     ensure!(!frames.is_empty(), "keine Frames in {}", path.display());
     ensure!(
         times.len() == frames.len(),
@@ -45,7 +64,7 @@ pub fn hash_video(path: &Path, sampling: Sampling) -> Result<Vec<FrameHash>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pdqhash::image::Rgb;
+    use image::Rgb;
 
     /// Glattes, unregelmäßiges Muster, unabhängig von der Auflösung.
     fn pattern(size: u32) -> RgbImage {
@@ -60,14 +79,14 @@ mod tests {
 
     #[test]
     fn scaled_image_stays_close() {
-        let (a, _) = hash_image(pattern(512));
-        let (b, _) = hash_image(pattern(256));
+        let (a, _) = hash_image(&pattern(512)).unwrap();
+        let (b, _) = hash_image(&pattern(256)).unwrap();
         assert!(a.distance(&b) <= 31, "Distanz {}", a.distance(&b));
     }
 
     #[test]
     fn flat_image_has_no_quality() {
-        let (_, quality) = hash_image(RgbImage::from_pixel(128, 128, Rgb([0, 0, 0])));
+        let (_, quality) = hash_image(&RgbImage::from_pixel(128, 128, Rgb([0, 0, 0]))).unwrap();
         assert_eq!(quality, 0);
     }
 

@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use candle_transformers::models::siglip;
-use pdqhash::image::RgbImage;
+use image::RgbImage;
 
 pub use oxiframe_core::embed::{
     EmbeddingComparison, FrameEmbedding, compare_embeddings, similarity,

@@ -10,7 +10,7 @@ Ein angenähertes Ergebnis gibt es nie.
 
 ```
 ByteSource (read_at/len) ─► Demux MP4/MOV | Matroska ─► Paketliste (Offset, Größe, PTS, Key, Discard)
-   ─► rust_h264 0.6.1 (OrderedDecoder, Meta = Paketnummer) ─► YUV 4:2:0 ─► RGB24 (Matrix/Range wie swscale)
+   ─► rust_h264 0.6.1 + SIMD-Patch (third_party/rust_h264; OrderedDecoder, Meta = Paketnummer) ─► YUV 4:2:0 ─► RGB24 (Matrix/Range wie swscale)
    ─► PDQ (oxiframe-core `hash_rgb24`) ─► Auswahl jedes N-ten Bilds, Zeiten wie `src/ingest.rs` ─► JSON
 ```
 
@@ -25,7 +25,7 @@ ByteSource (read_at/len) ─► Demux MP4/MOV | Matroska ─► Paketliste (Offs
 - **Bildauswahl wie die CLI**: `N = trunc(seconds_per_hash · Bildrate)`. Die Bildrate ist ffprobes
   `avg_frame_rate`, bei `avg > 2·r` gilt `r_frame_rate`. Gewählt wird jedes N-te *ausgegebene* Bild.
   Die Zeit ist `pts · time_base`, danach folgt `normalize_times` (eine Kopie aus `src/ingest.rs`).
-- **Decoder**: `rust_h264` mit Feature `std`. Ohne `std` gibt 0.6.1 keinen Speicher frei (siehe Grenzen).
+- **Decoder**: `rust_h264` (Fork unter `third_party/rust_h264`, 0.6.1 plus SIMD-Patch, siehe Abschnitt 5a) mit Feature `std`. Ohne `std` gibt 0.6.1 keinen Speicher frei (siehe Grenzen).
 - **Überspring-Modus** (`mode: "skip"`): Pakete, deren Slices alle `nal_ref_idc = 0` haben und deren
   Bild nicht gewählt ist, gehen nicht an den Decoder. Die Nummer `n` eines Bilds ist dann sein Rang
   nach Container-PTS. Das ist dasselbe wie im Voll-Modus, weil streng steigende PTS geprüft werden.
@@ -123,9 +123,54 @@ Beim 12-min-Film (8788 von 17620 Paketen dekodiert) spart er 50 % Fuel.
 
 **Hochrechnung auf einen 2-h-Film** (linear aus tears_of_steel mit 734 s, also Faktor 9,8, bei 1280×534; der Speicher bleibt konstant bei etwa 36 MiB): Im Voll-Modus sind es 6,9·10¹³ Fuel und etwa 1 h 44 min in WASM. Im Überspring-Modus sind es 3,5·10¹³ Fuel und etwa 55 min (nativ 22 min). Bei 1080p kommt grob ein Faktor 1,5 bis 2,5 hinzu (Pixelzahl; nativ Sintel 1920×818: 0,64 s je Filmsekunde im Voll-Modus). In 32 Teilen trägt ein Aufruf etwa 1,1·10¹² Fuel (Überspring-Modus, 720p).
 
+
+## 5a. Mit SIMD-Fork
+
+`oxiframe-video` nutzt nicht mehr das Crate aus crates.io, sondern die Kopie unter `third_party/rust_h264`:
+`rust_h264` 0.6.1 plus SIMD-Patch (`patches/rust_h264-simd.patch`, WASM-simd128-Kerne für Bewegungskompensation,
+Gewichtung und Deblocking, Studie: [studie-rust-decoder-wasm-simd.md](studie-rust-decoder-wasm-simd.md)). Herkunft und
+Lizenz (`MIT OR Apache-2.0`): `third_party/rust_h264/ORIGIN.md` und `patches/PROVENANCE.md`. Die Features sind dieselben
+(`std`, `dev-internals`). Der Ordner ist Workspace-Mitglied (Pfad-Abhängigkeit), seine Tests und Clippy-Lints sind in seiner `Cargo.toml` abgeschaltet (siehe ORIGIN.md), `cargo clippy --workspace` prüft ihn also nicht.
+simd128 ist im WASM-Build über `.cargo/config.toml` an (wie beim Kern); ohne simd128 bleibt der Scalar-Pfad.
+
+**Bitgleichheit (geprüft, Fork-Build, WASM in wasmtime gegen die Referenzlisten von `oxiframe hash`, `--ref`):**
+orig.mp4, crop.mp4, tears60.mov, tears60.mkv, bbb30.mp4 (je voll und skip), tears60.mov mit 4 Teilen (skip) und über
+`--bytes` (voll), tears_of_steel.mov 12:14 (voll und skip): alles BITGLEICH. Dazu grün: `tests/video_pipeline.rs`,
+`cargo test -p oxiframe-video -p oxiframe-video-wasm`. Nativ (x86, der Patch ändert auch `simd/x86.rs`): `oxiframe-video` voll und skip auf big_buck_bunny.mp4, sintel.mkv und tears_of_steel.mov (6 Läufe) Byte für Byte gleich den Referenzlisten (`cmp`; Wanduhr wegen Fremdlast nicht verwertbar). Nicht neu geprüft: WASM für sintel.mkv und big_buck_bunny.mp4 in voller Länge (waren auch vorher nicht gemessen).
+
+**Messwerte** (wasmtime 50.0.2, Fuel exakt; Wanduhr und CPU mit Fremdlast 3–8 auf der Maschine, also unsicher;
+CPU-Zeit ist die bessere Größe). Vorher = Zahlen aus Abschnitt 5 (Crate 0.6.1 ohne Patch):
+
+| Lauf | Fuel vorher | Fuel Fork | Faktor Fuel | Zeit vorher (Wand) | Zeit Fork (Wand / CPU) | Speicher Fork |
+|---|---|---|---|---|---|---|
+| tears60.mov voll | 6,08·10¹¹ | 2,23·10¹¹ | 0,37 | 56,7 s | 28,0 s / 27,9 s | 35,8 MiB |
+| tears60.mov skip | 2,43·10¹¹ | 1,14·10¹¹ | 0,47 | 24,0 s | 16,5 s / 13,2 s | 28,4 MiB |
+| tears_of_steel 12:14 voll | 7,02·10¹² | 2,56·10¹² | 0,36 | 635 s | 366 s / 301 s | 35,7 MiB |
+| tears_of_steel 12:14 skip | 3,53·10¹² | 1,56·10¹² | 0,44 | 337 s | 291 s / 193 s | 35,5 MiB |
+
+Der Fuel sinkt auf 0,36 bis 0,47 (2,1- bis 2,8-mal weniger). Die Zeit sinkt weniger als der Fuel (voll CPU 634 s -> 301 s,
+also 2,1-mal; skip 336 s -> 193 s, 1,7-mal), weil SIMD-Befehle je Fuel-Einheit mehr Zeit brauchen. Weitere Fork-Läufe:
+bbb30.mp4 (1080p, 30 s) voll 2,36·10¹¹ Fuel, 25,5 s, 108 MiB; skip 1,38·10¹¹, 15,4 s, 110 MiB. Mit 4 Teilen
+(tears60.mov, skip) ist der größte Aufruf 3,0·10¹⁰ Fuel (Summe 1,14·10¹¹).
+
+**Hochrechnung 2 h bei 720p (Rechnung, nicht gemessen).** Annahmen: linear in der Filmlänge (7200 s gegenüber 734 s
+gemessen, Faktor 9,8), Fuel und Speicher wachsen mit der Pixelzahl (1280×720 gegenüber 1280×534: Faktor 1,35); als Streubereich
+Faktor 1,0 bis 1,5, weil bbb30 (1080p, 3,0-mal so viele Pixel wie tears) je Filmsekunde nur 2,2-mal so viel Fuel braucht
+wie tears, der Inhalt (Bewegung, Bitrate) aber nicht aus 12 Minuten Animationsfilm auf einen Spielfilm übertragbar ist.
+
+| Größe | Voll | Skip |
+|---|---|---|
+| Fuel (Mitte, Faktor 1,35) | 3,4·10¹³ | 2,1·10¹³ |
+| Fuel (Streubereich) | 2,5·10¹³ bis 3,8·10¹³ | 1,5·10¹³ bis 2,3·10¹³ |
+| CPU-Zeit in wasmtime (8,5·10⁹ bzw. 8,1·10⁹ Fuel/s, gemessen bei Last) | etwa 67 min (49 bis 75 min) | etwa 43 min (31 bis 47 min) |
+| Fuel je Aufruf bei 32 Teilen (Mitte) | 1,1·10¹² | 6,5·10¹¹ |
+| Speicher | etwa 48 MiB (40 bis 55 MiB), unabhängig von der Länge | wie Voll |
+
+Gegenüber der alten Hochrechnung (Voll 6,9·10¹³ Fuel, 1 h 44 min bei 534 Zeilen) ist das rund die Hälfte an Fuel und
+etwa 2/5 weniger Zeit, trotz 720p statt 534 Zeilen. Unsicher bleiben die Last (Wanduhr), andere CPUs und der Inhalt.
 ## 6. Grenzen und Risiken
 
-- **Tempo**: `rust_h264` ist skalar. Nativ ist es etwa 6-mal langsamer als ffmpeg mit Threads, in WASM
+- **Tempo** (Zahlen dieses Absatzes: Stand vor dem Fork, Abschnitt 5; mit SIMD-Fork siehe 5a): `rust_h264` ohne Patch ist skalar. Nativ ist es etwa 6-mal langsamer als ffmpeg mit Threads, in WASM
   noch einmal etwa 3-mal langsamer. Für ganze Filme in einem Aufruf ist das zu langsam; der Ausweg sind
   Teile (Päckchen) und der Überspring-Modus.
 - **Speicherleck ohne `std`**: Ohne Feature `std` hat `rust_h264` 0.6.1 kein `Drop` für das no_std-`OnceLock`

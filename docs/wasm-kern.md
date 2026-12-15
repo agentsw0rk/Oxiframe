@@ -22,7 +22,7 @@ Cargo-Workspace mit drei Crates:
 
 | Crate | Inhalt | Abhängigkeiten |
 |---|---|---|
-| `oxiframe` (Wurzel) | CLI, Dekodieren (`ffmpeg`), PDQ (`pdqhash`), SigLIP (`candle`), Embedding-Index, Eval | wie bisher, dazu `oxiframe-core` mit Feature `mmap` |
+| `oxiframe` (Wurzel) | CLI, Dekodieren (`ffmpeg`), PDQ (Port aus `oxiframe-core`), SigLIP (`candle`), Embedding-Index, Eval | wie bisher, dazu `oxiframe-core` mit Feature `mmap` |
 | `crates/oxiframe-core` | Hash-Typen und Distanz, `matching` (inkl. `merge_similar`), `align`, MIH-Index (`index`, im Speicher), Embedding-Vergleich ohne Modell (`embed`), JSON-Schnittstelle (`api`), Base64 | `serde`, `serde_json`, `anyhow`; optional `memmap2` (Feature `mmap`: `Index::save`/`Index::load`) |
 | `crates/oxiframe-wasm` | `cdylib` mit den ABI-Exporten `gw_alloc`/`gw_call`, ruft `oxiframe_core::api::run` | `oxiframe-core` (ohne `mmap`), `serde_json` |
 
@@ -266,9 +266,14 @@ dieselben f32-Operationen in derselben Reihenfolge, aber bis zu 16 unabhängige 
 (je Lane genau eine IEEE-Operation, kein FMA, keine Umordnung, keine f64-Zwischenwerte). Mit `simd128` laufen die Lanes
 als `v128` (`core::arch::wasm32`), sonst als `[f32; 4]` (alle anderen Ziele und Module ohne SIMD; bitgleich, nur
 langsamer). **1080p: 100 M Fuel statt 797 M (48 statt 384 Fuel je Pixel), 27 ms statt 111 ms**, Speicherspitze 25 MiB
-statt 43 MiB. `pdqhash` bleibt als Referenz in den Tests (Dev-Abhängigkeit) und in der CLI (`oxiframe hash`); der Port
-ist nativ rund 3,5-mal schneller (Tabelle unten), wurde aber **nicht** in die CLI übernommen (Entscheidung offen, die
-Bitgleichheit ist belegt, `tests/hash_frames.rs` prüft CLI und Modul gegeneinander).
+statt 43 MiB. `pdqhash` bleibt nur als Referenz in den Tests (Dev-Abhängigkeit). Der Port ist nativ rund 3,5-mal schneller
+(Tabelle unten) und wird **seit der Umstellung auch von der CLI benutzt** (`oxiframe hash`, `src/hash.rs::hash_image`
+ruft `oxiframe_core::pdq::hash_rgb24`; `pdqhash` ist dort nur noch Dev-Abhängigkeit, für `RgbImage` hängt die CLI direkt
+vom Crate `image` 0.23 ab, derselben Version wie vorher über `pdqhash`). Dass die CLI-Hashes unverändert sind, belegt
+`tests/hash_frames.rs`: `cli_hash_image_equals_pdqhash_on_random_images` (300 Zufallsbilder, Größen ab 5×5, Hash und
+Qualität gegen `pdqhash`), `cli_hash_image_equals_pdqhash_on_real_frames` (echte Frames aus `testdata/*.mp4` über
+ffmpeg) sowie die älteren Vergleiche CLI gegen Modul; zusätzlich wurde die Ausgabe von `oxiframe hash` vor und nach der
+Umstellung Byte für Byte verglichen (siehe `docs/technik.md`, Abschnitt 2).
 
 **Eingabe** (flache Parameter wie bei den übrigen Operationen, unbekannte Felder sind ein Fehler):
 
@@ -416,8 +421,8 @@ nur das Byte; kein Teil musste bei der Referenz bleiben.
    ohne `simd128` gebaut je 5 000 Zufallsbilder (neun Arten), dieselben 203 echten Frames und 5 376 Fälle, in denen ein
    Byte an Stellen der SIMD-Gruppen und der Reste auf alle 256 Werte gesetzt wird: Antwort byte-gleich zur nativen und
    jeder Hash samt Qualität gleich `pdqhash`, **0 Abweichungen**.
-4. `tests/reference.rs` (Metas vPDQ-Referenz, `THREATEXCHANGE_DIR=…`) ist grün (96 s). Er nutzt die CLI und damit `pdqhash`,
-   nicht den Port; der Port ist durch 1–3 an `pdqhash` gebunden. `cargo test --release --workspace`, `cargo fmt --check`
+4. `tests/reference.rs` (Metas vPDQ-Referenz, `THREATEXCHANGE_DIR=…`) ist grün (96 s). Er nutzt die CLI und damit seit der Umstellung
+   den Port (vorher `pdqhash`); der Port ist zusätzlich durch 1–3 an `pdqhash` gebunden. `cargo test --release --workspace`, `cargo fmt --check`
    und `cargo clippy --workspace --all-targets -- -D warnings` (auch für `wasm32-unknown-unknown`, mit und ohne
    `simd128`) laufen sauber.
 
