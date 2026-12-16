@@ -725,7 +725,9 @@ fn apply_edit_list(
     let mut first_dts = None;
     let mut min_corrected: Option<i64> = None;
     for (i, s) in samples.iter_mut().enumerate() {
-        let cts = dts[i] + dts_shift + ctts[i];
+        // ffmpeg: `curr_cts = current->timestamp + dts_shift + ctts` mit `timestamp = dts_roh − dts_shift` (`mov_build_index`:
+        // `current_dts -= sc->dts_shift`), also `dts_roh + ctts`; `dts` hier ist der rohe stts-Wert.
+        let cts = dts[i] + ctts[i];
         if cts < media_time || cts >= end {
             s.flags |= DISCARD;
             continue;

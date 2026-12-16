@@ -134,9 +134,11 @@ impl Mpeg2Decoder {
                     subsampling,
                     bit_depth: 8,
                     y: p.y,
-                    y_wide: Vec::new(),
                     u: p.cb,
                     v: p.cr,
+                    y_wide: Vec::new(),
+                    u_wide: Vec::new(),
+                    v_wide: Vec::new(),
                 },
                 tag,
             ));

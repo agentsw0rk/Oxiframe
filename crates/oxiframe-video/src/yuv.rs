@@ -12,6 +12,12 @@
 //! Quelle der Koeffizienten ist `ff_yuv2rgb_coeffs` in `libswscale/yuv2rgb.c`
 //! (ffmpeg, LGPL-2.1 oder neuer).
 //!
+//! **Nicht in diesem Modul:** ungerade Höhe, 4:2:0 mit 10 Bit und 4:2:2 mit 10 Bit bei ungerader Breite oder Höhe nehmen bei ffmpeg
+//! nicht diesen Tabellenpfad (er gilt nur für 8 Bit und gerade Höhe, `swscale_unscaled.c`), sondern den allgemeinen
+//! Skalierer mit Lanczos-Chroma; den baut `swscale.rs` nach (Etappe 4, [`crate::swscale`]). 4:2:2 mit 10 Bit und
+//! geraden Maßen läuft zwar auch dort, ist dort aber im Ergebnis gleich „auf 8 Bit runden, dann dieser Pfad“: der
+//! Vertikalfilter von 4:2:2 ist die Identität (Chroma-Höhe gleich Ausgabehöhe, eine Stufe mit 4096).
+//!
 //! 4:2:2 (`yuv422p`, Etappe 1b, MPEG-2/XDCAM HD422): bei gerader Höhe nimmt `swscale` den Sonderkonverter
 //! `yuv422p_rgb24_c` (`swscale_unscaled.c`, `yuv2rgb.c` `YUV422FUNC`): dieselben Tabellen, aber jede
 //! Luma-Zeile nutzt ihre eigene Chroma-Zeile (nicht je zwei Zeilen eine); horizontal deckt ein
@@ -67,7 +73,7 @@ pub enum Subsampling {
 }
 
 /// Rand der Tabellen (`YUVRGB_TABLE_HEADROOM`), damit ohne Begrenzung indiziert werden kann.
-const HEAD: i64 = 512;
+pub(crate) const HEAD: i64 = 512;
 
 fn clip_u8(v: i64) -> i64 {
     v.clamp(0, 255)
@@ -76,11 +82,24 @@ fn clip_u8(v: i64) -> i64 {
 /// Umrechner für eine feste Kombination aus Farbmatrix und Wertebereich.
 pub struct YuvToRgb {
     /// Ergebnistabelle (Summe aus Luma-Anteil und Chroma-Anteil -> Farbwert).
-    clip: Vec<u8>,
-    rv: Vec<i32>,
-    gu: Vec<i32>,
-    gv: Vec<i32>,
-    bu: Vec<i32>,
+    pub(crate) clip: Vec<u8>,
+    pub(crate) rv: Vec<i32>,
+    pub(crate) gu: Vec<i32>,
+    pub(crate) gv: Vec<i32>,
+    pub(crate) bu: Vec<i32>,
+    /// Festkomma-Koeffizienten des Wandlers `yuv2rgb24_full_X_c` (ungerade Breite, `swscale.rs`).
+    pub(crate) full: FullCoeffs,
+}
+
+/// `c->yuv2rgb_*_coeff` aus `ff_yuv2rgb_c_init_tables` (`yuv2rgb.c`): 13 Bit Nachkomma, Offset 9 Bit.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FullCoeffs {
+    pub y_coeff: i32,
+    pub y_offset: i32,
+    pub v2r: i32,
+    pub v2g: i32,
+    pub u2g: i32,
+    pub u2b: i32,
 }
 
 impl YuvToRgb {
@@ -102,6 +121,16 @@ impl YuvToRgb {
         for c in [&mut crv, &mut cbu, &mut cgu, &mut cgv] {
             *c = (*c * contrast * saturation) >> 32;
         }
+        // roundToInt16 aus yuv2rgb.c (vor der Division durch cy).
+        let round16 = |f: i64| -> i32 { (((f + (1 << 15)) >> 16).clamp(-0x7FFF, 0x7FFF)) as i32 };
+        let full = FullCoeffs {
+            y_coeff: round16(cy * (1 << 13)),
+            y_offset: round16(oy * (1 << 9)),
+            v2r: round16(crv * (1 << 13)),
+            v2g: round16(cgv * (1 << 13)),
+            u2g: round16(cgu * (1 << 13)),
+            u2b: round16(cbu * (1 << 13)),
+        };
         let divisor = cy.max(1);
         for c in [&mut crv, &mut cbu, &mut cgu, &mut cgv] {
             *c = ((*c << 16) + 0x8000) / divisor;
@@ -128,6 +157,7 @@ impl YuvToRgb {
             gu: chroma(cgu),
             gv: table(cgv, -(cgv >> 9)),
             clip,
+            full,
         }
     }
 

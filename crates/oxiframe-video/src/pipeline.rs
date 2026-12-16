@@ -12,11 +12,14 @@ use oxiframe_core::hash::FrameHash;
 use rust_h264::nal::parse_avcc_config;
 
 use crate::VideoError;
-use crate::decoder::{Decoded, H264Decoder, Output, PacketDecoder};
+use crate::decoder::{
+    Decoded, H264Decoder, Output, PacketDecoder, round_chroma_10bit, round_luma_10bit,
+};
 use crate::demux::{self, Codec, DISCARD, Track};
 use crate::geometry::{Crop, Transform};
 use crate::mpeg2::{self, Mpeg2Decoder};
 use crate::source::ByteSource;
+use crate::swscale::{self, GeneralPlan, PlanError};
 use crate::yuv::{ColorMatrix, Subsampling, YuvToRgb};
 
 /// Wie viel dekodiert wird.
@@ -144,6 +147,8 @@ struct StreamFormat {
     /// Größe der Ausgabe nach Beschnitt und Drehung: darauf läuft PDQ.
     out_width: u32,
     out_height: u32,
+    /// Allgemeiner swscale-Pfad (`swscale.rs`) für die Größe des Beschnitts `rect`; `None`: Tabellenpfad (`yuv.rs`).
+    general: Option<GeneralPlan>,
 }
 
 /// Ausgabegröße wie libavcodec (`h264_slice.c`, `init_dimensions`, „handle container cropping“):
@@ -176,16 +181,16 @@ fn check_sps(rbsp: &[u8], track: &Track) -> Result<StreamFormat, VideoError> {
         2 => Subsampling::Yuv422,
         _ => return Err(VideoError::unsupported("pix_fmt", "yuv444p")),
     };
-    // 8 Bit in allen drei Formaten; 10 Bit nur bei 4:2:2 (swscale: auf 8 Bit gerundet, dann dieselbe
-    // Tabellenwandlung, siehe `decoder::round_to_8bit`). 4:2:0 und Grau mit 10 Bit laufen bei ffmpeg
-    // über den allgemeinen Skalierer (Lanczos in der Chroma) und sind nicht nachgebaut.
+    // 8 Bit in allen drei Formaten; 10 Bit bei 4:2:2 (swscale: auf 8 Bit gerundet, dann dieselbe
+    // Tabellenwandlung, siehe `decoder::round_luma_10bit`) und bei 4:2:0 (allgemeiner Skalierer mit Lanczos in
+    // der Chroma, `swscale.rs`, Etappe 4). Grau mit 10 Bit und alles andere (9, 12, 14 Bit): `bit_depth`.
     let (luma, chroma) = (
         sps.bit_depth_luma_minus8 + 8,
         sps.bit_depth_chroma_minus8 + 8,
     );
     let bit_depth = match (luma, chroma, sps.chroma_format_idc) {
         (8, 8, _) => 8,
-        (10, 10, 2) => 10,
+        (10, 10, 1 | 2) => 10,
         _ => {
             return Err(VideoError::unsupported(
                 "bit_depth",
@@ -231,15 +236,33 @@ fn check_sps(rbsp: &[u8], track: &Track) -> Result<StreamFormat, VideoError> {
         transform: Transform::None,
         out_width: width,
         out_height: height,
+        general: None,
     })
+}
+
+/// Nimmt swscale für ein Bild dieser Größe den allgemeinen Skalierer statt des Tabellenkonverters?
+/// Der Sonderkonverter (`swscale_unscaled.c`) gilt nur für 8 Bit (`yuv420p`/`yuv422p`) und gerade Höhe. 4:2:2 mit
+/// 10 Bit läuft immer über den allgemeinen Pfad; bei geraden Maßen ist der Vertikalfilter dort die Identität,
+/// das Ergebnis gleich „auf 8 Bit runden, dann Tabelle“ (`decoder::round_luma_10bit`), das spart Rechenzeit.
+fn needs_general(subsampling: Subsampling, bit_depth: u8, width: u32, height: u32) -> bool {
+    match (subsampling, bit_depth) {
+        (_, 8) => !height.is_multiple_of(2),
+        (Subsampling::Yuv420, _) => true,
+        (Subsampling::Yuv422, _) => !width.is_multiple_of(2) || !height.is_multiple_of(2),
+    }
 }
 
 /// Legt Beschnitt und Drehung fest und prüft die Maße der Ausgabe. Reihenfolge wie in der CLI:
 /// erst `crop` (Container), dann `transpose`/`hflip`/`vflip`.
 ///
-/// Nur nachgebaut, wo swscale den Tabellenpfad nimmt: gerade Höhe vor und nach dem Beschnitt; ungerade
-/// Breite nur ohne Beschnitt, ohne Drehung und bei 4:2:0 (letzte Spalte schwarz, siehe `yuv.rs`).
-/// Ein Beschnitt macht die Breite immer gerade (`crop` rundet auf das Chroma-Raster).
+/// Welchen Pfad swscale für das Bild nach dem Beschnitt (`rect`) nimmt, entscheidet [`needs_general`]:
+/// Tabellenpfad (`yuv.rs`: gerade Höhe, 8 Bit, bzw. 4:2:2 mit 10 Bit und geraden Maßen) oder allgemeiner
+/// Skalierer (`swscale.rs`: ungerade Höhe, 4:2:0 mit 10 Bit, 4:2:2 mit 10 Bit und ungerader Breite). Der
+/// allgemeine Pfad rechnet auf den beschnittenen YUV-Ebenen (der Vertikalfilter sieht den Rand) und nur
+/// ohne Drehung; bei einem Beschnitt muss das ganze Bild gerade Maße haben (nicht belegt, sonst).
+/// Der Tabellenpfad rechnet das ganze Bild und beschneidet/dreht danach die RGB-Pixel: gerade Höhe vor und
+/// nach dem Beschnitt; ungerade Breite nur ohne Beschnitt, ohne Drehung und bei 4:2:0 (letzte Spalte
+/// schwarz, siehe `yuv.rs`). Ein Beschnitt macht die Breite immer gerade (`crop` rundet auf das Chroma-Raster).
 fn plan_geometry(
     f: &mut StreamFormat,
     crop: Option<Crop>,
@@ -247,9 +270,6 @@ fn plan_geometry(
 ) -> Result<(), VideoError> {
     let odd =
         |w: u32, h: u32, what: &str| VideoError::unsupported("odd_size", &format!("{w}x{h}{what}"));
-    if !f.height.is_multiple_of(2) {
-        return Err(odd(f.width, f.height, ""));
-    }
     let vsub = match f.subsampling {
         Subsampling::Yuv420 => 1,
         Subsampling::Yuv422 => 0,
@@ -264,13 +284,56 @@ fn plan_geometry(
         })?,
     };
     let (cw, ch) = (f.rect.2, f.rect.3);
-    if !ch.is_multiple_of(2) {
-        return Err(odd(cw, ch, " nach Beschnitt"));
-    }
-    if !cw.is_multiple_of(2)
-        && (f.subsampling != Subsampling::Yuv420 || transform != Transform::None)
-    {
-        return Err(odd(cw, ch, ""));
+    if needs_general(f.subsampling, f.bit_depth, cw, ch) {
+        let frame_odd = !f.width.is_multiple_of(2) || !f.height.is_multiple_of(2);
+        if crop.is_some() && frame_odd {
+            return Err(odd(
+                f.width,
+                f.height,
+                " mit Beschnitt (allgemeiner swscale-Pfad)",
+            ));
+        }
+        if transform != Transform::None {
+            let what = " mit Drehung (allgemeiner swscale-Pfad)";
+            return Err(
+                if frame_odd || !ch.is_multiple_of(2) || !cw.is_multiple_of(2) {
+                    odd(cw, ch, what)
+                } else {
+                    VideoError::unsupported(
+                        "rotation",
+                        &format!("{cw}x{ch}, {} Bit: {what}", f.bit_depth),
+                    )
+                },
+            );
+        }
+        f.general = Some(GeneralPlan::new(cw as usize, ch as usize, vsub).map_err(
+            |e| match e {
+                PlanError::Size => VideoError::unsupported(
+                    "size",
+                    &format!(
+                        "{cw}x{ch} (allgemeiner swscale-Pfad bis {})",
+                        swscale::MAX_DIM
+                    ),
+                ),
+                PlanError::Path => VideoError::unsupported(
+                    "swscale_path",
+                    &format!("{cw}x{ch}: Filter nicht nachgebaut"),
+                ),
+            },
+        )?);
+    } else {
+        f.general = None;
+        if !f.height.is_multiple_of(2) {
+            return Err(odd(f.width, f.height, ""));
+        }
+        if !ch.is_multiple_of(2) {
+            return Err(odd(cw, ch, " nach Beschnitt"));
+        }
+        if !cw.is_multiple_of(2)
+            && (f.subsampling != Subsampling::Yuv420 || transform != Transform::None)
+        {
+            return Err(odd(cw, ch, ""));
+        }
     }
     // `transpose` auf 4:2:2 ergibt 4:4:0 (Chroma 1×2), das ffmpeg erst umwandelt; die Pixel weichen dann
     // um wenige Stufen von der RGB-Drehung ab (gemessen). Spiegelungen und 180 Grad sind unkritisch.
@@ -358,7 +421,55 @@ fn check_mpeg2(src: &dyn ByteSource, track: &Track) -> Result<StreamFormat, Vide
         transform: Transform::None,
         out_width: f.width,
         out_height: f.height,
+        general: None,
     })
+}
+
+/// Ausschnitt `(x, y, w, h)` einer Ebene mit Zeilenlänge `stride`; ohne Kopie, wenn es die ganze Ebene ist.
+fn region<T: Copy>(
+    plane: &[T],
+    stride: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+) -> std::borrow::Cow<'_, [T]> {
+    if x == 0 && y == 0 && w == stride && plane.len() == w * h {
+        return std::borrow::Cow::Borrowed(plane);
+    }
+    std::borrow::Cow::Owned(
+        plane
+            .chunks_exact(stride)
+            .skip(y)
+            .take(h)
+            .flat_map(|row| &row[x..x + w])
+            .copied()
+            .collect(),
+    )
+}
+
+/// Tabellenpfad für das ganze Bild `(w, h)`. Ist das Bild kleiner als der Dekoder-Rahmen `(fw, fh)`
+/// (Container-Beschnitt rechts/unten), wird der Ausschnitt oben links genommen.
+fn convert_table<L: Copy + Into<usize>>(
+    converter: &YuvToRgb,
+    format: &StreamFormat,
+    ((w, h), (fw, fh)): ((usize, usize), (usize, usize)),
+    y: &[L],
+    u: &[u8],
+    v: &[u8],
+    rgb: &mut [u8],
+) -> Result<(), &'static str> {
+    if (w, h) == (fw, fh) {
+        return converter.convert_planar(format.subsampling, w, h, y, u, v, rgb);
+    }
+    let ch = match format.subsampling {
+        Subsampling::Yuv420 => h / 2,
+        Subsampling::Yuv422 => h,
+    };
+    let y = region(y, fw, 0, 0, w, h);
+    let u = region(u, fw / 2, 0, 0, w.div_ceil(2), ch);
+    let v = region(v, fw / 2, 0, 0, w.div_ceil(2), ch);
+    converter.convert_planar(format.subsampling, w, h, &y, &u, &v, rgb)
 }
 
 /// Hasht den ersten Videostrom der Quelle wie `oxiframe hash`.
@@ -377,7 +488,22 @@ pub fn hash_track(
     track: &Track,
     options: &Options,
 ) -> Result<Report, VideoError> {
-    hash_track_inner(src, track, options).map_err(index_error)
+    hash_track_inner(src, track, options, None).map_err(index_error)
+}
+
+/// Wie [`hash_track`], reicht aber zusätzlich jedes gewählte Bild als RGB24 (Nummer, Breite, Höhe, Bytes) an
+/// `sink` weiter, bevor es gehasht wird. Für Tests, die ganze Bilder gegen ffmpeg vergleichen.
+/// Empfänger der RGB-Bilder: Nummer, Breite, Höhe, Bytes.
+pub type FrameSink<'a> = dyn FnMut(u64, u32, u32, &[u8]) + 'a;
+
+#[doc(hidden)]
+pub fn hash_track_with_frames(
+    src: &dyn ByteSource,
+    track: &Track,
+    options: &Options,
+    sink: &mut FrameSink<'_>,
+) -> Result<Report, VideoError> {
+    hash_track_inner(src, track, options, Some(sink)).map_err(index_error)
 }
 
 /// Hasht mit gespeichertem Index ([`crate::index`]) statt des Durchlaufs über die Datei: keine
@@ -411,6 +537,7 @@ fn hash_track_inner(
     src: &dyn ByteSource,
     track: &Track,
     options: &Options,
+    mut sink: Option<&mut FrameSink<'_>>,
 ) -> Result<Report, VideoError> {
     // MPEG-PS/TS: die Pakete liegen im Elementarstrom, nicht in der Datei.
     let mapped;
@@ -536,6 +663,15 @@ fn hash_track_inner(
     let (rect_w, rect_h) = (format.rect.2 as usize, format.rect.3 as usize);
     let has_crop = format.rect != (0, 0, format.width, format.height);
     let mut cropped = vec![0u8; if has_crop { rect_w * rect_h * 3 } else { 0 }];
+    // Ergebnis des allgemeinen Pfads (Größe des Beschnitts).
+    let mut general_rgb = vec![
+        0u8;
+        if format.general.is_some() {
+            rect_w * rect_h * 3
+        } else {
+            0
+        }
+    ];
     let mut turned = vec![
         0u8;
         if format.transform != Transform::None {
@@ -590,74 +726,66 @@ fn hash_track_inner(
             return Ok(());
         }
         let (w, h) = (format.width as usize, format.height as usize);
-        if (w, h) == (frame.width as usize, frame.height as usize) {
-            if frame.y_wide.is_empty() {
-                converter.convert_planar(
-                    format.subsampling,
-                    w,
-                    h,
-                    &frame.y,
-                    &frame.u,
-                    &frame.v,
-                    &mut rgb,
-                )
-            } else {
-                converter.convert_planar(
-                    format.subsampling,
-                    w,
-                    h,
-                    &frame.y_wide,
-                    &frame.u,
-                    &frame.v,
-                    &mut rgb,
-                )
-            }
-        } else {
-            // Container-Beschnitt rechts/unten: Ausschnitt oben links kopieren.
-            fn crop<T: Copy>(plane: &[T], stride: usize, cw: usize, ch: usize) -> Vec<T> {
-                plane
-                    .chunks_exact(stride)
-                    .take(ch)
-                    .flat_map(|row| &row[..cw])
-                    .copied()
-                    .collect()
-            }
-            let (fw, ch) = (
-                frame.width as usize,
-                match format.subsampling {
-                    Subsampling::Yuv420 => h / 2,
-                    Subsampling::Yuv422 => h,
-                },
-            );
-            let u = crop(&frame.u, fw / 2, w.div_ceil(2), ch);
-            let v = crop(&frame.v, fw / 2, w.div_ceil(2), ch);
-            if frame.y_wide.is_empty() {
-                let y = crop(&frame.y, fw, w, h);
-                converter.convert_planar(format.subsampling, w, h, &y, &u, &v, &mut rgb)
-            } else {
-                let y = crop(&frame.y_wide, fw, w, h);
-                converter.convert_planar(format.subsampling, w, h, &y, &u, &v, &mut rgb)
-            }
-        }
-        .map_err(|e| VideoError::Decode(e.into()))?;
-        // Container-Beschnitt (`crop`-Filter) und Drehung wirken nach der Wandlung auf die RGB-Pixel
-        // (siehe `geometry.rs`).
+        let (fw, fh) = (frame.width as usize, frame.height as usize);
         let (rx, ry, rw, rh) = format.rect;
-        let mut image: &[u8] = &rgb;
-        if (rx, ry, rw, rh) != (0, 0, format.width, format.height) {
-            let (rx, ry, rw) = (rx as usize, ry as usize, rw as usize);
-            let stride = w * 3;
-            for (row, dst) in cropped.chunks_exact_mut(rw * 3).enumerate() {
-                let start = (ry + row) * stride + rx * 3;
-                dst.copy_from_slice(&rgb[start..start + rw * 3]);
+        let mut image: &[u8];
+        if let Some(plan) = &format.general {
+            // Allgemeiner swscale-Pfad: erst die YUV-Ebenen beschneiden (Container-Beschnitt rechts/unten der
+            // SPS-Größe und `crop`-Filter), dann der Skalierer; Drehung gibt es hier nicht (`plan_geometry`).
+            let (rx, ry, rw, rh) = (rx as usize, ry as usize, rw as usize, rh as usize);
+            let vsub = match format.subsampling {
+                Subsampling::Yuv420 => 1,
+                Subsampling::Yuv422 => 0,
+            };
+            let (cx, cy, cw, ch) = (rx / 2, ry >> vsub, rw.div_ceil(2), rh.div_ceil(1 << vsub));
+            let result = if frame.bit_depth == 8 {
+                let y = region(&frame.y, fw, rx, ry, rw, rh);
+                let u = region(&frame.u, fw / 2, cx, cy, cw, ch);
+                let v = region(&frame.v, fw / 2, cx, cy, cw, ch);
+                converter.convert_general(plan, 8, &y, &u, &v, &mut general_rgb)
+            } else {
+                let y = region(&frame.y_wide, fw, rx, ry, rw, rh);
+                let u = region(&frame.u_wide, fw / 2, cx, cy, cw, ch);
+                let v = region(&frame.v_wide, fw / 2, cx, cy, cw, ch);
+                converter.convert_general(plan, 10, &y, &u, &v, &mut general_rgb)
+            };
+            result.map_err(|e| VideoError::Decode(e.into()))?;
+            image = &general_rgb;
+        } else {
+            // Tabellenpfad. 4:2:2 mit 10 Bit: erst auf die 8-Bit-Skala runden (`decoder.rs`).
+            let sizes = ((w, h), (fw, fh));
+            let result = if frame.bit_depth == 8 {
+                convert_table(
+                    &converter, &format, sizes, &frame.y, &frame.u, &frame.v, &mut rgb,
+                )
+            } else {
+                let y = round_luma_10bit(&frame.y_wide);
+                let u = round_chroma_10bit(&frame.u_wide);
+                let v = round_chroma_10bit(&frame.v_wide);
+                convert_table(&converter, &format, sizes, &y, &u, &v, &mut rgb)
+            };
+            result.map_err(|e| VideoError::Decode(e.into()))?;
+            image = &rgb;
+            // Container-Beschnitt (`crop`-Filter) und Drehung wirken nach der Wandlung auf die RGB-Pixel
+            // (siehe `geometry.rs`).
+            if (rx, ry, rw, rh) != (0, 0, format.width, format.height) {
+                let (rx, ry, rw) = (rx as usize, ry as usize, rw as usize);
+                let stride = w * 3;
+                for (row, dst) in cropped.chunks_exact_mut(rw * 3).enumerate() {
+                    let start = (ry + row) * stride + rx * 3;
+                    dst.copy_from_slice(&rgb[start..start + rw * 3]);
+                }
+                image = &cropped;
             }
-            image = &cropped;
+            if format.transform != Transform::None {
+                format
+                    .transform
+                    .apply(image, rw as usize, rh as usize, &mut turned);
+                image = &turned;
+            }
         }
-        if format.transform != Transform::None {
-            format
-                .transform
-                .apply(image, rw as usize, rh as usize, &mut turned);
-            image = &turned;
+        if let Some(sink) = sink.as_mut() {
+            sink(n, format.out_width, format.out_height, image);
         }
         let (hash, quality) =
             oxiframe_core::pdq::hash_rgb24(format.out_width, format.out_height, image)

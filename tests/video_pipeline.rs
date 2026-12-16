@@ -276,12 +276,9 @@ fn rust_chain_equals_cli() {
         oxiframe_video::api::run(request.as_bytes(), None).unwrap(),
         cli(&b3_mp4, 0.2)
     );
-    // Ungerade Containergröße (wie Elephants Dream 720×405): klarer Fehler statt falscher Hashes.
+    // Ungerade Containergröße (wie Elephants Dream 720×405): seit Etappe 4 bitgleich zur CLI.
     let odd = patch_stsd_height(&plain, "odd143.mp4", 143);
-    assert_eq!(
-        rust(&odd, 1.0, Mode::Full),
-        r#"{"err":"unsupported:odd_size (176x143)"}"#
-    );
+    assert_eq!(rust(&odd, 1.0, Mode::Full), cli(&odd, 1.0));
     // Gleiche PTS zweier Bilder (Zeitbasis-Rundung): ffmpeg wechselt dann auf DTS-Zeiten
     // (`guess_correct_pts`), das ist nicht nachgebaut.
     let jitter = make(

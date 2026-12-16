@@ -281,6 +281,17 @@ Die Koeffizienten berechnet ffmpeg in `double` (sin/cos). Bei 2:1-Upsampling gib
 lässt sich also je Fall festlegen und aus ffmpeg-Läufen prüfen. Damit entfällt das Risiko, dass libm in WASM anders
 rundet. Aufwand **M (4 bis 6 Tage)**, Nutzen gering. Empfehlung: Breite in Etappe 2, Höhe in Etappe 4.
 
+**Korrektur und Stand 2026-12-16 (Etappe 4 erledigt):** Die Annahme "bei 2:1-Upsampling nur zwei Phasen" gilt nur für ein
+Bild, dessen Chroma-Höhe genau halb so groß ist wie die Ausgabe. Bei ungerader Höhe (359 Zeilen, Chroma 180) hat jede
+Zeile ihre eigene Phase; eine feste Tabelle ist nicht möglich. Gebaut ist deshalb `crates/oxiframe-video/src/swscale.rs`
+mit einer eigenen, deterministischen `sin_det` (nur + − × ÷, Doppel-Doppel-Arithmetik, kein libm, kein `std`-`sin`).
+Begründung: die Filter (Position, Größe, Koeffizienten) sind für **alle** Größen 3 bis 4320 gleich zu ffmpegs Filtern
+mit glibc-`sin` (ausführlicher, ignorierter Test, 207 s); `sin_det` selbst weicht bei 56 von 40 000 Argumenten um 1 ULP ab,
+ohne Folge für die fertigen 14-Bit-Koeffizienten. Rechnet der Host die Koeffizienten selbst mit seinem `sin`, bleibt das
+Risiko eines anderen libm; deshalb nicht verwendet. Der Pfad ist bitgleich auch für ungerade Breite (volle Chroma),
+10 Bit und nach Container-Beschnitt (YUV-Ebenen werden zuerst zugeschnitten). Noch abgelehnt: ungerade Größe mit Drehung
+(`odd_size`/`rotation`), Beschnitt auf ungeradem Bild (`odd_size`), Seiten über 4320 (`size`).
+
 ## 4. Drehung und Display Matrix
 
 [gelesen: `fftools/ffmpeg_filter.c`, `get_rotation`; gemessen: `rot90/180/270`, `hflip`, `rot90h`]
@@ -330,10 +341,18 @@ rundet. Aufwand **M (4 bis 6 Tage)**, Nutzen gering. Empfehlung: Breite in Etapp
 | 4:0:0 (Grau) | ja: Ausgabe 4:2:0, U/V = 128 | ffmpeg liefert ebenfalls `yuvj420p` mit U/V = 128 [gemessen]; Bereich aus der VUI (x264 setzt full) | **ja**, Tabellenpfad, bitgleich gemessen (`gray.mp4`) | S |
 | 4:2:2 8 Bit | ja (Hi422-Vektoren und `p422.mp4` bitgleich) | `yuv422p_rgb24_c` | **ja**, gemessen | S |
 | 4:2:2 10 Bit | ja (PPH422I*, Hi422FR*, `p422_10.mp4` bitgleich) | allgemeiner Pfad, im Ergebnis gleich „auf 8 Bit runden mit `min(255,(x+2)>>2)`, dann 4:2:2-Tabelle“ | **ja**, gemessen mit `yuvconv round` (0 von 13,8 Mio. Bytes anders; Abschneiden `>>2`: 9,2 Mio. anders) | S |
-| 4:2:0 10 Bit (High10, Hi10P) | ja (PPH10I*, `p10.mp4` bitgleich) | allgemeiner Pfad mit vertikaler Lanczos-Chroma-Interpolation | ja, mit Nachbau wie in Abschnitt 3 | M |
+| 4:2:0 10 Bit (High10, Hi10P) | ja (PPH10I*, `p10.mp4` bitgleich) | allgemeiner Pfad mit vertikaler Lanczos-Chroma-Interpolation | **ja, erledigt in Etappe 4 (bitgleich)** | M |
 | 4:4:4 (High 4:4:4 Predictive) | **nein** (`Unsupported("4:4:4 chroma")`) | volle Chroma, `SWS_FULL_CHR_H_INT` erzwungen | Decoder fehlt | L |
 | 9/12/14 Bit | nein | – | – | – |
 
+- **Quelltext-Beleg (ffmpeg 8.1.2, Stand 2026-12-16):** Der Tabellenkonverter wird in `swscale_unscaled.c` nur bei `yuv420p`/`yuv422p` mit **8 Bit** und
+  gerader Ausgabehöhe gewählt. Für 10 Bit läuft `ff_swscale`: horizontal `hScale16To15_c` (Probe mal Filter, Identität
+  ergibt `Probe << 5`), vertikal `yuv2rgb24_X_c`. Bei 4:2:2 hat die Chroma dieselbe Höhe wie die Ausgabe, der
+  Vertikalfilter hat Größe 1 mit Koeffizient 4096, ist also die Identität, und die Chroma wird nur horizontal verdoppelt.
+  Das ist rechnerisch "(x+2)>>2, dann Tabelle" (Luma ohne Klemmen, Chroma höchstens 255). Bei 4:2:0 hat die Chroma halbe
+  Höhe; der Vertikalfilter ist ein Lanczos mit Filtergröße 7 (bei gerader Höhe zwei Phasen, bei ungerader pro Zeile
+  eine), also keine Rundung vor der Tabelle. Dieser Pfad ist in Etappe 4 nachgebaut. Die CLI ruft ffmpeg mit `-cpuflags 0` auf,
+  gemessen wird also der C-Pfad.
 - Die 4:2:2-10-Bit-Gleichheit gilt für 20 Bilder und 192 PDQ-Hashes eines Clips. Vor dem Einbau ist der
   swscale-Pfad im Quelltext zu belegen.
 - „Nahezu gleich“ als Rückfall [gemessen, PDQ-Abstand gegen die CLI über 192 Bilder]:
@@ -649,6 +668,29 @@ nur Teil k ablehnen; **ahornblatt muss alles verwerfen, sobald ein Teil ablehnt.
 - Offen: echte DVD-/DVB-Dateien.
 
 ### Etappe 4 — allgemeiner swscale-Pfad: 4:2:0 10 Bit und ungerade Höhe (M, 5 bis 8 Tage)
+
+**ERLEDIGT 2026-12-16.** Ergebnis: `swscale.rs` (Filter, `sin_det`, `convert_general`), `yuv.rs` (Festkomma-Koeffizienten `full`),
+`decoder.rs` (rohe 10-Bit-Proben), `pipeline.rs` (Pfadwahl `needs_general`, Beschnitt vor Wandlung).
+
+- RGB-Rahmen byte-gleich zu `ffmpeg -cpuflags 0` (Rohvergleich, 13 + 6 Fälle, Zufalls-, Rausch- und Kantenbilder, volle
+  Wertebereiche, 5 Matrizen mal begrenzt/voll): 0 Byte Differenz. Ganze Rahmen aller 21 Prüfdateien (p10, odd_640x359,
+  odd_639x359, je MP4 und MKV, BT.601/709/2020 begrenzt/voll, Hi10P-MKV, Elephants-Dream-Form 720×406 mit Container 405,
+  auch 10 Bit): je 192 Bilder bitgleich.
+- JSON (`--seconds-per-hash 1` und 0, voll, `--skip`, 3 bis 4 Teile) byte-gleich zur CLI (cmp) bei allen 21 Dateien.
+- WASM (`scripts/wasmrun`, `--mem 256`): p10, odd_640x359, odd_639x359, Tabellen-Vergleich und `ed405_10.mkv`, voll und skip,
+  BITGLEICH; Importe nur `host.len`, `host.read_at`. Fuel je Bild: 3,07·10⁷ (Tabelle 640×360), 4,73·10⁷ (4:2:0 10 Bit),
+  6,43·10⁷ (640×359), 1,33·10⁸ (639×359), 1080p: 2,7·10⁸ (Tabelle) und 4,14·10⁸ (10 Bit allgemein).
+- SIMD gegen C: Ganzstrom-MD5 mit `-cpuflags 0`, mit Standard-Flags und mit `-threads 1 -filter_threads 1` bei p10, odd_640x359,
+  odd_639x359, ed405_10, hd10 gleich (i5-8500); Zufallsbilder (6 Größen) gleich. Kein Unterschied gefunden.
+- Echte Datei: Elephants Dream (MOV, 720×405): siehe `docs/wasm-video.md`, Abschnitt 4. Dabei fand sich ein Fehler in der
+  MP4-Edit-List (`dts_shift` bei negativen `ctts` verglich falsch mit dem Abschnittsende, 24 Bilder am Ende fehlten);
+  behoben (`mp4.rs`), Test `edit_list_end_with_negative_cts_offsets`.
+- Abgelehnt bleibt: Grau 10 Bit und 9/12/14 Bit (`bit_depth`), 4:4:4 (`pix_fmt`), 4:2:2 8 Bit mit ungerader Breite
+  (`odd_size`), ungerade Größe mit Drehung, Beschnitt auf ungeradem Bild, Seiten über 4320, MPEG-2 ungerade.
+- Nicht geprüft: nur ein CPU-Typ für SIMD; `sin_det`-Gleichheit nur auf glibc-Linux; Hi10P 4:2:2 ungerade nur über
+  `stsd`-Patch.
+
+(Ursprünglicher Plan:)
 
 - Nachbau von `initFilter`, Lanczos-Phasen (festgelegt und gegen ffmpeg geprüft), `vscale` und
   `yuv2rgb24_X`/`_full_X` für genau die nötigen Fälle.

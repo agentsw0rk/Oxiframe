@@ -547,7 +547,6 @@ fn unsupported_pixel_formats_are_named() {
     }
     let t = TempDir::new("pixrej");
     for (name, pix, reason) in [
-        ("p420_10.mp4", "yuv420p10le", "unsupported:bit_depth"),
         ("gray10.mp4", "gray10le", "unsupported:bit_depth"),
         ("p444.mp4", "yuv444p", "unsupported:pix_fmt"),
     ] {
@@ -570,12 +569,12 @@ fn odd_width() {
     assert_equal_both(&t.0, &odd, &[1.0, 0.2]);
     let odd = write(&t.0, "odd171.mp4", &patch_stsd_size(&data, 171, 144));
     assert_equal_both(&t.0, &odd, &[1.0]);
-    // Ungerade Höhe bleibt abgelehnt (allgemeiner Skalierer, Etappe 4), ebenso ungerade Breite mit
-    // Drehung oder bei 4:2:2.
+    // Ungerade Höhe (allgemeiner Skalierer, Etappe 4), auch mit ungerader Breite: bitgleich. Abgelehnt
+    // bleibt ungerade Breite mit Drehung oder bei 4:2:2 (8 Bit, Tabellenpfad).
     let odd_h = write(&t.0, "odd_h.mp4", &patch_stsd_size(&data, 176, 143));
-    assert!(rust_err(&odd_h).starts_with("unsupported:odd_size"));
+    assert_equal_both(&t.0, &odd_h, &[1.0, 0.2]);
     let both = write(&t.0, "odd_wh.mp4", &patch_stsd_size(&data, 175, 143));
-    assert!(rust_err(&both).starts_with("unsupported:odd_size"));
+    assert_equal_both(&t.0, &both, &[1.0, 0.2]);
     let rotated = remux(&t.0, &odd, "odd_rot.mp4", &["-display_rotation", "90"]);
     assert!(rust_err(&rotated).starts_with("unsupported:odd_size"));
     let p422 = make(&t.0, "p422.mp4", &["-pix_fmt", "yuv422p"]);
@@ -867,8 +866,8 @@ fn container_crop_combined() {
             }
         }
     }
-    // 4:2:2 mit ungerader Höhe nach dem Beschnitt (vf_crop rundet die Höhe bei 4:2:2 nicht):
-    // der Tabellenpfad passt nicht, also abgelehnt.
+    // 4:2:2 mit ungerader Höhe nach dem Beschnitt (vf_crop rundet die Höhe bei 4:2:2 nicht): der
+    // Tabellenpfad passt nicht, seit Etappe 4 rechnet der allgemeine Pfad auf den beschnittenen Ebenen.
     let p422 = make(&t.0, "p422.mp4", &["-pix_fmt", "yuv422p"]);
     let data = std::fs::read(&p422).unwrap();
     let clip = write(
@@ -876,7 +875,7 @@ fn container_crop_combined() {
         "crop422_odd.mp4",
         &insert_clap(&data, [(176, 1), (139, 1), (0, 1), (5, 2)]),
     );
-    assert!(rust_err(&clip).starts_with("unsupported:odd_size"));
+    assert_equal_both(&t.0, &clip, &[1.0, 0.2]);
 }
 
 #[test]

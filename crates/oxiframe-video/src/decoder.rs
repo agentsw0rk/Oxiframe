@@ -14,19 +14,22 @@ use crate::geometry::Transform;
 use crate::source::{ByteSource, read_exact_at};
 use crate::yuv::Subsampling;
 
-/// Ein dekodiertes Bild in Anzeigereihenfolge, Ebenen eng gepackt (8 Bit).
+/// Ein dekodiertes Bild in Anzeigereihenfolge, Ebenen eng gepackt.
 pub struct Decoded {
     pub width: u32,
     pub height: u32,
     /// `None`: Unterabtastung, die die Kette nicht umrechnen kann (4:4:4, Grau).
     pub subsampling: Option<Subsampling>,
     pub bit_depth: u8,
+    /// 8 Bit: die Ebenen Y, U, V; sonst leer.
     pub y: Vec<u8>,
-    /// Luma bei 10 Bit, schon auf die 8-Bit-Skala gerundet (`(x + 2) >> 2`, bis 256, siehe
-    /// [`crate::yuv::YuvToRgb::convert_planar`]); dann ist `y` leer. Sonst leer.
-    pub y_wide: Vec<u16>,
     pub u: Vec<u8>,
     pub v: Vec<u8>,
+    /// 10 Bit: die Rohproben (0..=1023) von Y, U, V; sonst leer. Die Pipeline rundet sie je nach Wandlungspfad
+    /// ([`round_luma_10bit`], [`round_chroma_10bit`]) oder reicht sie dem allgemeinen Pfad (`swscale.rs`) durch.
+    pub y_wide: Vec<u16>,
+    pub u_wide: Vec<u16>,
+    pub v_wide: Vec<u16>,
 }
 
 /// Bilder, die ein Aufruf liefert: (Bild, Etikett). Das Etikett ist die Nummer des Pakets, mit dem
@@ -152,27 +155,34 @@ impl H264Decoder {
     }
 }
 
-/// 10-Bit-Ebene (2 Bytes je Probe, little endian) wie swscale auf die 8-Bit-Skala bringen
-/// (`yuv2rgb_1_c`/`_X_c`, Zwischenwert `Probe << 5`): `(x + 2) >> 2`, höchstens 256.
-fn round_10bit(plane: &[u8]) -> impl Iterator<Item = u16> + '_ {
+/// 10-Bit-Ebene (2 Bytes je Probe, little endian) als Proben.
+fn samples_10bit(plane: &[u8]) -> Vec<u16> {
     plane
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|p| (u16::from_le_bytes(*p) + 2) >> 2)
+        .map(|p| u16::from_le_bytes(*p))
+        .collect()
 }
 
-/// Chroma: swscale indiziert Tabellen mit `U + 512`, die Einträge ab 255 sind gleich dem von 255; also
-/// ist `min(255, ·)` gleichwertig.
-fn round_chroma(plane: Vec<u8>, bit_depth: u8) -> Vec<u8> {
-    if bit_depth == 8 {
-        return plane;
-    }
-    round_10bit(&plane).map(|v| v.min(255) as u8).collect()
+/// Luma von 10 Bit wie swscale auf die 8-Bit-Skala bringen, wenn es den Tabellenpfad nimmt
+/// (`yuv2rgb_1_c`/`_X_c`, Zwischenwert `Probe << 5`): `(x + 2) >> 2`, höchstens 256.
+pub fn round_luma_10bit(plane: &[u16]) -> Vec<u16> {
+    plane.iter().map(|&p| (p + 2) >> 2).collect()
+}
+
+/// Chroma: swscale indiziert Tabellen mit `U + 512`, die Einträge ab 255 sind gleich dem von 255; also ist
+/// `min(255, ·)` gleichwertig.
+pub fn round_chroma_10bit(plane: &[u16]) -> Vec<u8> {
+    plane
+        .iter()
+        .map(|&p| ((p + 2) >> 2).min(255) as u8)
+        .collect()
 }
 
 fn to_decoded(frame: Frame) -> Decoded {
     let depth = frame.bit_depth;
+    let wide = depth != 8;
     Decoded {
         width: frame.width,
         height: frame.height,
@@ -181,14 +191,24 @@ fn to_decoded(frame: Frame) -> Decoded {
             ChromaFormat::Yuv422 => Subsampling::Yuv422,
         }),
         bit_depth: depth,
-        y_wide: if depth == 8 {
-            Vec::new()
+        y_wide: if wide {
+            samples_10bit(&frame.y)
         } else {
-            round_10bit(&frame.y).collect()
+            Vec::new()
         },
-        y: if depth == 8 { frame.y } else { Vec::new() },
-        u: round_chroma(frame.u, depth),
-        v: round_chroma(frame.v, depth),
+        u_wide: if wide {
+            samples_10bit(&frame.u)
+        } else {
+            Vec::new()
+        },
+        v_wide: if wide {
+            samples_10bit(&frame.v)
+        } else {
+            Vec::new()
+        },
+        y: if wide { Vec::new() } else { frame.y },
+        u: if wide { Vec::new() } else { frame.u },
+        v: if wide { Vec::new() } else { frame.v },
     }
 }
 
@@ -410,7 +430,7 @@ fn packet_transform(nals: &[NalUnit]) -> Result<Transform, VideoError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{round_10bit, round_chroma, sei_orientation};
+    use super::{round_chroma_10bit, round_luma_10bit, sei_orientation};
     use crate::geometry::Transform;
 
     #[test]
@@ -462,16 +482,9 @@ mod tests {
 
     #[test]
     fn ten_bit_rounding() {
-        let plane: Vec<u8> = [0u16, 1, 2, 5, 6, 1021, 1022, 1023]
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
+        let plane = [0u16, 1, 2, 5, 6, 1021, 1022, 1023];
         // Luma: (x + 2) >> 2, bis 256 (kein Klemmen); Chroma: höchstens 255.
-        assert_eq!(
-            round_10bit(&plane).collect::<Vec<_>>(),
-            [0, 0, 1, 1, 2, 255, 256, 256]
-        );
-        assert_eq!(round_chroma(plane, 10), [0, 0, 1, 1, 2, 255, 255, 255]);
-        assert_eq!(round_chroma(vec![7, 9], 8), [7, 9]);
+        assert_eq!(round_luma_10bit(&plane), [0, 0, 1, 1, 2, 255, 256, 256]);
+        assert_eq!(round_chroma_10bit(&plane), [0, 0, 1, 1, 2, 255, 255, 255]);
     }
 }

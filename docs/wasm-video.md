@@ -71,11 +71,13 @@ Fehlertexte: `unsupported:<grund> (<detail>)`, `invalid:…` (kaputte oder abges
 ## 3. Was bitgleich nachgebaut ist und was abgelehnt wird
 
 Nachgebaut ist:
-- MP4/MOV: stts, ctts (auch negativ), stss, stsc, stsz/stz2, stco/co64, Edit-List mit leeren Abschnitten
+- MP4/MOV: stts, ctts (auch negativ; Edit-List-Ende vergleicht `dts_roh + ctts`, wie ffmpeg), stss, stsc, stsz/stz2, stco/co64, Edit-List mit leeren Abschnitten
   plus einem Abschnitt der Rate 1 (Pakete außerhalb werden dekodiert, aber nicht ausgegeben, wie `mov_fix_index`)
 - Matroska: SimpleBlock und BlockGroup, Cluster unbekannter Größe, DefaultDuration, TrackTimestampScale
 - H.264 High 4:2:0 8 bit, mit B-Pyramide, mehreren Slices und Open GOP; **seit Etappe 2** auch interlaced (MBAFF, PAFF,
-  `fake-interlaced`), Grau (4:0:0), 4:2:2 mit 8 und 10 Bit (10 Bit auf 8 Bit gerundet, siehe 3b), ungerade Breite
+  `fake-interlaced`), Grau (4:0:0), 4:2:2 mit 8 und 10 Bit (10 Bit auf 8 Bit gerundet, siehe 3b), ungerade Breite;
+  **seit Etappe 4** auch 4:2:0 mit 10 Bit (High10/Hi10P), ungerade Höhe (8 und 10 Bit, gerade und ungerade Breite) und
+  ungerade Größen nach Container-Beschnitt, über den allgemeinen swscale-Pfad (`swscale.rs`, siehe 3c)
 - Farbe: Matrix 1/5/6/4/7/9 aus VUI oder Container, Full Range; Beschnitt per SPS und auf die Containergröße
 - Drehung/Spiegelung (MP4 `tkhd`·`mvhd`-Matrix, H.264-SEI „Display Orientation“) und Container-Beschnitt
   (Matroska `PixelCrop*`, MP4 `clap`) wie die CLI (`crop`, dann `transpose`/`hflip`/`vflip`), Einzelheiten in 3b
@@ -83,11 +85,12 @@ Nachgebaut ist:
 
 Abgelehnt wird mit `unsupported:`, jeweils mit Grund:
 - Codec: anderer Codec, `encrypted`, `svc_mvc`
-- Bildformat (H.264): `pix_fmt` (nur noch 4:4:4), `bit_depth` (alles außer 8 Bit und 4:2:2 mit 10 Bit; also auch 4:2:0 mit
-  10 Bit, Grau mit 10 Bit, 9/12/14 Bit), `odd_size` (ungerade Höhe, auch nach dem Beschnitt; ungerade Breite mit Drehung,
-  Spiegelung oder 4:2:2 und bei einem SPS-Maß mit ungerader Seite). MPEG-2 (4:2:2 und 4:2:0, auch interlaced) siehe
+- Bildformat (H.264): `pix_fmt` (nur noch 4:4:4), `bit_depth` (alles außer 8 Bit sowie 4:2:0/4:2:2 mit 10 Bit; also Grau mit 10 Bit und
+  9/12/14 Bit), `odd_size` (ungerade Breite bei 4:2:2 mit 8 Bit; ungerade Größe mit Drehung oder Spiegelung; Beschnitt auf
+  einem ungeraden Bild; ungerade Größe bei Grau und bei einem SPS-Maß mit ungerader Seite), `size` (Seite über 4320 im
+  allgemeinen Pfad), `swscale_path` (Filterform, die der Nachbau nicht kennt). MPEG-2 (4:2:2 und 4:2:0, auch interlaced) siehe
   Abschnitt 9; dort bleiben `odd_size`, `color_matrix`, `format_change`, `size` abgelehnt
-  (z. B. Elephants Dream mit 720×405)
+  (MPEG-2 ungerade; die Elephants-Dream-Form H.264 720×405 läuft seit Etappe 4)
 - Bildgeometrie: `crop_offset` (SPS-Beschnitt links/oben), `rotation` (Display Matrix keine Drehung um 90 Grad und keine
   Spiegelung, also andere Winkel, Skalierung, Scherung; 90-Grad-Drehungen bei 4:2:2; SEI im Strom wechselnd, nur in
   einem Teil der Pakete, nach dem ersten Slice, nicht in Vierteldrehungen; Matrix im Container und SEI zugleich),
@@ -118,8 +121,17 @@ Randfälle der Wandlung und der Ausrichtung treffen.
   Die Plan-Formel `min(255, ·)` für Luma war falsch: bei Luma 1022/1023 weicht sie um 1 ab. Belegt mit Zufallsdaten
   (30 Bilder 640×360 `yuv422p10le`, 1/8 der Proben Extremwerte, je ein Lauf für BT.601 begrenzt, BT.709 begrenzt, BT.709
   voll, BT.601 voll): 20 736 000 Bytes je Lauf, alle **bitgleich** zu `ffmpeg -cpuflags 0 ... scale=lanczos,format=rgb24`;
-  außerdem ein verlustbehaftet kodierter Rauschfilm (320×180, 8 Bilder, `crf 10`). 4:2:0 mit 10 Bit bleibt abgelehnt
-  (vertikale Lanczos-Interpolation der Chroma).
+  außerdem ein verlustbehaftet kodierter Rauschfilm (320×180, 8 Bilder, `crf 10`). 4:2:0 mit 10 Bit läuft seit Etappe 4 (3c).
+- **3c, Etappe 4: allgemeiner swscale-Pfad (`swscale.rs`).** ffmpeg nimmt den Tabellenkonverter nur bei 8 Bit und gerader
+  Ausgabehöhe (`swscale_unscaled.c`); sonst läuft `ff_swscale` mit Lanczos (Filtergröße 7). `vf_scale` setzt die
+  Chroma-Lage auf "unbekannt", also gilt immer Lage 128/128. Nachgebaut: `initFilter` (Lanczos, Reduktion mit 0,002),
+  `hScale8To15`/`hScale16To15`, `yuv2rgb24_X_c` und bei ungerader Breite (`SWS_FULL_CHR_H_INT`) `yuv2rgb24_full_X_c`.
+  Bei ungerader Höhe hat jede Zeile ihre eigene Phase; eine feste Tabelle geht nicht. Die Koeffizienten braucht der Nachbau
+  als `sin`; ohne libm im WASM rechnet `sin_det` (Doppel-Doppel-Arithmetik, nur + − × ÷) und ergibt dieselben Filter wie
+  glibc für alle Größen 3 bis 4320 (ausführlicher Test, ignoriert, 207 s). Der Pfad rechnet auf den zugeschnittenen
+  YUV-Ebenen (Container-Beschnitt, `crop`), nur ohne Drehung. 4:2:2 mit 10 Bit und geraden Maßen bleibt im Tabellenpfad
+  (Vertikalfilter ist die Identität, siehe oben). Die CLI ruft ffmpeg mit `-cpuflags 0` auf, also läuft immer der C-Pfad;
+  SIMD und C ergaben bei allen Prüfdateien (i5-8500) dieselben Bytes.
 - **Ungerade Breite** (nur 4:2:0/Grau, nur aus der Containergröße, ohne Beschnitt und ohne Drehung): Tabellenpfad, die letzte
   Spalte bleibt 0 (swscale schreibt sie nie), der Rest wie bei der geraden Breite davor. PDQ rechnet auf der ungeraden Breite.
 - **Beschnitt** (Matroska `PixelCrop*`, MP4 `clap`; Track-Feld `crop`): wie der `crop`-Filter ohne `exact` auf dem Bild nach SPS-
@@ -167,6 +179,22 @@ Messwerte WASM (wasmtime, `scripts/wasmrun`, Fuel exakt; das Modul importiert nu
 | Parametersätze nur im Strom (.mkv, an jedem Keyframe / nur im ersten Paket) | 1,39·10⁹ | 1,09·10⁹ |
 
 4:2:2 mit 10 Bit kostet das 4- bis 5-Fache an Fuel (der Dekoder rechnet dort 16-Bit-Proben ohne SIMD-Kerne).
+
+Fuel je gehashtem Bild (Wandlung plus PDQ, Differenz sph 0 gegen 99; Etappe 4):
+
+| Fall | Pfad | Fuel je Bild |
+|---|---|---|
+| 640×360 8 Bit | Tabelle | 3,07·10⁷ |
+| 640×360 4:2:2 10 Bit | Tabelle nach Rundung | 3,2·10⁷ |
+| 640×360 4:2:0 10 Bit (`p10.mp4`) | allgemein | 4,73·10⁷ |
+| 640×359 8 Bit | allgemein | 6,43·10⁷ |
+| 639×359 8 Bit | allgemein, volle Chroma | 1,33·10⁸ |
+| 1920×1080 8 Bit | Tabelle | 2,7·10⁸ |
+| 1920×1080 4:2:0 10 Bit | allgemein | 4,14·10⁸ |
+
+Die 10-Bit-Dekodierung selbst kostet bei 640×360 etwa 1,56·10⁸ je Bild (nicht in der Tabelle). Gesamt-Fuel (8 Hashes,
+voll / skip): p10.mp4 3,03·10¹⁰ / 1,65·10¹⁰; odd_640x359 8,28·10⁹ / 5,33·10⁹; odd_639x359 8,94·10⁹ / 5,99·10⁹;
+ed405_10.mkv 3,37·10¹⁰ / 2,27·10¹⁰. Alle **BITGLEICH** (Importe nur `host.len`, `host.read_at`). Nicht optimiert.
 
 Fremde Annahmen, die **nicht** geprüft sind: echte Dateien von Handys (nur ffmpegs `-display_rotation` und selbst eingefügte SEI),
 MP4 mit `avc3` und leerer `avcC` (nur Matroska nachgestellt), echte PAFF-Ströme in MP4/MKV (siehe Plan, Punkt 7),
@@ -219,7 +247,7 @@ Anfordern von Speicher gegen die Dateilänge und feste Obergrenzen geprüft.
 | big_buck_bunny.mp4 | MP4 1080p | gleich | gleich | gleich (Fork, 5b) | gleich (Fork, 5b) |
 | bbb30.mp4 (100 verworfen) | MP4 | gleich | gleich | – | – |
 | sintel.mkv | MKV 1920×818 | gleich | gleich | gleich (Fork, 5b) | gleich (Fork, 5b) |
-| elephants_dream.mov | MOV 720×405 | `unsupported:odd_size (720x405)` | ebenso | ebenso | ebenso |
+| elephants_dream.mov | MOV 720×405 | gleich (seit Etappe 4 und Edit-List-Korrektur; sph 1, 665 Hashes, voll, skip, 4 Teile, nativ gegen CLI) | gleich | – | –
 
 Teile: tears60.mov nativ mit 5 Teilen (voll und skip) zusammengesetzt gleich, ebenso in WASM mit 4 Teilen (skip), 3 Teilen (voll) und 2 Teilen über `--bytes`; außerdem tears60.mkv mit 3 Teilen und orig.mp4 mit 2 Teilen. Der Aufschlag für Teile liegt unter 0,1 % Fuel, weil jeder Aufruf `moov` und die NAL-Köpfe der Keyframes liest.
 Dazu kommen 76 Vergleiche in `tests/video_pipeline.rs` mit synthetischen Clips (siehe Abschnitt 7).

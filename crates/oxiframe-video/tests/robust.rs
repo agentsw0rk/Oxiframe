@@ -200,17 +200,12 @@ fn unsupported_formats_are_named() {
     let x264 = |pix: &'static str| vec!["-c:v", "libx264", "-pix_fmt", pix];
     let cases: Vec<(&str, &str, Vec<&str>, &str)> = vec![
         ("444.mkv", "96x64", x264("yuv444p"), "unsupported:pix_fmt"),
+        // 4:2:2, Grau und interlaced sind seit Etappe 2, 4:2:0 mit 10 Bit und ungerade Höhe seit Etappe 4
+        // bitgleich (tests/video_geometry.rs, tests/video_swscale.rs). Grau mit 10 Bit bleibt abgelehnt.
         (
-            "10bit.mp4",
+            "gray10.mp4",
             "96x64",
-            x264("yuv420p10le"),
-            "unsupported:bit_depth",
-        ),
-        // 4:2:2, Grau und interlaced sind seit Etappe 2 bitgleich (tests/video_geometry.rs).
-        (
-            "10bit420.mp4",
-            "96x64",
-            x264("yuv420p10le"),
+            x264("gray10le"),
             "unsupported:bit_depth",
         ),
         (
@@ -263,10 +258,8 @@ fn unsupported_formats_are_named() {
     let stsd = odd.windows(4).position(|w| w == b"stsd").unwrap();
     let pos = stsd + odd[stsd..].windows(4).position(|w| w == b"avc1").unwrap();
     odd[pos + 30..pos + 32].copy_from_slice(&63u16.to_be_bytes());
-    assert_eq!(
-        run(&odd, Mode::Full).unwrap_err().to_string(),
-        "unsupported:odd_size (96x63)"
-    );
+    // Seit Etappe 4 über den allgemeinen swscale-Pfad (Gleichheit mit der CLI: tests/video_geometry.rs).
+    assert!(run(&odd, Mode::Full).unwrap() > 0);
     // Drehung (Display Matrix im tkhd) wird angewendet.
     let rotated = dir.0.join("rot.mp4");
     let status = Command::new("ffmpeg")

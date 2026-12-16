@@ -1,12 +1,12 @@
 //! Reine Rust-Videokette für oxiframe (ohne C, ohne ffmpeg): Container-Demux (MP4/MOV, MPEG-PS/TS (`mpegps`,
 //! `mpegts`, gemeinsam `pes`),
-//! Matroska, MXF) → H.264- (`rust_h264`) oder MPEG-2-Dekodieren (`filmcraft-mpeg2v`) → YUV 4:2:0/4:2:2 →
-//! RGB24 → PDQ, mit derselben
+//! Matroska, MXF) → H.264- (`rust_h264`) oder MPEG-2-Dekodieren (`filmcraft-mpeg2v`) → YUV 4:2:0/4:2:2 (8 Bit,
+//! bei H.264 auch 10 Bit) → RGB24 (Tabellenpfad `yuv`, allgemeiner swscale-Pfad `swscale`) → PDQ, mit derselben
 //! Frame-Auswahl und denselben Zeiten wie `oxiframe hash` (siehe `docs/wasm-video.md`).
 //!
 //! Ergebnis: die Liste der [`FrameHash`]-Objekte, Byte für Byte wie die Ausgabe der CLI, oder ein
-//! Fehler `unsupported:<Grund>` für alles, was nicht bitgleich nachgebaut ist (ungerade Größe,
-//! 4:2:2 bei H.264, 10 Bit, Interlace bei H.264, Drehung, Edit-Lists mit mehreren Abschnitten …).
+//! Fehler `unsupported:<Grund>` für alles, was nicht bitgleich nachgebaut ist (4:4:4, Grau und 9/12/14 Bit,
+//! ungerade Größe mit Drehung oder Beschnitt, Edit-Lists mit mehreren Abschnitten, HEVC …).
 //!
 //! Gelesen wird nur über [`ByteSource::read_at`]; die Datei liegt nie ganz im Speicher.
 
@@ -25,12 +25,16 @@ pub mod mxf;
 pub mod pes;
 pub mod pipeline;
 pub mod source;
+pub mod swscale;
 pub mod yuv;
 
 mod bytes;
 
 pub use oxiframe_core::hash::FrameHash;
-pub use pipeline::{Mode, Options, Report, Stats, hash_track, hash_video, hash_video_indexed};
+pub use pipeline::{
+    FrameSink, Mode, Options, Report, Stats, hash_track, hash_track_with_frames, hash_video,
+    hash_video_indexed,
+};
 pub use source::{ByteSource, SliceSource};
 
 #[cfg(all(feature = "std-fs", unix))]
