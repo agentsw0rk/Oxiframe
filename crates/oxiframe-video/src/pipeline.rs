@@ -705,6 +705,9 @@ fn hash_track_inner(
         Some((k, parts)) => decoder.part_range(src, samples, k, parts)?,
     };
     let rank_based = options.mode == Mode::SkipNonRef || options.part.is_some();
+    if rank_based {
+        decoder.check_rank_based(src, samples)?;
+    }
 
     let mut stats = Stats {
         container: track.container,

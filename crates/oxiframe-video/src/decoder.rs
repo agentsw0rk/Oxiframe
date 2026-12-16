@@ -6,7 +6,11 @@
 //! Implementierungen: [`H264Decoder`] (hier) und `mpeg2::Mpeg2Decoder`.
 
 use rust_h264::decoder::{ChromaFormat, Frame, OrderedDecoder};
+use std::collections::BTreeMap;
+
 use rust_h264::nal::{NalUnit, NalUnitType, parse_avcc, parse_avcc_config};
+use rust_h264::pps::{Pps, parse_pps};
+use rust_h264::sps::{Sps, parse_sps};
 
 use crate::VideoError;
 use crate::demux::{KEY, Sample};
@@ -55,6 +59,16 @@ pub trait PacketDecoder {
     /// erwartet (HEVC: Bildzahlprüfung).
     fn flush(&mut self, out: &mut Output) -> Result<(), VideoError>;
 
+    /// Vorabprüfung für Läufe, in denen die Kette Bildnummern aus der Pakettabelle ableitet (Überspringen, Teile):
+    /// Ein Paket muss ein Bild ergeben. `Err(unsupported)`, wenn der Strom das verletzt. Vorgabe: nichts zu prüfen.
+    fn check_rank_based(
+        &mut self,
+        _src: &dyn ByteSource,
+        _samples: &[Sample],
+    ) -> Result<(), VideoError> {
+        Ok(())
+    }
+
     /// Paketbereich `[start, ende)` von Teil `k` von `parts` (Päckchen): Gruppen aufeinanderfolgender
     /// Keyframes. Pakete vor `start`, die der Dekoder als Vorlauf braucht, liegen in `[warmup, start)`
     /// (ihre Bilder werden verworfen). Rückgabe `(warmup, start, ende)`.
@@ -87,6 +101,8 @@ pub struct H264Decoder {
     /// Bytes vor jedem Paket (Matroska-Header-Stripping), siehe `Track::packet_prefix`.
     prefix: Vec<u8>,
     buf: Vec<u8>,
+    /// Parametersätze der `avcC` (Typ, RBSP) für die Vorabprüfung.
+    config_nals: Vec<(NalUnitType, Vec<u8>)>,
 }
 
 /// Was der Dekoder vor dem ersten Bild aus dem ersten Paket braucht.
@@ -115,6 +131,12 @@ impl H264Decoder {
             expected: Transform::None,
             prefix: prefix.to_vec(),
             buf: Vec::new(),
+            config_nals: config
+                .sps_nals
+                .iter()
+                .chain(&config.pps_nals)
+                .map(|n| (n.nal_unit_type, n.rbsp.to_vec()))
+                .collect(),
         })
     }
 
@@ -213,6 +235,94 @@ fn to_decoded(frame: Frame) -> Decoded {
     }
 }
 
+/// Nimmt SPS/PPS in die Tabellen auf (Lesefehler: Satz ignorieren, der Dekoder meldet sie später).
+fn feed_params(
+    kind: NalUnitType,
+    rbsp: &[u8],
+    sps: &mut BTreeMap<u32, Sps>,
+    pps: &mut BTreeMap<u32, Pps>,
+) {
+    if kind == NalUnitType::Sps {
+        if let Ok(s) = parse_sps(rbsp) {
+            sps.insert(s.seq_parameter_set_id, s);
+        }
+    } else if kind == NalUnitType::Pps {
+        // Der PPS-Kopf trägt die SPS-Nummer; zur Auswertung muss die SPS vorliegen.
+        for s in sps.values() {
+            if let Ok(p) = parse_pps(rbsp, Some(s))
+                && p.seq_parameter_set_id == s.seq_parameter_set_id
+            {
+                pps.insert(p.pic_parameter_set_id, p);
+                break;
+            }
+        }
+    }
+}
+
+/// Bitleser für den Kopf eines Slices (nur `ue(v)` und wenige Bits; Lesefehler: `None`).
+struct HeadBits<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl HeadBits<'_> {
+    fn bit(&mut self) -> Option<u32> {
+        let b = *self.data.get(self.pos / 8)? >> (7 - self.pos % 8) & 1;
+        self.pos += 1;
+        Some(u32::from(b))
+    }
+
+    fn bits(&mut self, n: u32) -> Option<u32> {
+        (0..n).try_fold(0u32, |v, _| Some(v << 1 | self.bit()?))
+    }
+
+    fn ue(&mut self) -> Option<u32> {
+        let mut zeros = 0;
+        while self.bit()? == 0 {
+            zeros += 1;
+            if zeros > 31 {
+                return None;
+            }
+        }
+        Some(((1u64 << zeros) - 1 + u64::from(self.bits(zeros)?)) as u32)
+    }
+}
+
+/// Aus dem Anfang eines Slice-Kopfes (RBSP ohne NAL-Kopfbyte): `(field_pic_flag, bottom_field_flag)`.
+/// `None`: Kopf nicht lesbar oder Parametersatz unbekannt (dann entscheidet der Dekoder).
+fn slice_field(
+    rbsp: &[u8],
+    sps: &BTreeMap<u32, Sps>,
+    pps: &BTreeMap<u32, Pps>,
+) -> Option<(bool, bool)> {
+    let mut r = HeadBits { data: rbsp, pos: 0 };
+    r.ue()?; // first_mb_in_slice
+    r.ue()?; // slice_type
+    let pps = pps.get(&r.ue()?)?;
+    let sps = sps.get(&pps.seq_parameter_set_id)?;
+    if sps.frame_mbs_only_flag {
+        return Some((false, false));
+    }
+    r.bits(sps.log2_max_frame_num_minus4 + 4)?; // frame_num
+    let field = r.bit()? == 1;
+    Some((field, field && r.bit()? == 1))
+}
+
+/// Entfernt die Emulation-Prevention-Bytes (`00 00 03`).
+fn unescape(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut zeros = 0;
+    for &b in data {
+        if zeros >= 2 && b == 3 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+        out.push(b);
+    }
+    out
+}
+
 fn is_slice(n: &NalUnit) -> bool {
     matches!(n.nal_unit_type, NalUnitType::Slice | NalUnitType::SliceIdr)
 }
@@ -269,6 +379,73 @@ impl PacketDecoder for H264Decoder {
             out.extend(frames.into_iter().map(|(f, m)| (to_decoded(f), m)));
         }
         Ok(fed_slice)
+    }
+
+    fn check_rank_based(
+        &mut self,
+        src: &dyn ByteSource,
+        samples: &[Sample],
+    ) -> Result<(), VideoError> {
+        // Feldbilder (`field_pic_flag`) kommen in MP4/Matroska meist als ein Paket je Halbbild; zwei Pakete
+        // ergeben dann ein Ausgabebild, und der Rang aus der Pakettabelle (Paket = Bild) stimmt nicht mehr.
+        let mut sps = BTreeMap::new();
+        let mut pps = BTreeMap::new();
+        let mut interlaced = self.config_nals.is_empty();
+        for (kind, rbsp) in &self.config_nals {
+            feed_params(*kind, rbsp, &mut sps, &mut pps);
+        }
+        interlaced |= sps.values().any(|s| !s.frame_mbs_only_flag);
+        if !interlaced {
+            return Ok(());
+        }
+        // Nur Köpfe lesen (Länge, Typ, Anfang des Slice-Kopfes), wie `part_range`; Parametersätze ganz.
+        let (length_size, prefix) = (self.length_size, &self.prefix);
+        for (i, sample) in samples.iter().enumerate() {
+            let total = (prefix.len() + sample.size as usize) as u64;
+            let mut pos = 0u64;
+            let mut parities = 0u8;
+            while pos + (length_size as u64) < total {
+                let mut head = [0u8; 5];
+                read_virtual(src, prefix, sample, pos, &mut head[..=length_size])?;
+                let len = head[..length_size]
+                    .iter()
+                    .fold(0u64, |acc, &b| acc << 8 | u64::from(b));
+                let body = pos + length_size as u64;
+                let avail = len.min(total - body);
+                let kind = match head[length_size] & 0x1f {
+                    7 => Some((NalUnitType::Sps, 4096)),
+                    8 => Some((NalUnitType::Pps, 4096)),
+                    1 | 5 => Some((NalUnitType::Slice, 32)),
+                    _ => None,
+                };
+                // Slices: nur der Anfang; Parametersätze ganz (zu große werden ignoriert).
+                if let Some((kind, max)) = kind
+                    && avail >= 1
+                    && (kind == NalUnitType::Slice || avail <= max)
+                {
+                    let mut nal = vec![0u8; avail.min(max) as usize];
+                    read_virtual(src, prefix, sample, body, &mut nal)?;
+                    let rbsp = unescape(&nal[1..]);
+                    if kind == NalUnitType::Slice {
+                        if let Some((true, bottom)) = slice_field(&rbsp, &sps, &pps) {
+                            parities |= 1 << u8::from(bottom);
+                        }
+                    } else {
+                        feed_params(kind, &rbsp, &mut sps, &mut pps);
+                    }
+                }
+                pos = body.saturating_add(len);
+            }
+            if parities == 1 || parities == 2 {
+                return Err(VideoError::unsupported(
+                    "skip_field_pictures",
+                    &format!(
+                        "Paket {i} enthält nur ein Halbbild (Feldbild); Bildnummern aus der Pakettabelle sind unzuverlässig"
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn flush(&mut self, out: &mut Output) -> Result<(), VideoError> {

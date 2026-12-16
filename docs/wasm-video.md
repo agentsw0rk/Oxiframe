@@ -113,6 +113,7 @@ Randfälle der Wandlung und der Ausrichtung treffen.
 - **Interlaced** (`frame_mbs_only_flag = 0`, Matroska `FlagInterlaced`): kein Sondercode. Die CLI deinterlaced nicht, die
   RGB-Wandlung kennt den Merker nicht. Gemessen: MBAFF (x264 `+ildct+ilme`), `fake-interlaced`; echte PAFF/Feldströme nur über
   die Dekoder-Vektoren (siehe Plan, Punkt 7). Zwei Halbbilder in getrennten Paketen (MPEG-TS) bleiben unbehandelt.
+  **Feldbilder (PAFF/Field) in MP4/MKV:** Voll-Modus bitgleich (CVFI1_Sony_D, CVFI1_SVA_C, CVNLFI1, Sharp_MP_Field_1/2), aber `ffmpeg -c copy` legt ein Paket je Halbbild ab; skip und Teile leiten die Bildnummer aus der Pakettabelle ab (Paket = Bild) und lieferten `decode:N von M gewählten Bildern ausgegeben`. Seitdem lehnt `check_rank_based` solche Ströme vorab mit `unsupported:skip_field_pictures` ab (Paketnummer im Detail). Befund und Tabelle: Plan, Etappe 2, Punkt 7.
 - **Grau und 4:2:2:** Der Dekoder liefert Grau als 4:2:0 mit U/V = 128 (wie ffmpeg `yuv420p`/`yuvj420p`), 4:2:2 mit
   halber Chroma-Breite und voller Höhe (`yuv422p_rgb24_c`: jede Luma-Zeile nutzt ihre Chroma-Zeile).
 - **4:2:2 mit 10 Bit:** ffmpeg nimmt den allgemeinen Skalierer (`hScale16To15`, `yuv2rgb_1_c`/`_X_c`). Im Ergebnis ist das
