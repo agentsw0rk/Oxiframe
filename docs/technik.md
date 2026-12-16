@@ -407,3 +407,12 @@ Die interaktive Erklärseite in `docs/praesentation/` zeigt den Stand vor Alignm
 > die alte Kette) liegt auf dem Branch `rust-decoder`; dort stehen auch die Studien zum Rust-Decoder. Verweise auf
 > `OXIFRAME_LEGACY_DECODE`, `src/yuv.rs` und `tests/decode_paths.rs` in `docs/kalibrierung.md` und `docs/studie-ffmpeg-rust.md`
 > beziehen sich auf diesen Branch.
+>
+> **Entscheidung (2026-12-16): nicht mergen, Branch nur als Archiv behalten.** Der letzte Commit des Branches ist Vorfahre von `main`,
+> sein Umbau wurde dort bewusst zurückgenommen. Der Vorteil ist überholt: Die CLI nutzt inzwischen den bitgleichen PDQ-Port
+> (`oxiframe-core`), und die Videokette `oxiframe-video` (SIMD-Fork von `rust_h264`, eigene YUV→RGB-Pfade) deckt die Formate bitgleich
+> ab. Gemessen auf `tears60.mov` (1080p, 1 Hash je Sekunde, unbelastete Maschine): CLI mit ffmpeg `-cpuflags 0` 9,3 s CPU und 2,1 s Wand
+> (ffmpeg dekodiert parallel); `oxiframe-video` voll 17,6 s CPU, 17,8 s Wand; mit `--skip` 8,7 s CPU, 8,9 s Wand. Die Kette im Überspring-Modus
+> ist also CPU-gleich zu ffmpeg, aber einteilig in der Wandzeit etwa 4-mal langsamer; ein Umstieg der CLI brächte keine CPU-Ersparnis und
+> ein zusätzliches Risiko. Die CLI bleibt bei ffmpeg `-cpuflags 0` als Referenz (gegen sie wird die Kette geprüft). Neu prüfen, wenn die CLI
+> parallele Teile nutzen soll oder ffmpeg als Abhängigkeit entfallen soll.
