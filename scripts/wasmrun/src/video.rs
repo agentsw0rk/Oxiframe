@@ -9,6 +9,7 @@
 //! `--bytes`: Datei als Base64 in der Anfrage (`hash_video_bytes`) statt über `read_at`.
 //! `--make-index out.idx`: statt zu hashen einen Index erzeugen (`{"op":"index"}`, ein Aufruf) und nach `out.idx` schreiben.
 //! `--index in.idx`: den Index (Text) in jede Anfrage geben (`"index"`), Durchlauf entfällt.
+//! `--raw JSON`: statt der Hash-Anfrage genau diese Anfrage senden und die Antwort ausgeben (Messung anderer Module, z. B. `scripts/h265probe`).
 //! `--es`: die Datei ist ein roher MPEG-2-Elementarstrom (`"format":"mpeg2es"`, Zeit = Anzeigeindex/Bildrate).
 
 use std::fs::File;
@@ -83,6 +84,7 @@ pub fn run(wasm: &[u8], args: &[String]) {
         None::<String>,
         None::<String>,
     );
+    let mut raw = None::<String>;
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -96,6 +98,7 @@ pub fn run(wasm: &[u8], args: &[String]) {
             "--parts" => parts = it.next().unwrap().parse().unwrap(),
             "--threads" => threads = it.next().unwrap().parse().unwrap(),
             "--es" => es = true,
+            "--raw" => raw = Some(it.next().unwrap().clone()),
             "--make-index" => make_index = Some(it.next().unwrap().clone()),
             "--index" => {
                 index_text = Some(
@@ -135,7 +138,10 @@ pub fn run(wasm: &[u8], args: &[String]) {
         .map(|t| format!(r#","index":"{t}""#))
         .unwrap_or_default();
     // Ohne `--parts` ein Aufruf; sonst `parts` Aufrufe (je frische Instanz), Listen aneinander.
-    let calls: Vec<String> = (0..if make_index.is_some() { 1 } else { parts.max(1) })
+    let calls: Vec<String> = if let Some(r) = &raw {
+        vec![r.clone()]
+    } else {
+        (0..if make_index.is_some() { 1 } else { parts.max(1) })
         .map(|k| {
             if make_index.is_some() {
                 return r#"{"op":"index"}"#.to_owned();
@@ -155,7 +161,8 @@ pub fn run(wasm: &[u8], args: &[String]) {
                 format!(r#"{{"op":"hash_video","seconds_per_hash":{sph},"mode":"{mode}"{part}{esf}{idxf}}}"#)
             }
         })
-        .collect();
+        .collect()
+    };
 
     let shared = std::sync::Arc::new(File::open(path).unwrap());
     let file_len = shared.metadata().unwrap().len();
@@ -260,6 +267,9 @@ pub fn run(wasm: &[u8], args: &[String]) {
         fmt(fuel_max),
         peak as f64 / (1 << 20) as f64,
     );
+    if raw.is_some() {
+        println!("{}", lists.join("\n"));
+    }
 }
 
 /// CPU-Zeit des Prozesses (user + sys) aus /proc/self/stat.

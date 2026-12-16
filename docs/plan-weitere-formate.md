@@ -56,7 +56,7 @@ Alle Häufigkeitsangaben unten sind allgemeine Einschätzungen.
 | G | H.264 4:2:2 8/10 Bit, Grau | Decoder und RGB bitgleich [gemessen] | S | gering | gering bis mittel (XAVC/AVC-Intra in Sendeanstalten) | Etappe 2 |
 | H | H.264 4:2:0 10 Bit (Hi10P) | Decoder bitgleich; RGB braucht den allgemeinen swscale-Pfad | M | mittel | mittel (Anime-Rips in MKV) | Etappe 4 |
 | I | 4:4:4 (H.264 High 4:4:4) | rust_h264 kann es nicht | L | hoch | sehr selten | nein |
-| J | HEVC | rust_h265 173/188 bitgleich, WASM kompiliert, nicht gemessen | L | mittel bis hoch | mittel (neuere MKV-Rips, 10 Bit) | Etappe 5 (später) |
+| J | HEVC | rust_h265 173/188 bitgleich, WASM läuft und ist gemessen (Etappe 5 Stufe A, 2026-12-16: 1,4e8 bis 4,3e8 Fuel je Bild) | L | mittel bis hoch | mittel (neuere MKV-Rips, 10 Bit) | Etappe 5 (später) |
 | K | MPEG-4 ASP, VP9, AV1, VP8, MPEG-2 außerhalb MXF | Crates vorhanden, Reife unterschiedlich | je M–L | verschieden | gering bis mittel | MPEG-2 in MKV/TS nach Etappe 1 billig; Rest später/nein |
 | L | Weitere Container (fMP4, TS, AVI, gleiche PTS) | abgelehnt mit Namen | je M | mittel | gering bis mittel | nach Bedarf |
 
@@ -376,6 +376,8 @@ Risiko eines anderen libm; deshalb nicht verwendet. Der Pfad ist bitgleich auch 
   - `TSKIP_A_MS_2` falsch (14 von 17 Bildern).
 - Ein echter Clip (`reenc.mkv`, 320×180) war bitgleich. WASM kompiliert (0,9 MB), wurde **aber nie ausgeführt**.
   Tempo nur auf einem Mini-Clip gemessen; die README nennt 1,5 bis 1,6 × ffmpeg.
+  **Stand 2026-12-16 (Etappe 5 Stufe A, Abschnitt 13): `rust_h265` vendort (`third_party/rust_h265`), in WASM ausgeführt und bitgleich zu ffmpeg
+  auf 29 erzeugten Clips (CTB 16 ausgenommen) (720p/1080p, 8/10 Bit); Tempo 2,3- bis 2,9-mal langsamer als ffmpeg C, 1,0- bis 1,8-mal der Fuel von H.264.**
 - Nötig wären:
   - Demux: MP4 `hvc1`/`hev1` mit `hvcC`, Matroska `V_MPEGH/ISO/HEVC`. Ausgabe als NAL-Länge plus Parametersätze
     aus `hvcC`-Arrays.
@@ -705,6 +707,134 @@ nur Teil k ablehnen; **ahornblatt muss alles verwerfen, sobald ein Teil ablehnt.
 - Vorher: WASM-Tempo von `rust_h265` auf 1080p messen; die 15 FATE-Abweichungen klären, besonders die Bildzahl.
 - Abnahme: bitgleich auf einem HEVC-8-Bit- und einem HEVC-10-Bit-MKV (je 10 min), FATE-Liste ohne neue Abweichung.
 
+#### Etappe 5, Stufe A: Machbarkeit und Fundament (2026-12-16)
+
+Stufe A baut **keine** Pipeline-Anbindung. Geliefert: geprüfter, vendorter Dekoder, Bitgleichheits- und Konformanztests,
+erste WASM-Messung, diese Entscheidungsvorlage.
+
+**1. Kandidaten (Supply-Chain, nur gelesen, nichts ausgeführt, bevor es geprüft war).**
+
+| Kandidat | Befund | Entscheidung |
+|---|---|---|
+| `rust_h265` 0.4.1 (roticv, MIT OR Apache-2.0, derselbe Autor wie `rust_h264`) | 27 113 Zeilen, **0 Abhängigkeiten**, kein `build.rs`, keine Proc-Macros, kein FFI/`asm!`, kein Datei-/Netz-/Prozess-/Umgebungszugriff in `src/`; 41 `unsafe` (fast alle `shared.rs`, geteilte Tabellen für die optionalen Threads); `std` nötig (`Arc`, `Mutex`, `OnceLock`), `wasm32-unknown-unknown` baut und **läuft**; Standard ein Thread (kein `thread::spawn`); Speichergrenze `DecodeLimits` (Standard 35,65 Mio. Pixel / 512 MB je Bild); 0 Panics in 1 500 Mutationsläufen | **vendort** nach `third_party/rust_h265/` (Quelltext bis auf eine abgeschaltete Test-Zeile unverändert, `ORIGIN.md`) |
+| `rusty_h265` 1.0.0 (Mata Network / „Remade With Rust", nur Apache-2.0) | 12 101 Zeilen, `forbid(unsafe_code)` im Kern, aber Abhängigkeit `rusty_h265-accel` (8 922 Zeilen, **748 `unsafe`**, SIMD mit Laufzeitwahl, x86-lastig); liest Umgebungsvariablen zur Laufzeit (`RH265_*`, Debug-Schalter); liefert nur `u16`-Ebenen; wirbt mit 4:2:2/12 Bit und eigener SEI-Prüfung | **nicht eingebunden**: mehr unsafe, Umgebungszugriff, größere Angriffsfläche; nur Schreibtisch-Prüfung, nicht gebaut. Bleibt Rückfall, falls 4:2:2 gebraucht wird |
+| `oxideav-h265` 0.0.20, `wedeo`, `kodecs-h265`, `scuffle-h265` u. a. | laut Studie bzw. Metadaten Gerüst/nur Header-Parser | nicht geprüft |
+
+Ergebnis: **kein Stopp-Befund** für `rust_h265`. Offen bleibt die Soundness der `unsafe`-Tabellen (nur gelesen, kein Miri).
+
+**2. Konformanz (die 188 FATE-Vektoren liegen unter `/work/study/decoders/vectors/hevc/`, nichts geladen).**
+Reproduziert mit `OXIFRAME_HEVC_VECTORS=... cargo test --release -p oxiframe-video --test hevc_bitexact
+rust_h265_conformance -- --nocapture` (ffmpeg 8.1.2 `-cpuflags 0`, native Pixelformat): **173 von 188 bitgleich**, genau
+die 15 Abweichungen der Studie. Ob ffmpeg oder Rust recht hat, zeigt `ffmpeg -err_detect crccheck` (Bildhash-SEI der Ströme):
+bei den neun geprüften (ENTP_A/B, NUT_A_4/5, RPS_D_5/6, TSKIP_A, PS_A, EXT_A_3) meldet ffmpeg **0 Hash-Fehler** (bei ENTP, NUT_A_5, RPS_D_5, TSKIP und PS_A waren Hash-SEI vorhanden und geprüft): die Abweichung liegt dort bei Rust.
+
+| Klasse | Vektoren | Befund | Entscheidung für Stufe B |
+|---|---|---|---|
+| (c) abgelehnt, benannt | `Main_422_10_A/B`, `IPCM_A_RExt`, `ADJUST_IPRED_ANGLE_A_RExt` (4:2:2); `PERSIST_RPARAM_A_RExt` (`log2_max_transform_skip_block_size_minus2 > 3`); `PS_A_VIDYO_3` (Rust liest Erweiterungsbits als SCC); `EXT_A_ericsson_3` (beide lehnen ab) | Rust gibt `Err`, kein falsches Bild | bleibt Ablehnung: nur Main/Main10 4:2:0 (`chroma_format_idc 1`, Luma = Chroma 8 oder 10 Bit), alles andere `unsupported:...` |
+| (c') Rust dekodiert, ffmpeg verweigert | `TSUNEQBD_A_MAIN10` (Luma 10, Chroma 9 Bit) | ffmpeg: „unsupported", keine Bilder | Ablehnung bei Luma-Tiefe != Chroma-Tiefe (SPS-Prüfung) |
+| (a) falsche Pixel | `ENTP_A/B_LG_2` (7 von 50 Bildern), `TSKIP_A_MS_2` (14 von 17) | Ursache nicht untersucht (vermutet: ENTP Einstiegspunkte/Slice-Header-Erweiterung, TSKIP Transform-Skip-Sonderfall) | nicht nachbaubar ohne Fehlersuche im Dekoder. Regel: Ablehnung bei `slice_segment_header_extension_length > 0` (ENTP); bei TSKIP vor Stufe B die Ursache suchen, denn `transform_skip_enabled_flag` ablehnen wäre zu streng (x265 setzt es oft; die Clips mit `tskip=1` sind bitgleich) |
+| (b) andere Bildzahl | `NUT_A_ericsson_4/5` (34 statt 32), `RPS_D_ericsson_5/6` (68 statt 33) | Ursache vermutet, nicht geprüft. NUT_A: Folge BLA_W_LP, RASL_R, RASL_N: Rust gibt vermutlich genau diese 2 RASL-Bilder aus, ffmpeg verwirft sie. RPS_D: Rust gibt vermutlich erzeugte Ersatzbilder für fehlende Referenzen aus (Spec: PicOutputFlag 0; POC-Sprünge 505, 591, 676 ...) | Ablehnung über **Bildzahl-Prüfung** (siehe unten) |
+| (b') selbst gebaut | EOS-NAL vor CRA mit RASL (`eos_cra.h265`): ffmpeg 120, Rust 116 Bilder | ffmpeg gibt die RASL-Bilder nach EOS trotzdem aus | Ablehnung: Strom mit EOS/EOB-NAL (Typ 36/37) außer am Ende |
+| (a') CTB 16 | `ctu=16:min-cu-size=8` (x265, 320x180 und 320x176, auch ohne Beschnitt): 5 bis 9 von 10 Bildern, 42 von 48, falsch; nur mit SAO **und** Deblocking (je einzeln ausgeschaltet bitgleich), ab Bild 1 (P/B); ffmpeg erfüllt die Bildhashes | Ablehnung bei `log2_ctb_size = 4` (CTB 16); CTB 32 und 64 bitgleich |
+
+Die Bildzahl ist der kritische Punkt (falsche Zahl = falsches *n* in `select`). Vorschlag für Stufe B, **unabhängig vom
+Dekoder** (eigener NAL-Scan im Demuxer): erwartete Ausgabezahl = Zahl der Zugriffseinheiten mit `first_slice_segment_in_pic_flag`
+minus Bilder mit `pic_output_flag = 0` minus verworfene RASL-Bilder (CRA am Anfang und BLA/IDR-Folgen, wie ffmpeg
+`no_rasl_output_flag`). Weicht die tatsächliche Ausgabezahl des Dekoders ab, bricht die Kette mit `unsupported:hevc_frame_count`
+ab. Zusätzlich sofort ablehnen: `no_output_of_prior_pics_flag = 1` bei einem IRAP, der nicht der erste ist, EOS/EOB mitten im
+Strom, reservierte NAL-Typen mit `nuh_layer_id = 0`, `nuh_layer_id > 0` (Mehrschicht: ffmpeg und Rust ignorieren sie gleich,
+aber nur prüfen), SEI-Typ 47 (Display Orientation, ffmpeg dreht damit selbst).
+
+**3. Testmaterial.** `ffmpeg` 8.1.2 hat `libx265`. Der Test `crates/oxiframe-video/tests/hevc_bitexact.rs` erzeugt 18 Clips
+(320x180, 48 Bilder): Main, Main10, B-Pyramide (8 B, 5 Referenzen), 4 Slices, WPP an/aus, SAO aus, Deblocking aus, geschlossene und
+offene GOP (CRA/RASL), Szenenwechsel, interlaced-Flag, Full Range, BT.601/BT.2020 (10 Bit, PQ), gewichtete Vorhersage, Transform-Skip/
+AMP/RECT, verlustfrei, CTU 64, `hvc1` und `hev1`, MP4 und MKV. Große Clips: `scripts/hevc-clips.sh` (aus den H.264-Quellen der
+Studie, 720p/1080p, 8 und 10 Bit, mehrere Bitraten). **Nicht erzeugbar:** Tiles (x265 hat keine); dafür gelten die FATE-Vektoren
+(`TILES_A/B`, `WPP_*`: alle bitgleich).
+
+**4. Bitgleichheit (Rust-Dekoder gegen ffmpeg `-cpuflags 0 -f rawvideo`, Anzeigereihenfolge, ganze Bilder mit Beschnitt).**
+
+| Clip | Format | Bilder ffmpeg | Bilder Rust | Bytes gleich |
+|---|---|---|---|---|
+| 18 Testclips (siehe 3.) | 320x180, 8 und 10 Bit | je 48 | je 48 | ja (alle 18) |
+| `cra_start.h265`, `cra_start3.h265` (Start an CRA, RASL verworfen) | 320x180 | gleich | gleich | ja |
+| `eos_cra.h265` (EOS vor CRA) | 320x180 | 120 | 116 | **nein** (siehe 2.) |
+| `orig360_m8` / `_m10` | 640x360 | 120 | 120 | ja / ja |
+| `bbb720_m8` / `_m10` | 1280x720 | 100 | 100 | ja / ja |
+| `bbb1080_m8` / `_m10` | 1920x1080 (Beschnitt 1088 auf 1080) | 60 | 60 | ja / ja |
+| `hq720_m8` / `_m10`, `hq1080_m8` / `_m10`, `vhq1080_m8` (crf 14 bzw. 4) | 720p / 1080p | 100 / 60 | 100 / 60 | ja (alle 5) |
+| FATE-Vektoren | 188 | | | 173 ja, 15 nein (siehe 2.) |
+
+Dieselben Clips liefen in **WASM** (wasmtime, `scripts/h265probe` + `scripts/wasmrun ... --raw`) und ergaben dieselbe
+`cksum`-Prüfsumme über alle Bildbytes wie ffmpeg. Mutations-Test (`rust_h265_mutations_do_not_panic`, 1 500 Läufe): 0 Panics.
+
+**5. Tempo in WASM** (wasmtime 50.0.2, Fuel exakt, Modul 0,85 MB, ein Thread, `simd128` über `.cargo/config.toml`
+vom Compiler automatisch genutzt, keine eigenen SIMD-Kerne; Last der Maschine 1 bis 2, die CPU-Zeit ist ±15 % unsicher):
+
+| Clip (Bilder, Eingabe je Bild) | Fuel je Bild | 2 h = 180 000 Bilder | CPU je Bild (WASM) | ffmpeg C `-threads 1` | ffmpeg SIMD `-threads 1` |
+|---|---|---|---|---|---|
+| 720p 8 Bit (`hq720_m8`, 11 KB) | 1,36e8 | 2,4e13 | 15,9 ms | 6,5 ms | 3,7 ms |
+| 720p 10 Bit (`hq720_m10`, 11 KB) | 1,69e8 | 3,0e13 | 20,1 ms | | |
+| 1080p 8 Bit (`bbb1080_m8`, 10 KB) | 2,43e8 | 4,4e13 | 27,7 ms | | |
+| 1080p 8 Bit (`hq1080_m8`, 27 KB) | 3,30e8 | 5,9e13 | 37,7 ms | 14,8 ms | 8,8 ms |
+| 1080p 8 Bit (`vhq1080_m8`, 70 KB, etwa 14 Mbit/s bei 24 fps) | 4,28e8 | 7,7e13 | 50,2 ms | 21,8 ms | 14,3 ms |
+| 1080p 10 Bit (`hq1080_m10`, 26 KB) | 4,03e8 | 7,3e13 | 47,2 ms | 16,3 ms | 9,8 ms |
+
+(`bbb720` 8/10 Bit, 1,04e8 / 1,37e8 Fuel je Bild bei nur 4 KB je Bild.) Die ffmpeg-Zeiten sind „user" für den ganzen Lauf einschließlich Start (etwa 0,05 s), also leicht zu hoch.
+Mit `-C target-feature=-simd128` gebaut sind es 1,6- bis 1,8-mal so viel Fuel (`hq1080_m8` 5,8e8), das automatische Vektorisieren
+bringt also schon viel. Einordnung:
+
+- Gegen H.264 (Fork, 1080p voll, 2,4e8 Fuel je Bild): HEVC 1080p 8 Bit kostet das **1,0- bis 1,8-Fache** (je nach Bitrate), 10 Bit das 1,7-Fache.
+- Hochgerechnet auf 2 h bei 1080p voll: **etwa 6 · 10^13 (8 Bit) bis 7,7 · 10^13 Fuel (10 Bit, hohe Bitrate), 1 h 55 min bis 2 h 30 min CPU** in WASM mit einem Thread
+  (8,5 bis 8,8 · 10^9 Fuel/s); zum Vergleich H.264 1080p voll etwa 4,3 · 10^13. Ohne Teile (Parallelität) und ohne Überspringen zu langsam; mit Teilen
+  (32 Teile) liegt ein Aufruf bei 2 · 10^12 Fuel, das passt zur Tool-Grenze wie bei H.264.
+- Gegen nativ: WASM ist **2,3- bis 2,6-mal (8 Bit) und 2,9-mal (10 Bit) langsamer als ffmpeg C** und 3,5- bis 4,8-mal langsamer als ffmpeg SIMD
+  (ein Thread, gleiche Clips).
+- Überspringen: nur Bilder der Klassen `*_N` (Unterschicht ohne Referenz) und nur in der höchsten zeitlichen Schicht sind
+  frei wählbar. x265 (Standard, B-Pyramide) erzeugt davon etwa die Hälfte der Bilder; Ersparnis grob 30 bis 40 % Fuel (nicht gemessen).
+- Ausblick SIMD: eigene WASM-SIMD-Kerne (wie beim H.264-Fork: Faktor 2 bis 3 weniger Fuel) für Interpolation, Deblocking und
+  inverse Transformation wären möglich (Quelle: reiner Skalarcode). Nicht gebaut.
+
+**6. Risiken.** (1) Bildzahl-Abweichungen (b) und Pixelfehler (a) sind im Dekoder nicht geklärt; Stufe B ersetzt das durch strenge
+Ablehnung und die dekoderunabhängige Bildzahlprüfung, behebt aber nichts. (2) Nur 15 Vektoren sind bekannt abweichend; die FATE-Menge
+deckt nicht, was echte Encoder (x265, NVENC, Apple, Kamera) erzeugen: **keine echten Rips beim Nutzer geprüft**, nur x265-Clips und die
+`reenc.mkv` der Studie. (3) 41 `unsafe` ohne Soundness-Beweis; ein Fehler könnte in WASM nur den Aufruf treffen (Sandbox), nativ aber Speicherfehler. (4) Tempo:
+7 · 10^13 Fuel für 2 h 10 Bit ist nur mit Teilen und Parallelität verträglich. (5) Ein Fehler im Dekoder ist nicht an `rust_h265`
+gebunden: der gleiche Ablehnungsweg ruft ffmpeg (CLI) wieder auf, wie bei den anderen Formaten.
+
+**7. Empfehlung: weiter mit Stufe B**, aber nur mit den strengen Regeln (Main/Main10 4:2:0, Luma-Tiefe gleich Chroma-Tiefe,
+Bildzahlprüfung, EOS/NoOutput/Layer/SEI-47/CTB 16 abgelehnt), weil: 173/188 und alle 29 erzeugten Clips (18 kleine, 11 große; CTB 16 ausgenommen) bitgleich, WASM läuft bitgleich,
+Tempo etwa 1,0- bis 1,8-mal H.264. Voraussetzung unverändert: Nachweis, dass HEVC im Bestand vorkommt (Studie: „erst wenn MKV-HEVC
+belegt"). Davor, ohne Aufwand für die Pipeline, lohnt ein Tag Fehlersuche an `TSKIP_A_MS_2` und `ENTP_A/B`: bleibt das aus, ist Ablehnung
+bei `transform_skip_enabled_flag`/Slice-Header-Erweiterung nötig (x265 `tskip` ist aber nur bei 4x4 und bitgleich getestet).
+
+**8. Plan Stufe B (nicht gebaut), je 1 bis 3 Tage.**
+
+1. *Demux.* MP4: `stsd` `hvc1`/`hev1` (und `hvc1`-Varianten wie `dvh1` ablehnen), `hvcC`: `lengthSizeMinusOne`, Arrays VPS/SPS/PPS
+   (`parse_hvcc` des Crates liest Längenpräfix-NALs; Parametersätze aus `hvcC` vor dem ersten Paket einspeisen; bei `hev1` auch in-band).
+   Matroska: `V_MPEGH/ISO/HEVC` mit `CodecPrivate` = `hvcC`; Header-Stripping wie bei H.264 geprüft. `Track.codec = "hevc"`.
+2. *Parametersätze.* Eigener kleiner SPS-Leser im Demuxer (nur `chroma_format_idc`, Bittiefen, Größe, Beschnitt, Profil, `general_progressive/interlaced`,
+   VUI-Farbangaben `video_full_range_flag`, `matrix_coefficients`) für Ablehnung und Farbmatrix; die vom Crate gelesenen Felder sind nicht öffentlich.
+3. *`PacketDecoder`.* HEVC-Variante in `decoder.rs`: ein Paket = eine Zugriffseinheit; `decode_nal` je NAL, Anzeigereihenfolge (`with_display_order`),
+   `with_limits` (z. B. 4096x2304) und nie `with_threads`. Ausgabe als `Picture` (u8 oder u16, 4:2:0).
+4. *Ausgabelogik.* Bildzahl-Prüfung wie in 2.; die Zeit je Bild kommt wie bei H.264 aus der sortierten PTS-Folge der Pakete (B-Bild-Reihenfolge,
+   `ctts`/MKV-Zeitstempel), nicht aus dem Dekoder; POC ist nur die Ordnung innerhalb einer Sequenz.
+5. *Main10.* über den allgemeinen swscale-Pfad (`swscale.rs`, 4:2:0 10 Bit, Etappe 4); `yuv420p10le` entspricht dem Rust-Ausgabeformat (`u16`, 10 Bit).
+6. *Teile und Überspringen.* Keyframe = IRAP (IDR, CRA, BLA; im MP4 `stss`, im MKV `SimpleBlock`-Keyframe/Cues). Beginn eines Teils an einem IRAP: **CRA mit RASL**
+   verwirft ffmpeg die führenden RASL-Bilder (gemessen, bitgleich mit Rust: `cra_start*.h265`), IDR/RADL bleiben. Überspringen: Pakete mit `*_N`-Typ in
+   der höchsten zeitlichen Schicht werden nicht dekodiert (NAL-Kopf lesen), aber als Bild gezählt (Index *n* bleibt); nur wenn alle Pakete des Teils so aufgebaut sind,
+   sonst dekodieren (Rust hat kein „Kopf ohne Dekodieren", also Aufwand ähnlich `decode_headers` bei MPEG-2: SPS/PPS/Slice-Kopf lesen, Referenzmenge pflegen).
+7. *Crop, SEI, Drehung.* ffmpeg wendet das **`conformance_window`** immer an (gemessen: 1088 auf 1080 bitgleich; im Crate ebenso beschnittene Ebenen), das
+   VUI-**`default_display_window`** nur mit `-apply_defdispwin 1` (Standard aus; Crate ignoriert es ebenfalls, also gleich). Drehung: ffmpeg liest die SEI „Display Orientation"
+   (Typ 47) und dreht mit der CLI; die Kette kennt nur die Container-Matrix, daher SEI 47 ablehnen (oder die Matrix dort auswerten). Farben:
+   `matrix_coefficients` aus VUI, sonst Container-`colr`; BT.2020/PQ-HDR wird wie bei H.264 nicht tone-gemappt (swscale-Matrix).
+8. *Tests.* `tests/video_hevc.rs`: die 18 Clips aus 3. als MP4 und MKV gegen `oxiframe hash` und gegen die WASM-Kette (`wasmrun video`), die FATE-Liste
+   als Ablehnungs-Tabelle (jede der 15 Abweichungen muss entweder bitgleich sein oder benannt abgelehnt werden), Mutations-Test der Pipeline, ein 10-min-8-Bit- und ein 10-min-10-Bit-MKV
+   (Abnahme des Plans), `cargo test --workspace` unverändert grün.
+
+**Nicht geprüft (Stufe A):** echte HEVC-Filme in Spielfilmlänge; Dolby-Vision-Profile und HDR10+ (Aufbau über SEI/RPU); `hvcC`
+mit mehreren Parametersatz-Arrays oder fehlenden Arrays; MP4-Edit-Listen mit HEVC; Tiles außer den FATE-Vektoren; Soundness der `unsafe`-Tabellen.
+
 Nicht empfohlen (derzeit): 4:4:4, ProRes/DNxHD, VP8, MPEG-4 ASP/AVI, VP9/AV1. Neu prüfen, wenn eine
 Bestandszählung sie zeigt.
 
@@ -715,7 +845,7 @@ Bestandszählung sie zeigt.
 - Feldbilder, 16×8 und Dual Prime: bitgleich mit ffmpeg-IDCT? Die ffmpeg-Encoder erzeugen sie nicht;
   der Generator des Crates ist nur gelesen.
 - Wie ffmpeg führende B-Bilder offener GOPs am Dateianfang und MXF ohne Index Table behandelt.
-- WASM-Tempo von MPEG-2 (nur hochgerechnet) und HEVC (nie ausgeführt).
+- WASM-Tempo von MPEG-2 (nur hochgerechnet). HEVC: gemessen in Etappe 5 Stufe A (Abschnitt 13).
 - `guess_correct_pts` bei gleichen PTS und seine mögliche Abhängigkeit von Frame-Threads.
 - Matroska Ordered Chapters, Segment-Links und Header-Stripping (kein mkvmerge vorhanden).
 - MP4-Cover vor dem Video-`trak`; `clap` in der Praxis.

@@ -1,0 +1,21 @@
+[package]
+name = "h265probe"
+version = "0.1.0"
+edition = "2024"
+description = "Etappe 5 Stufe A: rust_h265 als WASM-Modul zum Messen des Fuel je Bild (docs/plan-weitere-formate.md); nicht Teil der Auslieferung"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rust_h265 = { path = "../../third_party/rust_h265" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+
+# Eigenes Projekt außerhalb des Workspace (wie scripts/wasmrun).
+[workspace]

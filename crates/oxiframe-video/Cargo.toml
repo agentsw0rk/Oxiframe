@@ -24,3 +24,7 @@ serde_json = "1.0.157"
 name = "oxiframe-video"
 path = "src/bin/oxiframe-video.rs"
 required-features = ["std-fs"]
+
+[dev-dependencies]
+# Etappe 5 Stufe A (docs/plan-weitere-formate.md): HEVC-Dekoder nur für Dev-Tests (Bitgleichheit gegen ffmpeg), noch nicht in der Pipeline.
+rust_h265 = { path = "../../third_party/rust_h265" }

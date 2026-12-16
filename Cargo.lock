@@ -1492,6 +1492,7 @@ dependencies = [
  "filmcraft-mpeg2v",
  "oxiframe-core",
  "rust_h264",
+ "rust_h265",
  "serde_json",
 ]
 
@@ -1832,6 +1833,10 @@ dependencies = [
  "minifb",
  "pprof",
 ]
+
+[[package]]
+name = "rust_h265"
+version = "0.4.1"
 
 [[package]]
 name = "rustc-demangle"
