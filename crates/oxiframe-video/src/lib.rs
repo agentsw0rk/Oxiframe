@@ -1,12 +1,12 @@
 //! Reine Rust-Videokette für oxiframe (ohne C, ohne ffmpeg): Container-Demux (MP4/MOV, MPEG-PS/TS (`mpegps`,
 //! `mpegts`, gemeinsam `pes`),
-//! Matroska, MXF) → H.264- (`rust_h264`) oder MPEG-2-Dekodieren (`filmcraft-mpeg2v`) → YUV 4:2:0/4:2:2 (8 Bit,
-//! bei H.264 auch 10 Bit) → RGB24 (Tabellenpfad `yuv`, allgemeiner swscale-Pfad `swscale`) → PDQ, mit derselben
+//! Matroska, MXF) → H.264- (`rust_h264`), HEVC- (`rust_h265`, Modul `hevc`: Main/Main10 4:2:0, CTB 32 und 64) oder
+//! MPEG-2-Dekodieren (`filmcraft-mpeg2v`) → YUV 4:2:0/4:2:2 (8 Bit, bei H.264 und HEVC auch 10 Bit) → RGB24 (Tabellenpfad `yuv`, allgemeiner swscale-Pfad `swscale`) → PDQ, mit derselben
 //! Frame-Auswahl und denselben Zeiten wie `oxiframe hash` (siehe `docs/wasm-video.md`).
 //!
 //! Ergebnis: die Liste der [`FrameHash`]-Objekte, Byte für Byte wie die Ausgabe der CLI, oder ein
 //! Fehler `unsupported:<Grund>` für alles, was nicht bitgleich nachgebaut ist (4:4:4, Grau und 9/12/14 Bit,
-//! ungerade Größe mit Drehung oder Beschnitt, Edit-Lists mit mehreren Abschnitten, HEVC …).
+//! ungerade Größe mit Drehung oder Beschnitt, Edit-Lists mit mehreren Abschnitten, HEVC mit CTB 16, Mehrschicht oder fehlenden Referenzen …).
 //!
 //! Gelesen wird nur über [`ByteSource::read_at`]; die Datei liegt nie ganz im Speicher.
 
@@ -14,6 +14,7 @@ pub mod api;
 pub mod decoder;
 pub mod demux;
 pub mod geometry;
+pub mod hevc;
 pub mod index;
 pub mod mkv;
 pub mod mp4;

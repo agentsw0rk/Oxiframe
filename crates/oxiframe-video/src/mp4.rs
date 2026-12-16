@@ -94,6 +94,10 @@ struct TrakInfo {
     codec: Option<[u8; 4]>,
     entries: u32,
     avcc: Option<Vec<u8>>,
+    hvcc: Option<Vec<u8>>,
+    /// `dvcC`/`dvvC`/`dvwC` (Dolby Vision) oder `lhvC` (Mehrschicht) im Sample-Eintrag.
+    dolby_vision: bool,
+    layered: bool,
     color: ContainerColor,
     dims: Option<(u32, u32)>,
     clap: Clap,
@@ -146,9 +150,16 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
     let codec = t
         .codec
         .ok_or_else(|| VideoError::invalid("stsd ohne Eintrag"))?;
+    let hevc = matches!(&codec, b"hvc1" | b"hev1");
     match &codec {
-        b"avc1" | b"avc3" => {}
+        b"avc1" | b"avc3" | b"hvc1" | b"hev1" => {}
         b"encv" => return Err(VideoError::unsupported("encrypted", "")),
+        b"dvh1" | b"dvhe" | b"dvav" | b"dva1" | b"dav1" => {
+            return Err(VideoError::unsupported(
+                "dolby_vision",
+                &String::from_utf8_lossy(&codec),
+            ));
+        }
         other => {
             return Err(VideoError::unsupported(
                 "codec",
@@ -176,10 +187,24 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
         .transform
         .unwrap_or(Ok(Transform::None))
         .map_err(|e| VideoError::unsupported("rotation", e))?;
-    let avcc = t
-        .avcc
-        .clone()
-        .ok_or_else(|| VideoError::invalid("avcC fehlt"))?;
+    if hevc && t.dolby_vision {
+        return Err(VideoError::unsupported(
+            "dolby_vision",
+            "dvcC/dvvC im HEVC-Sample-Eintrag",
+        ));
+    }
+    if hevc && t.layered {
+        return Err(VideoError::unsupported("hevc_layers", "lhvC"));
+    }
+    let avcc = if hevc {
+        t.hvcc
+            .clone()
+            .ok_or_else(|| VideoError::invalid("hvcC fehlt"))?
+    } else {
+        t.avcc
+            .clone()
+            .ok_or_else(|| VideoError::invalid("avcC fehlt"))?
+    };
     if t.timescale == 0 {
         return Err(VideoError::invalid("Zeitskala 0"));
     }
@@ -196,7 +221,7 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
     let (avg, r) = frame_rates(&t);
     Ok(Track {
         container: "mov",
-        codec: Codec::H264,
+        codec: if hevc { Codec::Hevc } else { Codec::H264 },
         avcc,
         time_base,
         avg_frame_rate: avg,
@@ -526,6 +551,9 @@ fn parse_visual_entry(entry: &[u8], t: &mut TrakInfo) -> Result<(), VideoError> 
     while let Some((kind, body)) = m.next_box()? {
         match &kind {
             b"avcC" => t.avcc = Some(body.to_vec()),
+            b"hvcC" => t.hvcc = Some(body.to_vec()),
+            b"dvcC" | b"dvvC" | b"dvwC" => t.dolby_vision = true,
+            b"lhvC" => t.layered = true,
             b"clap" => t.clap = clap_crop(body, w, h),
             b"colr" => {
                 let mut c = Bytes::new(body);

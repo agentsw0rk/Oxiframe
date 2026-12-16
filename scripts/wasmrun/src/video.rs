@@ -224,15 +224,26 @@ pub fn run(wasm: &[u8], args: &[String]) {
     let wall = started.elapsed().as_secs_f64();
     let cpu = cpu_seconds() - cpu0;
     // Listen `[a,b]`, `[c]`, `[]` zu einer Liste zusammensetzen (Text, Feldreihenfolge bleibt).
-    let joined = format!(
-        "[{}]",
-        lists
-            .iter()
-            .map(|l| l.trim_start_matches('[').trim_end_matches(']'))
-            .filter(|l| !l.is_empty())
-            .collect::<Vec<_>>()
-            .join(",")
-    );
+    // Bei offenen GOPs (HEVC) liegen Bilder eines Teils zwischen denen des Nachbarteils: nach Bildnummer ordnen.
+    let mut entries: Vec<&str> = lists
+        .iter()
+        .flat_map(|l| {
+            l.trim_start_matches('[')
+                .trim_end_matches(']')
+                .split_inclusive("},")
+        })
+        .map(|e| e.trim_end_matches(','))
+        .filter(|e| !e.is_empty())
+        .collect();
+    let number = |e: &&str| {
+        e.split("\"frame\":")
+            .nth(1)
+            .and_then(|r| r.split(',').next())
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    entries.sort_by_key(number);
+    let joined = format!("[{}]", entries.join(","));
     let frames = joined.matches("\"frame\"").count();
     let mut indexed = None;
     if let (Some(out), None) = (&make_index, &error) {

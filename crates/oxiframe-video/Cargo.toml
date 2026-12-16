@@ -18,6 +18,8 @@ oxiframe-core = { path = "../oxiframe-core" }
 rust_h264 = { path = "../../third_party/rust_h264", default-features = false, features = ["std", "dev-internals"] }
 # MPEG-2 (XDCAM HD422): vendort, mit ffmpegs simple_idct statt der f32-IDCT und ohne rayon (third_party/filmcraft-mpeg2v/ORIGIN.md).
 filmcraft-mpeg2v = { path = "../../third_party/filmcraft-mpeg2v" }
+# HEVC (Etappe 5 Stufe B): vendort, Laufzeitabhängigkeit; die Kette ruft nie `with_threads` auf (third_party/rust_h265/ORIGIN.md).
+rust_h265 = { path = "../../third_party/rust_h265" }
 serde_json = "1.0.157"
 
 [[bin]]
@@ -25,6 +27,3 @@ name = "oxiframe-video"
 path = "src/bin/oxiframe-video.rs"
 required-features = ["std-fs"]
 
-[dev-dependencies]
-# Etappe 5 Stufe A (docs/plan-weitere-formate.md): HEVC-Dekoder nur für Dev-Tests (Bitgleichheit gegen ffmpeg), noch nicht in der Pipeline.
-rust_h265 = { path = "../../third_party/rust_h265" }

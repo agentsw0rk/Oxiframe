@@ -246,9 +246,10 @@ impl PacketDecoder for Mpeg2Decoder {
         Ok(true)
     }
 
-    fn flush(&mut self, out: &mut Output) {
+    fn flush(&mut self, out: &mut Output) -> Result<(), VideoError> {
         let pictures = self.decoder.flush();
         self.collect(pictures, out);
+        Ok(())
     }
 
     /// Teilgrenzen sind Keyframes (I-Bilder mit Sequenz-/GOP-Kopf, vom Demuxer mit `KEY`

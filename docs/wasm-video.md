@@ -432,7 +432,7 @@ Synthetisch geprüft werden: B-Frames und B-Pyramide, mehrere Slices, Open GOP, 
 NTSC 30000/1001, VFR mit Zeitbasis 1/12800, Full Range, BT.709/BT.2020/SMPTE 240M, Container-Beschnitt
 (160×90, 176×142), Teile (3 je Clip), die JSON-Schnittstelle, ungerade Größe und gleiche PTS.
 `tests/robust.rs` prüft 64 Schnitte je Datei, 200 verstümmelte Kopien je Container und Modus
-(0 Paniken) und benannte Fehler für 4:2:2, 4:4:4, Grau, 10 bit, Interlaced, HEVC, MPEG-4, YCgCo, Drehung und Audio.
+(0 Paniken) und benannte Fehler für 4:2:2, 4:4:4, Grau, 10 bit, Interlaced, MPEG-4, YCgCo, Drehung und Audio.
 `tests/mpeg2_robust.rs`: 200 verstümmelte Kopien je Strom (3 Ströme 4:2:2/4:2:0/nur I) durch Pipeline (voll, skip, Teil) und Decoder allein,
 plus riesige Bildgröße im Sequenzkopf; `VIDEO_FUZZ=1500` lief mit 13 500 Pipeline-Läufen und 208 562 Decoder-Bildern ohne Panik, langsamster Lauf 0,02 s.
 `tests/yuv422.rs` (RGB-Wandlung gegen ffmpeg) und `tests/video_mpeg2.rs` im Wurzelcrate (Ende-zu-Ende gegen `oxiframe hash`).
@@ -797,3 +797,41 @@ Blockköpfe (die Nutzdaten werden nie gelesen; die Zeiten stehen in den Blockkö
 proportional zur Zahl der Pakete, nicht zur Dateigröße, und gemessen klein (MXF 10 min 4,5 GB: Abschnitt 9a, MP4/MKV 12 min: 5b/5c).
 Bei PS/TS dagegen liegen Bilder quer zu den Paketen (Startcodes im Elementarstrom, Zeiten in PES-Köpfen), deshalb hier der Index. `{"op":"index"}` ist für diese Container `unsupported:index_not_needed`.
 Nicht gemessen: ein Matroska-Film über 2 h am Stück in WASM (Zahl der Blockkopf-Zugriffe und ihr Fuel je Aufruf); falls dort ein Aufruf zu teuer wird, wäre derselbe Index auch für Matroska denkbar (nicht gebaut).
+
+## 11. Etappe 5 Stufe B: HEVC (Stand 2026-12-16)
+
+Modul `crates/oxiframe-video/src/hevc.rs`, Dekoder `third_party/rust_h265` (reine Rust-Abhängigkeit, nie `with_threads`, `with_limits` 4096x2304 / 512 MB). Das WASM-Modul
+importiert weiter nur `host.len` und `host.read_at` (ABI v1 unverändert, Modulgröße 2,3 MB). Der Plan, die Entscheidungen und alle Messwerte stehen in
+`docs/plan-weitere-formate.md` (Abschnitt 13, Stufe B); hier die Kurzfassung.
+
+**Unterstützt (bitgleich zu `oxiframe hash`):** MP4/MOV `hvc1`/`hev1` mit `hvcC`, Matroska `V_MPEGH/ISO/HEVC` (CodecPrivate = `hvcC`, Header-Stripping, Parametersätze auch nur im Strom),
+Main/Main10, 4:2:0, 8 oder 10 Bit (10 Bit über den allgemeinen swscale-Pfad), CTB 32 und 64, mehrere Slices, Tiles, WPP, B-Pyramide, offene GOPs mit CRA/RASL,
+IDR, BLA, VFR, Startzeit ungleich 0, `conformance_window` (1088 auf 1080), Container-Beschnitt (`clap`), Drehung in 8 Bit. Farbe nur aus der VUI (der Container zählt bei HEVC nicht).
+
+**Abgelehnt, mit festem Namen:** `pix_fmt` (4:2:2, 4:4:4, Grau), `bit_depth`, `hevc_profile`, `hevc_ctb16`, `hevc_layers`, `hevc_eos`, `hevc_no_output_of_prior_pics`, `hevc_nal_type`,
+`hevc_sei47`, `hevc_slice_header_extension`, `hevc_missing_reference`, `hevc_frame_count`, `hevc_decoder`, `dolby_vision`, `start_time` (Matroska, an einem CRA geschnitten),
+`no_leading_irap`, `color_matrix`, `size`, `format_change`, `pts_not_monotonic`, `rotation` (10 Bit), `invalid:...` bei kaputter `hvcC`.
+
+**Teile:** Grenzen an IRAP-Paketen, bei einem CRA mitten im Strom mit Vorlauf ab dem vorigen IRAP. **Die Teillisten müssen nach `frame` zusammengeführt werden** (bei offenen GOPs liegen Bilder
+eines Teils zwischen denen des Nachbarteils); aneinanderhängen nach Teilnummer reicht nur bei geschlossenen GOPs. `scripts/wasmrun` sortiert nach `frame`.
+**Überspringen:** `*_N`-Pakete der höchsten zeitlichen Schicht werden nicht dekodiert; ohne solche Pakete ist es eine Volldekodierung.
+
+**Messwerte WASM** (wasmtime, 256 MiB, alle BITGLEICH; Langlauf 8 Bit: 1080p, 507 s, Langlauf 10 Bit: 720p, 500 s; beide x265 `veryfast`, Keyframe alle 96 Bilder):
+
+| Lauf | Fuel gesamt | größter Aufruf | CPU | Wand | RSS | Modul |
+|---|---|---|---|---|---|---|
+| 8 Bit skip, 1 Teil | 1,69e12 | 1,69e12 | 170 s | 170 s | 150 MiB | 71,7 MiB |
+| 8 Bit skip, 16 Teile, `--threads 1/2/4` | 1,75e12 | 1,33e11 | 178/184/191 s | 178/92/52 s | 148/214/344 MiB | 74,6 MiB |
+| 8 Bit voll, 16 Teile, 4 Threads | 3,14e12 | 2,37e11 | 343 s | 93 s | 347 MiB | 74,8 MiB |
+| 10 Bit skip, 1 Teil | 9,77e11 | 9,77e11 | 99 s | 99 s | 131 MiB | 52,1 MiB |
+| 10 Bit skip, 16 Teile, `--threads 1/2/4` | 1,05e12 | 7,24e10 | 107/110/117 s | 107/57/31 s | 131/179/274 MiB | 52,2 MiB |
+| 10 Bit voll, 16 Teile, 4 Threads | 1,85e12 | 1,30e11 | 207 s | 55 s | 274 MiB | 52,6 MiB |
+
+Hochrechnung 2 Stunden (linear): skip 1080p 8 Bit 2,4e13 Fuel (41 min CPU, bei 4 Threads etwa 12 min Wand), skip 720p 10 Bit 1,4e13 (24 min CPU), voll 4,5e13 und 2,7e13. Bei einem Limit von 2e11 Fuel je Aufruf
+braucht 1080p im Überspring-Modus rund 120 Teile; das geht nur, wenn die Datei genug IRAP-Pakete hat (Teile enden an IRAP).
+
+**Tests:** `tests/video_hevc.rs` (18 Clips als MP4 und MKV in voll/skip/Teilen gegen die CLI; Farbe, Drehung, Zeiten, `clap`, Header-Stripping, Ablehnungen; mit `OXIFRAME_HEVC_VECTORS=<Ordner>` die 189 FATE-Vektoren,
+mit `OXIFRAME_HEVC_CLIPS=<Ordner>` große Clips), `crates/oxiframe-video/tests/hevc_fuzz.rs` (`HEVC_FUZZ=<n>`).
+FATE: 139 bitgleich, 49 benannt abgelehnt, 0 stumme Abweichungen.
+
+**Nicht geprüft:** echte Rips in Spielfilmlänge, Dolby Vision (nur Boxen und NAL-Typ 62 werden abgelehnt) und HDR10+, 10-Bit-1080p als Langlauf, `unsafe`-Soundness von `rust_h265`.

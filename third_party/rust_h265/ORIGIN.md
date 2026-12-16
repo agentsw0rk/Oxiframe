@@ -12,14 +12,15 @@
 
 ## Änderungen gegenüber 0.4.1
 
-`Cargo.toml` und **eine Zeile** in `src/decoder.rs`; sonst ist `src/` Byte für Byte der von crates.io:
+`rust_h265` ist seit Etappe 5 Stufe B eine **Laufzeit-Abhängigkeit** von `oxiframe-video` (`src/hevc.rs`, Original-Hinweis bleibt). `Cargo.toml` und zwei kleine Stellen in `src/decoder.rs`; sonst ist `src/` Byte für Byte der von crates.io:
 
 1. `[dev-dependencies]` (`minifb`, `sha2`) und die `[[example]]`-Einträge entfernt (Beispiele fehlen).
 2. `[lib] test = false`, `doctest = false`: die Tests im Crate lesen `testdata/` (nicht mitgenommen).
 3. `[lints.clippy] all = allow`, damit `cargo clippy --workspace -- -D warnings` nur eigenen Code beanstandet.
 4. `src/decoder.rs` Zeile 2642: `#[cfg(test)]` vor `mod tests` (3 900 Zeilen Tests, brauchen `sha2` und `testdata/`) ist `#[cfg(any())]`,
    damit `cargo clippy --workspace --all-targets` den Test-Code nicht übersetzen muss (`test = false` verhindert das bei `--all-targets` nicht; die
-   Tests laufen im Workspace nie). Das ist die einzige Änderung am Quelltext; sie betrifft nur Test-Code.
+   Tests laufen im Workspace nie). Betrifft nur Test-Code.
+5. `src/decoder.rs`, Stufe B: ein Zähler `generated_refs` und `pub fn generated_reference_count()`; `generate_missing_refs` gibt die Zahl der erzeugten Ersatzbilder zurück (Rückgabewert `usize` statt `()`). Grund: ffmpeg verwirft ein Bild mit fehlender Referenz, `rust_h265` rechnet mit einem grauen Ersatzbild weiter (stumm andere Pixel, z. B. `ENTP_A/B_LG_2`, `TSKIP_A_MS_2`). Die Videokette lehnt solche Ströme mit `unsupported:hevc_missing_reference` ab. Das Verhalten des Dekoders ändert sich nicht.
 
 ## Review (eigenes, 2026-12-16; Quellen 27 113 Zeilen)
 
@@ -55,5 +56,8 @@
 
 ## Tests
 
-- Dev-Test `crates/oxiframe-video/tests/hevc_bitexact.rs` (Dev-Abhängigkeit der Videokette, nicht in der Pipeline): 18 mit
+- Dev-Test `crates/oxiframe-video/tests/hevc_bitexact.rs` (Dekoder allein): 18 mit
   `libx265` erzeugte Clips, optional große Clips und die FATE-Vektoren über Umgebungsvariablen.
+- Videokette (Stufe B): `tests/video_hevc.rs` im Wurzelcrate (Ende-zu-Ende gegen `oxiframe hash`, FATE-Vektoren über
+  `OXIFRAME_HEVC_VECTORS`) und `crates/oxiframe-video/tests/hevc_fuzz.rs` (Verstümmelung, `HEVC_FUZZ=<n>`).
+- Aufruf in der Kette: nie `with_threads`, immer `with_limits` und `with_display_order`.

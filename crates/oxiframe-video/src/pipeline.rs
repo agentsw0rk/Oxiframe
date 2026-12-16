@@ -17,6 +17,7 @@ use crate::decoder::{
 };
 use crate::demux::{self, Codec, DISCARD, Track};
 use crate::geometry::{Crop, Transform};
+use crate::hevc::{self, HevcDecoder};
 use crate::mpeg2::{self, Mpeg2Decoder};
 use crate::source::ByteSource;
 use crate::swscale::{self, GeneralPlan, PlanError};
@@ -367,6 +368,32 @@ fn check_dims(width: u32, height: u32) -> Result<(), VideoError> {
     Ok(())
 }
 
+/// HEVC: Format aus der Prüfung des Stroms ([`hevc::scan`]). Größe nach dem `conformance_window` (ffmpeg wendet es immer an,
+/// die Containergröße zählt nicht); Farbe: nur aus der VUI (anders als bei H.264 zählt der Container nicht).
+fn check_hevc(scan: &hevc::Scan) -> Result<StreamFormat, VideoError> {
+    let f = &scan.format;
+    // Gemessen (ffmpeg 8.1.2, `colr`/Matroska `Colour` auf einem Strom ohne VUI-Farbangaben): libavcodec setzt Bereich und
+    // Matrix bei jeder SPS aus der VUI (ohne Angabe: begrenzt und unbestimmt), die Angaben des Containers gelten nicht.
+    let matrix = ColorMatrix::from_code(f.matrix)
+        .ok_or_else(|| VideoError::unsupported("color_matrix", &f.matrix.to_string()))?;
+    let full_range = f.full_range;
+    Ok(StreamFormat {
+        subsampling: Subsampling::Yuv420,
+        bit_depth: f.bit_depth,
+        decoded_width: f.width,
+        decoded_height: f.height,
+        width: f.width,
+        height: f.height,
+        matrix,
+        full_range,
+        rect: (0, 0, f.width, f.height),
+        transform: Transform::None,
+        out_width: f.width,
+        out_height: f.height,
+        general: None,
+    })
+}
+
 /// MPEG-2: nur gerade Maße (ungerade sind nicht gemessen).
 fn check_even(width: u32, height: u32) -> Result<(), VideoError> {
     if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
@@ -556,6 +583,7 @@ fn hash_track_inner(
         .ok_or_else(|| VideoError::unsupported("no_frame_rate", "keine Bildrate"))?;
     let every = ((sph * rate) as u64).max(1);
 
+    let mut hevc_scan: Option<std::sync::Arc<hevc::Scan>> = None;
     let (format, mut decoder): (StreamFormat, Box<dyn PacketDecoder>) = match track.codec {
         Codec::H264 => {
             let config = parse_avcc_config(&track.avcc)
@@ -593,6 +621,24 @@ fn hash_track_inner(
             check_mpeg2(src, track)?,
             Box::new(Mpeg2Decoder::new().with_start_checks(track.resolved)),
         ),
+        Codec::Hevc => {
+            let scan_result = std::sync::Arc::new(hevc::scan(src, track)?);
+            // Matroska: ffmpeg nimmt als Startzeit die PTS des ersten Pakets (gemessen an einem bei einem CRA
+            // geschnittenen Strom: Bilder vor dem IRAP in Anzeigereihenfolge zählen nicht); die Kette rechnet
+            // mit der kleinsten PTS. Beides ist nur bei gleichem Ergebnis bitgleich.
+            if track.container == "matroska"
+                && track.samples.iter().map(|s| s.pts).min() != track.samples.first().map(|s| s.pts)
+            {
+                return Err(VideoError::unsupported(
+                    "start_time",
+                    "Matroska-HEVC: Bilder vor dem ersten IRAP in Anzeigereihenfolge (geschnittener Strom)",
+                ));
+            }
+            let mut format = check_hevc(&scan_result)?;
+            plan_geometry(&mut format, track.crop, track.transform)?;
+            hevc_scan = Some(scan_result.clone());
+            (format, Box::new(HevcDecoder::new(track, scan_result)?))
+        }
     };
     let converter = YuvToRgb::new(format.matrix, format.full_range);
 
@@ -615,6 +661,19 @@ fn hash_track_inner(
             }
         }
         Codec::H264 => &track.samples,
+        Codec::Hevc => {
+            // Bilder, die ffmpeg nicht ausgibt (RASL nach CRA/BLA am Anfang, `pic_output_flag` 0), zählen nicht.
+            let mut all = track.samples.clone();
+            if let Some(scan) = &hevc_scan {
+                for (s, p) in all.iter_mut().zip(&scan.pics) {
+                    if !p.output {
+                        s.flags |= DISCARD;
+                    }
+                }
+            }
+            patched = all;
+            &patched
+        }
     };
     // Rang jedes behaltenen Pakets nach Zeitstempel = Nummer n seines Bildes in der Ausgabe
     // (Anzeigereihenfolge). Im Voll-Modus nur zur Kontrolle, im Überspring-Modus maßgeblich.
@@ -807,7 +866,7 @@ fn hash_track_inner(
             emit(frame, idx, &mut stats)?;
         }
     }
-    decoder.flush(&mut produced);
+    decoder.flush(&mut produced)?;
     for (frame, idx) in produced.drain(..) {
         emit(frame, idx, &mut stats)?;
     }

@@ -56,7 +56,7 @@ Alle Häufigkeitsangaben unten sind allgemeine Einschätzungen.
 | G | H.264 4:2:2 8/10 Bit, Grau | Decoder und RGB bitgleich [gemessen] | S | gering | gering bis mittel (XAVC/AVC-Intra in Sendeanstalten) | Etappe 2 |
 | H | H.264 4:2:0 10 Bit (Hi10P) | Decoder bitgleich; RGB braucht den allgemeinen swscale-Pfad | M | mittel | mittel (Anime-Rips in MKV) | Etappe 4 |
 | I | 4:4:4 (H.264 High 4:4:4) | rust_h264 kann es nicht | L | hoch | sehr selten | nein |
-| J | HEVC | rust_h265 173/188 bitgleich, WASM läuft und ist gemessen (Etappe 5 Stufe A, 2026-12-16: 1,4e8 bis 4,3e8 Fuel je Bild) | L | mittel bis hoch | mittel (neuere MKV-Rips, 10 Bit) | Etappe 5 (später) |
+| J | HEVC | **Stufe B gebaut (2026-12-16):** MP4/MKV, Main/Main10 4:2:0, bitgleich auf 18 Clips, großen Clips und zwei Langläufen (500 s, 8 Bit 1080p und 10 Bit 720p, nativ und WASM); FATE-Vektoren: 139 bitgleich, 49 benannt abgelehnt, 0 stumm falsch. WASM 3,3e9 (8 Bit 1080p) bzw. 2,0e9 (10 Bit 720p) Fuel je Sekunde Film im Überspring-Modus | L | mittel | mittel (neuere MKV-Rips, 10 Bit) | Etappe 5 (Stufe B fertig, Bestandsnachweis offen) |
 | K | MPEG-4 ASP, VP9, AV1, VP8, MPEG-2 außerhalb MXF | Crates vorhanden, Reife unterschiedlich | je M–L | verschieden | gering bis mittel | MPEG-2 in MKV/TS nach Etappe 1 billig; Rest später/nein |
 | L | Weitere Container (fMP4, TS, AVI, gleiche PTS) | abgelehnt mit Namen | je M | mittel | gering bis mittel | nach Bedarf |
 
@@ -385,7 +385,7 @@ Risiko eines anderen libm; deshalb nicht verwendet. Der Pfad ist bitgleich auch 
   - Eigene Prüfungen für Bildzahl und Ausgabelogik.
 - Aufwand **L (3 bis 4 Wochen)**. Risiko mittel bis hoch, wegen der Bildzahl-Abweichungen (falsche Zahl heißt
   falsches *n*) und des ungemessenen WASM-Tempos.
-- Empfehlung: **später** (Etappe 5), erst wenn MKV-HEVC beim Nutzer belegt ist.
+- Empfehlung: Stufe B ist gebaut (Abschnitt 13, Stufe B); ob HEVC im Bestand vorkommt, ist weiter nicht belegt.
 
 ## 8. Weitere Codecs und Container (nur gelesen und recherchiert)
 
@@ -443,7 +443,7 @@ diese Reihenfolge nicht.
 | Ohne DefaultDuration | `unsupported:no_default_duration` | Code | ffprobes `r_frame_rate`-Schätzung nachbauen: M, eher ablehnen lassen |
 | Zeitversatz (Start 5 s) | gleich | `offset5.mkv` [gemessen] | – |
 | Negative oder ungeordnete Zeitstempel, gleiche PTS | ungeordnete erlaubt (Sortierung nach PTS), gleiche abgelehnt | Code, Test `jitter.mp4` | siehe Abschnitt 11 |
-| Codecs in MKV | nur `V_MPEG4/ISO/AVC` | Code | MPEG-2 nach Etappe 1, HEVC Etappe 5 |
+| Codecs in MKV | nur `V_MPEG4/ISO/AVC` | Code | MPEG-2 nach Etappe 1, HEVC seit Etappe 5 Stufe B |
 
 Häufigkeit der Codecs in MKV allgemein (Einschätzung, **für den Bestand des Nutzers unbekannt**):
 - H.264 8 Bit 4:2:0 dominiert, darunter auch interlaced und fake-interlaced bei TV- und Blu-ray-Quellen;
@@ -706,6 +706,7 @@ nur Teil k ablehnen; **ahornblatt muss alles verwerfen, sobald ein Teil ablehnt.
 - Voraussetzung: Etappe 4 (wegen Main10) und ein Nachweis, dass HEVC im Bestand vorkommt.
 - Vorher: WASM-Tempo von `rust_h265` auf 1080p messen; die 15 FATE-Abweichungen klären, besonders die Bildzahl.
 - Abnahme: bitgleich auf einem HEVC-8-Bit- und einem HEVC-10-Bit-MKV (je 10 min), FATE-Liste ohne neue Abweichung.
+- Stand Stufe B (2026-12-16): erfüllt mit Läufen von 507 s (8 Bit 1080p) und 500 s (10 Bit 720p) statt 10 min; FATE ohne stumme Abweichung.
 
 #### Etappe 5, Stufe A: Machbarkeit und Fundament (2026-12-16)
 
@@ -808,7 +809,7 @@ Tempo etwa 1,0- bis 1,8-mal H.264. Voraussetzung unverändert: Nachweis, dass HE
 belegt"). Davor, ohne Aufwand für die Pipeline, lohnt ein Tag Fehlersuche an `TSKIP_A_MS_2` und `ENTP_A/B`: bleibt das aus, ist Ablehnung
 bei `transform_skip_enabled_flag`/Slice-Header-Erweiterung nötig (x265 `tskip` ist aber nur bei 4x4 und bitgleich getestet).
 
-**8. Plan Stufe B (nicht gebaut), je 1 bis 3 Tage.**
+**8. Plan Stufe B (gebaut, Ergebnis im Abschnitt „Stufe B“ unten), je 1 bis 3 Tage.**
 
 1. *Demux.* MP4: `stsd` `hvc1`/`hev1` (und `hvc1`-Varianten wie `dvh1` ablehnen), `hvcC`: `lengthSizeMinusOne`, Arrays VPS/SPS/PPS
    (`parse_hvcc` des Crates liest Längenpräfix-NALs; Parametersätze aus `hvcC` vor dem ersten Paket einspeisen; bei `hev1` auch in-band).
@@ -834,6 +835,88 @@ bei `transform_skip_enabled_flag`/Slice-Header-Erweiterung nötig (x265 `tskip` 
 
 **Nicht geprüft (Stufe A):** echte HEVC-Filme in Spielfilmlänge; Dolby-Vision-Profile und HDR10+ (Aufbau über SEI/RPU); `hvcC`
 mit mehreren Parametersatz-Arrays oder fehlenden Arrays; MP4-Edit-Listen mit HEVC; Tiles außer den FATE-Vektoren; Soundness der `unsafe`-Tabellen.
+
+#### Etappe 5, Stufe B: HEVC in der WASM-Videokette (2026-12-16)
+
+Gebaut: `crates/oxiframe-video/src/hevc.rs` (hvcC, SPS/PPS-Leser, Stromprüfung, Dekoder-Adapter), Demux (MP4 `hvc1`/`hev1`, Matroska `V_MPEGH/ISO/HEVC`),
+`rust_h265` als reguläre Abhängigkeit (nie `with_threads`, `with_limits` 4096x2304 und 512 MB, `with_display_order`). Ziel unverändert: bitgleich zu
+`oxiframe hash` (ffmpeg 8.1.2, `-cpuflags 0`) oder benannte Ablehnung, nie stumm andere Hashes.
+
+**Zugelassen:** Main/Main10 (Profil 1 bis 3), 4:2:0, Luma- gleich Chroma-Tiefe 8 oder 10, CTB 32 und 64, Größe bis 4096x2304 (nach `conformance_window`), Tiles (nur FATE-Vektoren), WPP, mehrere Slices, B-Pyramide, offene GOPs, CRA/BLA/IDR, RASL/RADL, TSA/STSA, VFR, Startzeit ungleich 0, Container-Beschnitt (`clap`), Drehung (`tkhd`, nur 8 Bit wie bei H.264).
+
+**Abgelehnt (feste Namen):** `unsupported:pix_fmt` (4:2:2, 4:4:4, Grau), `bit_depth` (nicht 8/10, ungleiche Tiefen), `hevc_profile` (RExt, SCC, Mehrschicht-Profile),
+`hevc_ctb16` (der Dekoder rechnet SAO und Deblocking bei CTB 16 nicht bitgleich), `hevc_layers` (`nuh_layer_id > 0`, `lhvC`, MV-HEVC), `hevc_eos` (EOS/EOB mitten im Strom),
+`hevc_no_output_of_prior_pics` (Flag bei IDR/BLA nach dem ersten IRAP), `hevc_nal_type` (reservierte Typen), `hevc_sei47` (SEI „Display Orientation“),
+`hevc_slice_header_extension` (PPS mit `slice_segment_header_extension_present_flag`), `hevc_missing_reference` (siehe unten), `hevc_frame_count`, `hevc_decoder`
+(Dekoder meldet „nicht unterstützt“), `dolby_vision` (`dvcC`/`dvvC`/`dvwC`, Sampleentries `dvh1`, `dvhe` usw.), `start_time` (Matroska-HEVC, wenn die Startzeit
+von ffmpeg, die PTS des ersten Pakets, nicht dem kleinsten PTS entspricht, z. B. an einem CRA geschnittene Datei), `no_leading_irap`, `color_matrix`.
+Beschädigte `hvcC`/Parametersätze: `invalid:...`.
+
+**Entscheidungen.**
+
+- *Farbe:* ffmpeg nimmt bei HEVC Bereich und Matrix **nur aus der VUI** (gemessen: `colr`/Matroska-Colour werden ignoriert; ohne VUI: begrenzt, Matrix unbestimmt = BT.601).
+  Anders als bei H.264. Der erste Entwurf nach H.264-Vorbild lieferte falsche Hashes, der Test `colour_comes_from_vui_not_container` hält das fest.
+- *Zeit:* je Bild aus der sortierten PTS-Folge der Pakete wie bei H.264. Die Zuordnung Dekoder-Bild zu Paket läuft über die POC (der Dekoder gibt keine Metadaten je Bild).
+- *Bildzahl-Prüfung:* ein NAL-Scan (`hevc::scan`) liest alle Slice-Köpfe (erste Slices) und rechnet POC (8.3.1), ffmpegs RASL-Regel (`max_ra`) und `pic_output_flag` nach
+  und kennt so die erwartete Ausgabe je Paket. Der Dekoder-Lauf registriert je Paket die erwartete POC; eine Ausgabe ohne erwartetes Bild oder ein am Ende fehlendes Bild
+  ergibt `unsupported:hevc_frame_count`. Das fängt: Ausgabe verworfener RASL, nicht ausgegebene Bilder, falsche `pic_output_flag`-Behandlung, Verlust von Bildern im Dekoder.
+- *Fehlende Referenzen (neu in Stufe B):* ffmpeg verwirft ein Bild, dessen Referenzmenge ein fehlendes Bild nennt (auch bei „foll“-Einträgen, außer IRAP); `rust_h265`
+  erzeugt ein graues Ersatzbild und gibt ein Bild mit anderen Pixeln aus. Das war die Ursache von `ENTP_A/B_LG_2` und `TSKIP_A_MS_2` (Stufe A hatte Slice-Header-Erweiterung
+  und Transform-Skip vermutet; beides war falsch: die ENTP-Spur hat kein `slice_segment_header_extension`, TSKIP ist ein Referenzfehler) sowie von `NUT_A_ericsson_*`
+  und `RPS_D_ericsson_*`. Der Scan führt dazu die Referenzmenge mit (kurz- und langzeit, 7.3.6.1, Ableitung 7-61/7-62) und lehnt ab; zusätzlich zählt der Dekoder erzeugte
+  Ersatzbilder (`generated_reference_count`, kleine Änderung in `third_party/rust_h265`, siehe `ORIGIN.md`). Die Regel zur Header-Erweiterung bleibt als Vorsichtsregel
+  (lehnt auch gültige Ströme wie `WPP_*_ericsson` und `EXT_A_ericsson_4` ab; ohne Befund, dass sie nötig ist). **TSKIP braucht keine eigene Regel.**
+- *Überspringen:* Pakete vom Typ `*_N` (gerade Typen unter 16) in der höchsten zeitlichen Schicht werden nicht dekodiert (nur die Parametersätze weiter gespeist),
+  aber als Bild gezählt. Das ist bitgleich gemessen (alle Fälle unten); andere Pakete werden voll dekodiert. Stehen keine solchen Pakete im Strom, ist „Überspringen“ eine Volldekodierung (erlaubt, offen dokumentiert).
+- *Teile:* Grenzen an IRAP-Paketen laut Scan. Bei einem CRA mitten im Strom beginnt der Vorlauf am vorigen IRAP (die RASL-Bilder des CRA brauchen Bilder davor; die Bilder des
+  Vorlaufs werden verworfen). IDR und BLA brauchen keinen Vorlauf. Der POC-Offset der Sequenz wird aus dem Scan gesetzt; Parametersätze, die im Strom vor dem Teilstart standen,
+  werden vor dem Start eingespeist. **Wegen offener GOPs liegen Bilder eines Teils zwischen denen des Nachbarteils** (Rang nach PTS, Grenze nach Dekodierreihenfolge): die Teillisten
+  müssen nach Bildnummer (`frame`) zusammengeführt werden, nicht nur aneinandergehängt. `scripts/wasmrun` und die Tests tun das.
+- *Crop/Drehung:* `conformance_window` immer (1088 auf 1080 bitgleich), VUI-`default_display_window` nie (wie ffmpeg). Container-Beschnitt und Drehung wie bei H.264;
+  SEI 47 abgelehnt, 10 Bit mit Drehung abgelehnt (`unsupported:rotation`).
+
+**Messwerte (bitgleich zu `oxiframe hash`, je Fall voll, `--skip`, Teile).**
+
+| Fall | Ergebnis |
+|---|---|
+| 18 Clips aus `hevc_bitexact.rs` (8/10 Bit, B-Pyramide, Slices, Tiles, WPP, TSKIP, CRA, offene GOP, …), MP4 und MKV, 1 und 0,04 Sekunden je Hash | bitgleich (voll, skip, 3 und 5 Teile) |
+| 1080p/720p, 8/10 Bit, mehrere Slices und B-Pyramide (`bbb1080_m8/m10`, `bbb720_m8/m10`, `bbb1080_slices_pyr`), 10 Bit offene GOP | bitgleich (voll, skip, 4 Teile) |
+| CRA-Start (RASL verworfen), CRA-Schnitt MP4, Szenenwechsel, Full Range, BT.709, BT.2020 (nur VUI), VFR, Startzeit ungleich 0, Beschnitt 1088 auf 1080 und `clap`, Drehung 90/180/270 | bitgleich |
+| Matroska-Header-Stripping, Parametersätze nur im Strom (`hev1`) | bitgleich |
+| FATE-Vektoren (189 Dateien als Matroska mit POC-PTS, voll, skip, 4 Teile) | 139 bitgleich, 49 benannt abgelehnt, **0 stumme Abweichungen** (Stufe A: 15) |
+| Langlauf 8 Bit: 1080p, 507 s, 508 Hashes (sph 1), x265 `veryfast`, Keyframe alle 96 Bilder | nativ voll, skip und 16 Teile bitgleich |
+| Langlauf 10 Bit: 720p, 500 s, 500 Hashes | nativ voll, skip und 16 Teile bitgleich |
+
+Die Langläufe sind knapp unter 10 Minuten (507 und 500 s); ein 10-Bit-1080p-Langlauf wurde nicht erzeugt (nur 10-Bit-1080p als Kurzclip, bitgleich).
+
+Nativ (`oxiframe-video`, eine Zeile JSON): 8 Bit 1080p voll 179 s, skip 103 s (Maximum RSS 73/76 MB); 10 Bit 720p voll 120 s, skip 65 s (RSS 52/51 MB). CLI (`oxiframe hash`): 60 s und 33 s.
+
+WASM (wasmtime, `scripts/wasmrun`, Fuel exakt, Speichergrenze 256 MiB, alle Läufe **BITGLEICH**):
+
+| Lauf | Fuel gesamt | größter Aufruf | CPU | Wand | RSS-Spitze | Modulspeicher |
+|---|---|---|---|---|---|---|
+| 8 Bit 1080p skip, 1 Teil | 1,69e12 | 1,69e12 | 170 s | 170 s | 150 MiB | 71,7 MiB |
+| 8 Bit 1080p skip, 16 Teile, 1 Thread | 1,75e12 | 1,33e11 | 178 s | 178 s | 148 MiB | 74,6 MiB |
+| 8 Bit 1080p skip, 16 Teile, 2 Threads | 1,75e12 | 1,33e11 | 184 s | 92 s | 214 MiB | 74,6 MiB |
+| 8 Bit 1080p skip, 16 Teile, 4 Threads | 1,75e12 | 1,33e11 | 191 s | 52 s | 344 MiB | 74,6 MiB |
+| 8 Bit 1080p voll, 16 Teile, 4 Threads | 3,14e12 | 2,37e11 | 343 s | 93 s | 347 MiB | 74,8 MiB |
+| 10 Bit 720p skip, 1 Teil | 9,77e11 | 9,77e11 | 99 s | 99 s | 131 MiB | 52,1 MiB |
+| 10 Bit 720p skip, 16 Teile, 1/2/4 Threads | 1,05e12 | 7,24e10 | 107/110/117 s | 107/57/31 s | 131/179/274 MiB | 52,2 MiB |
+| 10 Bit 720p voll, 16 Teile, 4 Threads | 1,85e12 | 1,30e11 | 207 s | 55 s | 274 MiB | 52,6 MiB |
+
+Der Aufschlag für 16 Teile liegt bei 3,8 % (8 Bit) und 7 % (10 Bit) Fuel (Vorlauf am vorigen IRAP, `moov`/Scan je Aufruf). Die Maschine hatte Fremdlast; Fuel ist die verlässliche Größe.
+
+**Hochrechnung 2 Stunden (7200 s, gleiche Bitrate, lineare Skalierung):** skip 1080p 8 Bit etwa 2,4e13 Fuel, etwa 41 min CPU (4 Threads: etwa 12 min Wand);
+skip 720p 10 Bit etwa 1,4e13 Fuel, etwa 24 min CPU. Volldekodierung etwa 4,5e13 (1080p 8 Bit) und 2,7e13 (720p 10 Bit). Ein Teil ist je nach Zahl der IRAP-Pakete
+etwa 1/16 der Datei; bei einem Fuel-Limit von 2e11 je Aufruf braucht eine 2-h-Datei 1080p im Überspring-Modus rund 120 Teile.
+Die Teile folgen den IRAP-Paketen; bei x265-Standard (Keyframe-Abstand 250) sind es weniger Teile als bei 96 und die Grenzen lassen sich nicht frei wählen.
+
+**Fuzz/Robustheit:** `crates/oxiframe-video/tests/hevc_fuzz.rs` (Parser auf Zufall und Mutationen von `hvcC`/SPS/PPS, zwei Clips mit Bitflips, Abschneiden, Doppeln durch Scan,
+voll, skip und Teil; `HEVC_FUZZ=<n>`): keine Panik, Zeit- und Pufferschranken eingehalten. Ablehnungstests mit festen Namen: `rejections_have_fixed_names`, `format_rejections`, `broken_hvcc_is_named`.
+
+**Nicht geprüft:** echte Rips in Spielfilmlänge (nur x265-Clips und die FATE-Vektoren); Dolby Vision nur über Boxen/Sampleentries abgelehnt (Matroska `BlockAdditionMapping` nicht
+geprüft; ein DV-Strom mit gewöhnlichem `hvc1`-Eintrag, aber RPU-NALs vom Typ 62, wird als `hevc_nal_type` abgelehnt, nicht an der Basisschicht gehasht); HDR10+;
+Soundness der `unsafe`-Tabellen in `rust_h265`; 10-Bit-1080p als Langlauf; MP4-Edit-Listen mit HEVC außer dem CRA-Schnitt; Matroska-Spuren mit mehreren Parametersatz-Arrays.
 
 Nicht empfohlen (derzeit): 4:4:4, ProRes/DNxHD, VP8, MPEG-4 ASP/AVI, VP9/AV1. Neu prüfen, wenn eine
 Bestandszählung sie zeigt.

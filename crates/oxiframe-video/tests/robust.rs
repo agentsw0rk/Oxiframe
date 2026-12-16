@@ -211,14 +211,14 @@ fn unsupported_formats_are_named() {
         (
             "hevc.mp4",
             "96x64",
-            vec!["-c:v", "libx265", "-pix_fmt", "yuv420p"],
-            "unsupported:codec",
+            vec!["-c:v", "libx265", "-pix_fmt", "yuv444p"],
+            "unsupported:pix_fmt",
         ),
         (
             "hevc.mkv",
             "96x64",
-            vec!["-c:v", "libx265", "-pix_fmt", "yuv420p"],
-            "unsupported:codec",
+            vec!["-c:v", "libx265", "-pix_fmt", "yuv444p"],
+            "unsupported:pix_fmt",
         ),
         (
             "mpeg4.mp4",

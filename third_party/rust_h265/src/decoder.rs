@@ -872,6 +872,8 @@ pub struct Decoder {
     /// Errors from the slice data of pictures decoded on their own threads,
     /// returned by later calls to `decode_nal`.
     deferred_errors: std::collections::VecDeque<DecodeError>,
+    // oxiframe: Zahl der Ersatzbilder für fehlende Referenzen (siehe `generated_reference_count`).
+    generated_refs: u64,
     next_picture_id: u64,
     /// Frame threading: the threads pictures decode on (created with the
     /// first picture).
@@ -1271,6 +1273,13 @@ impl Decoder {
     pub fn with_threads(mut self, threads: usize) -> Self {
         self.threads = threads.max(1);
         self
+    }
+
+    /// oxiframe: number of stand-in pictures generated so far for references
+    /// missing from the DPB (spec 8.3.3). Non-zero means the stream lost or
+    /// never had a reference picture: ffmpeg handles that differently.
+    pub fn generated_reference_count(&self) -> u64 {
+        self.generated_refs
     }
 
     /// Next frame released for display, in display-order mode (see
@@ -1793,12 +1802,12 @@ impl Decoder {
                     }
                 }
             }
-            Self::generate_missing_refs(
+            self.generated_refs += Self::generate_missing_refs(
                 &self.current_rps,
                 &mut self.dpb,
                 &mut self.zscan_cache,
                 sps,
-            );
+            ) as u64;
 
             // Populate `tab_tile_id` on the fresh picture state so intra
             // availability checks can see it.
@@ -2261,7 +2270,7 @@ impl Decoder {
         dpb: &mut DecodedPictureBuffer,
         zscan_cache: &mut Option<(ZscanKey, Arc<Vec<i32>>)>,
         sps: &Sps,
-    ) {
+    ) -> usize {
         let mut missing: Vec<(i32, PictureReferenceStatus)> = Vec::new();
         for &poc in rps.st_curr_before.iter().chain(&rps.st_curr_after) {
             if dpb.find_st_ref(poc).is_none() {
@@ -2280,6 +2289,7 @@ impl Decoder {
         // A POC named twice (a damaged RPS) is generated once.
         missing.sort_unstable_by_key(|&(poc, _)| poc);
         missing.dedup_by_key(|&mut (poc, _)| poc);
+        let generated = missing.len();
         for (poc, status) in missing {
             let zscan = zscan_table(zscan_cache, sps);
             let mut state = new_picture_state(sps, zscan);
@@ -2292,6 +2302,7 @@ impl Decoder {
         // At most 16 references plus 15 stand-ins, and the pictures not yet
         // output or still decoding on their threads.
         debug_assert!(dpb.len() <= 64, "DPB holds {} pictures", dpb.len());
+        generated
     }
 
     /// Phase 3d-1: compute a picture's POC from `prev_tid0_poc`, the

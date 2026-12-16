@@ -38,6 +38,8 @@ pub struct ContainerColor {
 pub enum Codec {
     H264,
     Mpeg2,
+    /// HEVC (Main/Main 10, 4:2:0); `Track::avcc` trägt den `hvcC`.
+    Hevc,
 }
 
 /// Der gewählte Videostrom (erster Videostrom der Datei, wie `-map 0:v:0`).
@@ -47,7 +49,7 @@ pub struct Track {
     pub container: &'static str,
     /// Bildcodec; bestimmt den Dekoder der Pipeline.
     pub codec: Codec,
-    /// `avcC` (AVCDecoderConfigurationRecord); nur bei H.264, bei MPEG-2 leer.
+    /// `avcC` (AVCDecoderConfigurationRecord) bei H.264, `hvcC` bei HEVC; bei MPEG-2 leer.
     pub avcc: Vec<u8>,
     /// Zeitbasis als gekürzter Bruch (Zähler, Nenner), wie ffmpegs `time_base` des Stroms.
     pub time_base: Rational,

@@ -333,6 +333,7 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
     let t = video.ok_or_else(|| VideoError::unsupported("no_video", "kein Videostrom"))?;
     let codec = match t.codec.as_str() {
         "V_MPEG4/ISO/AVC" => Codec::H264,
+        "V_MPEGH/ISO/HEVC" => Codec::Hevc,
         "V_MPEG2" => Codec::Mpeg2,
         other => return Err(VideoError::unsupported("codec", other)),
     };
@@ -378,6 +379,9 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
         Codec::H264 => t
             .private
             .ok_or_else(|| VideoError::invalid("CodecPrivate (avcC) fehlt"))?,
+        Codec::Hevc => t
+            .private
+            .ok_or_else(|| VideoError::invalid("CodecPrivate (hvcC) fehlt"))?,
         Codec::Mpeg2 => Vec::new(),
     };
     let default_duration = t
@@ -412,8 +416,8 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
         avcc,
         time_base,
         avg_frame_rate: avg,
-        // matroskadec setzt r_frame_rate = avg_frame_rate (außer HEVC).
-        r_frame_rate: avg,
+        // matroskadec setzt r_frame_rate = avg_frame_rate (außer HEVC: dort schätzt ffprobe ihn selbst, also unbekannt).
+        r_frame_rate: if codec == Codec::Hevc { None } else { avg },
         color: t.color,
         dims: Some((
             u32::try_from(t.width).unwrap_or(0),

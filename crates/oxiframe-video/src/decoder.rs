@@ -51,8 +51,9 @@ pub trait PacketDecoder {
         out: &mut Output,
     ) -> Result<bool, VideoError>;
 
-    /// Ende des Stroms: zurückgehaltene Bilder ausgeben.
-    fn flush(&mut self, out: &mut Output);
+    /// Ende des Stroms: zurückgehaltene Bilder ausgeben. `Err`: die Ausgabe passt nicht zu dem, was die Kette
+    /// erwartet (HEVC: Bildzahlprüfung).
+    fn flush(&mut self, out: &mut Output) -> Result<(), VideoError>;
 
     /// Paketbereich `[start, ende)` von Teil `k` von `parts` (Päckchen): Gruppen aufeinanderfolgender
     /// Keyframes. Pakete vor `start`, die der Dekoder als Vorlauf braucht, liegen in `[warmup, start)`
@@ -270,13 +271,14 @@ impl PacketDecoder for H264Decoder {
         Ok(fed_slice)
     }
 
-    fn flush(&mut self, out: &mut Output) {
+    fn flush(&mut self, out: &mut Output) -> Result<(), VideoError> {
         out.extend(
             self.decoder
                 .flush_with_meta()
                 .into_iter()
                 .map(|(f, m)| (to_decoded(f), m)),
         );
+        Ok(())
     }
 
     fn part_range(
@@ -329,7 +331,7 @@ impl PacketDecoder for H264Decoder {
 /// Liest `out.len()` Bytes ab Stelle `pos` des Pakets, wie der Dekoder es sieht: `prefix` (Matroska-
 /// Header-Stripping), danach die gespeicherten Bytes ab `sample.offset`. Der Aufrufer bleibt innerhalb
 /// von `prefix.len() + sample.size`.
-fn read_virtual(
+pub(crate) fn read_virtual(
     src: &dyn ByteSource,
     prefix: &[u8],
     sample: &Sample,
