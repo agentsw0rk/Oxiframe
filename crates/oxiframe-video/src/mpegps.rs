@@ -3,18 +3,19 @@
 //! entsteht die Pakettabelle (Zugriffseinheiten im Elementarstrom, [`crate::pes`]). Videostrom ist der
 //! erste (`-map 0:v:0`), also die erste PES mit Stream-ID `0xE0..=0xEF`.
 //!
-//! Abgelehnt (`unsupported:`): Dateien über [`crate::pes::MAX_SCAN`] (der Zeitindex braucht einen Durchlauf
+//! Abgelehnt (`unsupported:`): Dateien über [`crate::pes::MAX_SCAN`] ohne gespeicherten Index ([`crate::index`]; der Zeitindex braucht einen Durchlauf
 //! über die ganze Datei), MPEG-1-Systemströme, verschlüsselte PES, PES ohne Länge, Bilder ohne eigenen
 //! Zeitstempel, ungleichmäßige Zeiten, Halbbilder (siehe `pes.rs`). Defekte Struktur: `invalid:`.
 
 use crate::VideoError;
 use crate::demux::Track;
-use crate::pes::{EsMap, Extent, MAX_SCAN, MapKind, PesEntry, StartScanner, build_track};
+use crate::pes::{
+    EsMap, Extent, MAX_PES, MAX_SCAN, MapKind, NO_TS, Scan, StartScanner, scan as pes_scan,
+    track_from_scan,
+};
 use crate::source::ByteSource;
 
 const WINDOW: usize = 1 << 20;
-/// Mehr PES je Videostrom, als in `MAX_SCAN` Bytes passen, gibt es nicht; harte Grenze gegen Unsinn.
-const MAX_PES: usize = 4_000_000;
 
 /// Beginnt die Quelle mit einem Pack-Header (`00 00 01 BA`)?
 pub fn probe(src: &dyn ByteSource) -> Result<bool, VideoError> {
@@ -92,20 +93,30 @@ pub fn pes_times(flags: u8, hdr: &[u8]) -> Result<(Option<i64>, Option<i64>), Vi
     }
 }
 
+/// Spur der Datei; Dateien über [`MAX_SCAN`] werden abgelehnt (siehe [`open_with`]).
 pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
+    open_with(src, MAX_SCAN)
+}
+
+/// Wie [`open`] mit eigener Größengrenze für den Durchlauf.
+pub fn open_with(src: &dyn ByteSource, limit: u64) -> Result<Track, VideoError> {
+    Ok(track_from_scan(scan(src, limit)?, None)?.0)
+}
+
+/// Der Durchlauf über die Datei (Rohdaten des Zeitindex, ohne Pakettabelle).
+pub fn scan(src: &dyn ByteSource, limit: u64) -> Result<Scan, VideoError> {
     let len = src.len();
-    if len > MAX_SCAN {
+    if len > limit {
         return Err(VideoError::unsupported(
             "scan_size",
             &format!(
-                "{len} Bytes: der Zeitindex braucht einen Durchlauf über die ganze Datei (Grenze {MAX_SCAN})"
+                "{len} Bytes: der Zeitindex braucht einen Durchlauf über die ganze Datei (Grenze {limit}); mit gespeichertem Index (`oxiframe-video index`) entfällt die Grenze"
             ),
         ));
     }
     let mut w = Window::new(src);
     let mut scanner = StartScanner::default();
     let mut extents: Vec<Extent> = Vec::new();
-    let mut pes: Vec<PesEntry> = Vec::new();
     let mut video_id: Option<u8> = None;
     let mut pos = 0u64;
     while pos < len {
@@ -182,15 +193,16 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
                     if file + payload as u64 > len {
                         return Err(VideoError::invalid("MPEG-PS: abgeschnitten"));
                     }
-                    if pes.len() >= MAX_PES {
+                    if extents.len() >= MAX_PES {
                         return Err(VideoError::unsupported("too_many_packets", ""));
                     }
                     let virt = scanner.position();
-                    pes.push(PesEntry { virt, pts, dts });
                     extents.push(Extent {
                         virt,
                         file,
-                        skip: 0,
+                        skip: (9 + hdr_len) as u32,
+                        pts: pts.unwrap_or(NO_TS),
+                        dts: dts.unwrap_or(NO_TS),
                     });
                     let mut at = file;
                     let end = file + payload as u64;
@@ -220,6 +232,7 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
         kind: MapKind::Contiguous,
         extents,
         total: scanner.position(),
+        verify: false,
     };
-    build_track(src, "mpegps", map, &pes, &scanner.events)
+    pes_scan(src, "mpegps", map, &scanner.events)
 }

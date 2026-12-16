@@ -377,11 +377,46 @@ pub fn hash_track(
     track: &Track,
     options: &Options,
 ) -> Result<Report, VideoError> {
+    hash_track_inner(src, track, options).map_err(index_error)
+}
+
+/// Hasht mit gespeichertem Index ([`crate::index`]) statt des Durchlaufs über die Datei: keine
+/// Größengrenze, nur die Bytes der eigenen Teile werden gelesen. Ein Index, der nicht zur Datei passt,
+/// ist `invalid:index_mismatch` (nie ein anderer Hash).
+pub fn hash_video_indexed(
+    src: &dyn ByteSource,
+    index: &[u8],
+    options: &Options,
+) -> Result<Report, VideoError> {
+    let sph = options.seconds_per_hash;
+    if !sph.is_finite() || sph < 0.0 {
+        return Err(VideoError::invalid("Sekunden pro Hash müssen >= 0 sein"));
+    }
+    let track = crate::index::open(src, index)?;
+    hash_track(src, &track, options)
+}
+
+/// Fehler der Quelle, die von einem nicht passenden Index kommen, werden `invalid:index_mismatch`.
+fn index_error(e: VideoError) -> VideoError {
+    match e {
+        VideoError::Io(m) if m.contains(crate::pes::INDEX_MISMATCH) => {
+            let detail = m.split_once(": ").map_or("", |(_, d)| d);
+            VideoError::Invalid(format!("index_mismatch ({detail})"))
+        }
+        e => e,
+    }
+}
+
+fn hash_track_inner(
+    src: &dyn ByteSource,
+    track: &Track,
+    options: &Options,
+) -> Result<Report, VideoError> {
     // MPEG-PS/TS: die Pakete liegen im Elementarstrom, nicht in der Datei.
     let mapped;
     let src: &dyn ByteSource = match &track.es_map {
         Some(map) => {
-            mapped = crate::pes::MappedSource { inner: src, map };
+            mapped = crate::pes::MappedSource::new(src, map);
             &mapped
         }
         None => src,
@@ -427,7 +462,10 @@ pub fn hash_track(
             plan_geometry(&mut format, track.crop, transform)?;
             (format, Box::new(decoder))
         }
-        Codec::Mpeg2 => (check_mpeg2(src, track)?, Box::new(Mpeg2Decoder::new())),
+        Codec::Mpeg2 => (
+            check_mpeg2(src, track)?,
+            Box::new(Mpeg2Decoder::new().with_start_checks(track.resolved)),
+        ),
     };
     let converter = YuvToRgb::new(format.matrix, format.full_range);
 
@@ -435,6 +473,7 @@ pub fn hash_track(
     // zählen nicht zur Ausgabe; wie bei MP4-Edit-Lists kennzeichnet `DISCARD` sie.
     let patched: Vec<demux::Sample>;
     let samples: &[demux::Sample] = match track.codec {
+        Codec::Mpeg2 if track.resolved => &track.samples,
         Codec::Mpeg2 => {
             let drops = mpeg2::leading_drops(src, &track.samples)?;
             if drops.is_empty() {

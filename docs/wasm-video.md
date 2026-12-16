@@ -50,6 +50,8 @@ wird erkannt; unbekannte Felder sind ein Fehler.
 | `… ,"part":0,"parts":8` | nur Teil 0 von 8 (Päckchen) |
 | `… ,"stats":true` | `{"frames":[…],"stats":{…}}` (Pakete, dekodiert, N, Bildrate) |
 | `{"op":"hash_video_bytes","data":"<Base64>",…}` | Ersatzweg: ganze Datei in der Anfrage, ohne Importe nutzbar |
+| `{"op":"index"}` | nur MPEG-PS/TS: ein Durchlauf über die ganze Datei, Antwort `ok` = gespeicherter Index (Text, Base64; Abschnitt 10.3) |
+| `{"op":"hash_video",…,"index":"<Base64>"}` | MPEG-PS/TS mit gespeichertem Index: kein Durchlauf, keine Größengrenze, nur die Bytes der eigenen Teile |
 
 `ok` enthält die Liste wie `oxiframe hash`: `[{"frame":0,"seconds":0.0,"quality":…,"hash":"…","run":1},…]`.
 Fehlertexte: `unsupported:<grund> (<detail>)`, `invalid:…` (kaputte oder abgeschnittene Datei),
@@ -388,7 +390,9 @@ VIDEO_FUZZ=2000 cargo test --release -p oxiframe-video --test robust mutated   #
 cargo test --release -p oxiframe-video --test mxf_synth --test mxf_ffmpeg --test mxf_fuzz   # MXF-Demuxer; MXF_FUZZ=3000 für mehr Kopien
 OXIFRAME_MXF_CLIPS=/work/study/formats/clips cargo test --release -p oxiframe-video --test mxf_ffmpeg big_clips -- --nocapture   # alle *.mxf gegen ffprobe
 cargo build --release -p oxiframe-video-wasm --target wasm32-unknown-unknown
-oxiframe-video [--seconds-per-hash S] [--skip] [--part k/K] [--stats] film.mp4    # nativ, eine Zeile JSON
+oxiframe-video [--seconds-per-hash S] [--skip] [--part k/K] [--index film.idx] [--stats] film.mp4    # nativ, eine Zeile JSON
+oxiframe-video index film.vob > film.idx    # gespeicherter Index für PS/TS (Abschnitt 10.3)
+cargo test --release -p oxiframe-video --test mpeg_ps_ts_index    # Index: Gleichheit, Manipulationen, Fuzz (VIDEO_FUZZ=n)
 # WASM in wasmtime mit Fuel, Vergleich mit einer Referenz von `oxiframe hash`:
 oxiframe hash film.mov > ref.json
 (cd scripts/wasmrun && cargo build --release)
@@ -411,6 +415,7 @@ plus riesige Bildgröße im Sequenzkopf; `VIDEO_FUZZ=1500` lief mit 13 500 Pipel
   wie in `scripts/wasmrun/src/video.rs`.
 - Fuel-Budget je Aufruf auf das Päckchen abstimmen, also `parts` so wählen, dass ein Teil unter dem Limit bleibt
   (bei 1280×534 etwa 4·10⁹ Fuel je Sekunde Film im Überspring-Modus), und die Teile nacheinander aufrufen.
+- MPEG-PS/TS über 256 MiB: einmal `{"op":"index"}`, den Index speichern und jedem `hash_video` als `"index"` mitgeben (Abschnitt 10.3).
 - Speicherlimit mindestens 64 MiB (1280×534: 36 MiB; 1080p schätzungsweise 100 MiB).
 
 ## 9. MPEG-2 und XDCAM HD422 (Etappe 1b)
@@ -585,10 +590,11 @@ Nachher: alle Matrizen bitgleich (siehe `tests/video_start_time.rs`).
 `demux::open` erkennt den Programmstrom am Pack-Header `00 00 01 BA` am Dateianfang und den Transportstrom an `0x47` im Abstand 188
 (M2TS: 192 mit 4 Bytes Vorspann). Gelesen wird nur über `read_at`. **Der Zeitindex braucht einen Durchlauf über die ganze Datei**
 (ein Bild liegt nicht zusammenhängend in der Datei, und der Rang jedes Bilds hängt von allen vorigen ab); er läuft in jedem Aufruf, auch in
-jedem Teil. Deshalb werden **Dateien über 256 MiB (`pes::MAX_SCAN`) mit `unsupported:scan_size` abgelehnt.** Gemessen in WASM (Wasmtime-Fuel):
-rund 22 Fuel je Byte, also 5,7·10⁹ je Aufruf bei 256 MiB (zum Vergleich: größter Decoder-Aufruf 1,5·10¹⁰ bei 4 Teilen). Ein 2-h-Film (4 GB) und
-DVD-VOBs (bis 1 GiB) sind damit nicht freigegeben; dafür bräuchte ahornblatt einen gespeicherten Index (nicht gebaut). Speicher: eine
-`Extent` (24 Bytes) je PES, bei 256 MiB unter 3 MB.
+jedem Teil. Deshalb werden **Dateien über 256 MiB (`pes::MAX_SCAN`) ohne Index mit `unsupported:scan_size` abgelehnt; die Meldung weist auf
+den Index hin.** Gemessen in WASM (Wasmtime-Fuel): rund 22 Fuel je Byte, also 5,7·10⁹ je Aufruf bei 256 MiB (zum Vergleich: größter
+Decoder-Aufruf 1,5·10¹⁰ bei 4 Teilen). Für größere Dateien (2-h-Film 4 GB, DVD-VOBs bis 1 GiB) erzeugt ahornblatt **einmal einen
+gespeicherten Index** (`{"op":"index"}`, Abschnitt 10.3) und gibt ihn jedem Hash-Aufruf mit: dann gibt es weder Durchlauf noch Größengrenze.
+Speicher ohne Index: eine `Extent` (40 Bytes) je PES, bei 256 MiB unter 5 MB.
 
 Die Pakettabelle zeigt auf den **Elementarstrom** (`pes::EsMap`, `MappedSource`: PS zusammenhängende Nutzdaten je PES; TS Einsammeln der
 Nutzdaten der PID ab dem ersten Paket der PES). `Track::es_map` ist `None` für alle anderen Container.
@@ -603,7 +609,7 @@ Sequenzkopfs; ffmpeg schätzt sie sonst aus den Zeiten, darum das strenge Raster
 Startzeit **des gewählten Videostroms** ab (`correct_input_start_times`), nicht die der Datei: nachgebaut als `Track::time_shift` (erste PTS in
 Dekodierreihenfolge, über µs gerundet). Ohne diesen Abzug stimmten die Hashes, nicht aber die Gleitkommazeiten.
 
-Abgelehnt (`unsupported:`): `scan_size`, `pes_timestamps` (mehrere offene Zeitstempel, Zeitstempel hinter dem letzten Bild, zu weit vor dem
+Abgelehnt (`unsupported:`): `scan_size` (nur ohne Index), `pes_timestamps` (mehrere offene Zeitstempel, Zeitstempel hinter dem letzten Bild, zu weit vor dem
 Bildstartcode, DTS > PTS, erstes Bild ohne Zeitstempel), `irregular_timestamps` (Raster, auch PTS-Überlauf 2^33 mitten im Strom),
 `mpeg2_field_pictures` (Halbbild-Bilder: wie ffmpegs Parser Zeiten auf Halbbild-Paare verteilt, ist nicht belegt), `es_start` (Elementarstrom
 beginnt nicht an einem Sequenz-/GOP-/Bildkopf), `ps_mpeg1_system`, `ps_pes_length` (PES ohne Länge im PS), `ps_scrambled`/`ts_scrambled`,
@@ -620,7 +626,146 @@ ms-gerundeten Matroska-Zeiten (`irregular_timestamps`), MPEG-1-Systemstrom. WASM
 
 **Nicht belegt, deshalb abgelehnt oder ungeprüft:** echte DVD-VOBs und DVB-Mitschnitte (nur ffmpeg-Muxer getestet), Programmwechsel im Strom (abgelehnt),
 PTS-Überlauf (ffmpegs `wrap_correction` nicht nachgebaut; mit umgeschriebenen PTS: Ablehnung; mit dem ffmpeg-Muxer ließ sich kein Überlauf erzeugen),
-Halbbild-Pakete, 24000/1001 und 60000/1001, RFF/Pulldown (die Zeiten haben dann kein Raster: abgelehnt), Dateien über 256 MiB.
+Halbbild-Pakete, 24000/1001 und 60000/1001, RFF/Pulldown (die Zeiten haben dann kein Raster: abgelehnt). Dateien über 256 MiB gehen nur mit Index (10.3).
 
 Tests: `tests/video_mkv_mpeg2.rs`, `tests/video_mpeg_ps_ts.rs`; Robustheit `crates/oxiframe-video/tests/mpeg2_mkv_fuzz.rs` und `mpeg_ps_ts_fuzz.rs`
 (`VIDEO_FUZZ=400`: je Datei und Modus verstümmelte Kopien, 0 Paniken, langsamster Lauf 0,03 s).
+
+### 10.3 Gespeicherter Index für PS/TS: Dateien über 256 MiB (Stand 2026-12-16)
+
+**Idee.** Der Zeitindex von PS/TS (Paketgrenzen, PTS/DTS, Bildtypen, Startzeit) braucht einen Durchlauf über die ganze Datei. ahornblatt lässt ihn
+**einmal** erzeugen, speichert das Ergebnis und gibt es jedem Hash-Aufruf mit (voll, skip, `part k/K`, auch auf mehreren Instanzen oder Threads).
+Mit Index gibt es keinen Durchlauf und keine Größengrenze (`pes::MAX_SCAN` gilt nur noch ohne Index); ein Aufruf liest nur die Bytes seiner Teile.
+
+**Aufruf.**
+- WASM: `{"op":"index"}` (Datei über `host.read_at`) → `{"ok":"<Index als Text, Base64, eine Zeile>"}`; Hash-Aufrufe mit dem Zusatzfeld
+  `"index":"<derselbe Text>"` (`hash_video`, `hash_video_bytes`; nicht mit `"format":"mpeg2es"`). ABI v1 unverändert, nur eine Operation und ein Feld mehr.
+- CLI: `oxiframe-video index film.vob > film.idx`, dann `oxiframe-video --seconds-per-hash 1 [--skip] [--part k/K] --index film.idx film.vob`.
+- `scripts/wasmrun`: `video film.vob --make-index film.idx` und `video film.vob --index film.idx [--mode skip] [--parts 16] [--threads 4] --ref ref.json`.
+- MP4/MOV, Matroska und MXF: `{"op":"index"}` ist `unsupported:index_not_needed` (Abschnitt 10.4).
+
+**Format (Version 1, binär, `index.rs`).** Little Endian, `varint` = LEB128, `zz` = Zickzack für Vorzeichen. Als Text Base64 (so gespeichert und übergeben; die Binärform ist
+3/4 so groß).
+
+```text
+"OXVI" | version u16 | container u8 (1 PS, 2 TS) | 0 | Dateigröße u64 | Fingerabdruck u64 | Bildrate Zähler u32, Nenner u32
+nur TS: PID u16 | Paketlänge u16 (188/192) | Vorspann u8 (0/4)
+Länge des Elementarstroms | Zahl der PES | Zahl der Bilder              (varint)
+je PES : Byte (Bit 0 PTS, Bit 1 DTS, Bits 2..7 Kopf-Bytes, 63 = + varint) | Δ Elementarstrom | zz(Δ Datei − Δ Elementarstrom) | [zz(Δ PTS)] | [zz(PTS − DTS)]
+je Bild: Δ Anfang | Bildstartcode − Anfang | Byte (Bildtyp, GOP-Zustand, Startpunkt für Teile)
+Prüfsumme u64 (FNV-1a 64 mit SplitMix-Endstufe über alles davor)
+```
+
+Der Index enthält die **Rohdaten des Durchlaufs**, keine abgeleiteten Zeiten: Offset und Kopflänge jeder Video-PES im Elementarstrom und in der Datei mit ihren
+Zeitstempeln, die Bilder (Anfang der Zugriffseinheit, Bildstartcode, Typ, GOP-Zustand) und die Bildrate des Sequenzkopfs. Aus ihnen rechnet `index::open`
+die Pakettabelle mit **derselben Funktion wie der Durchlauf** (`pes::track_from_scan`: Anzeigereihenfolge, Raster, Startzeit, alle Ablehnungen); die am Anfang verworfenen
+B-Bilder ergeben sich daraus (`DISCARD`). Das einzige, was ein Durchlauf sonst aus den Bytes liest und der Index extra speichert, ist je Keyframe, ob das Paket
+mit Sequenzkopf und I-Bild beginnt (Teilgrenze; sonst liest jeder Aufruf alle Keyframes). Bei der Erzeugung prüft `index::create` den Index gegen den
+Durchlauf (gleiche Pakettabelle, gleiche `leading_drops`), sonst `unsupported:index_drops`. **Deterministisch:** gleiche Datei, gleiche Bytes (Test).
+
+**Abweichung vom Entwurf: keine Erzeugung in Abschnitten.** Ein Aufruf reicht: gemessen 21 Fuel je Byte (2,6·10¹⁰ bei 1,2 GB, hochgerechnet 9·10¹⁰ bei 4 GB,
+2·10¹¹ bei 9 GB), also weniger als ein Teil bei 16 Teilen im Voll-Modus (1,05·10¹¹ bei 16 min, 7,9·10¹¹ bei 2 h) und weniger als der größte Decoder-Aufruf früherer Messungen
+(3,6·10¹¹). Speicher der Erzeugung: 8 MiB (TS) bzw. 105 MiB (PS, 593 000 PES) Modulspeicher bei 1,2 GB, etwa 186 Bytes je PES (Durchlauf, Kopie für den Index, Selbstprüfung); beim Hashen mit Index 12 MiB (TS) bzw. 39 MiB (PS), etwa 69 Bytes je PES. Würde ein Host das Fuel-Limit
+darunter setzen, wäre eine Erzeugung in Abschnitten nötig (nicht gebaut). **Binär in Base64 statt JSON:** JSON mit je Bild ein Objekt wäre bei 2 h mehrfach größer; Base64
+ist in JSON-Anfragen ohne Maskierung nutzbar.
+
+**Größe.** TS: 14 Bytes je Bild (eine PES je Bild); PS: 4,3 Bytes je PES, bei 2-KiB-PES des ffmpeg-Muxers 2,2 Bytes je KiB Datei. Gemessen: 24 000 Bilder,
+1,23 GB TS = **344 KB** (Text 459 KB); 1,21 GB PS (593 000 PES) = **2,57 MB** (Text 3,43 MB). Hochrechnung 2 h = 180 000 Bilder: TS **2,6 MB** (Text 3,4 MB); PS bei 4 GB
+und 2-KiB-PES etwa **8,6 MB** (Text 11,5 MB); DVD-PES haben 2 KiB, andere Muxer größere PES und damit kleinere Indizes. Grenzen des Parsers: höchstens 4 000 000 PES
+(`pes::MAX_PES`: etwa 8 GB bei 2-KiB-PES, darüber `unsupported:too_many_packets` bei der Erzeugung), 2 000 000 Bilder, Index höchstens 64 MiB binär.
+
+**Fehler.**
+
+| Fehler | Bedeutung |
+|---|---|
+| `invalid:index_corrupt (…)` | kein Index, Prüfsumme falsch, abgeschnitten/verlängert, Base64 ungültig, Felder unplausibel (Zähler, Offsets, Reihenfolge, Bildtyp, PTS außerhalb 33 Bit …) |
+| `unsupported:index_version` | Version ≠ 1 (wird vor der Prüfsumme geprüft) |
+| `invalid:index_mismatch (…)` | Index passt nicht zur Datei: Größe, Fingerabdruck, oder beim Lesen: PES-Startcode/-Länge/-Kopf/Zeitstempel, Paket nicht an einem Bildanfang, Teilgrenze kein Startpunkt |
+| `unsupported:index_not_needed` | `index` für MP4/MOV, Matroska, MXF |
+| `unsupported:scan_size (… mit gespeichertem Index …)` | Datei > 256 MiB ohne Index |
+| sonst | alle Ablehnungen des Durchlaufs (`irregular_timestamps`, `pes_timestamps`, `mpeg2_field_pictures`, …) schon bei der Erzeugung: für abgelehnte Dateien entsteht kein Index |
+
+**Schutz vor falschen Indizes (nicht kryptografisch; Ziel: falscher, veralteter oder beschädigter Index, kein Angreifer).**
+1. Prüfsumme über den ganzen Index (FNV-1a 64: jede Änderung eines einzelnen Bytes ändert sie).
+2. Dateigröße und Fingerabdruck: FNV über Größe, die ersten und letzten 64 KiB und 64 gleichmäßig verteilte 4-KiB-Blöcke (rund 384 KiB, 70 `read_at`; Kosten ≈ 10⁷ Fuel).
+3. Beim Lesen jeder PES (einmal je Aufruf, nur die eigenen): PS: `00 00 01 E0..EF` an `Datei − Kopf`, `PES_packet_length` = Nutzdaten + Kopf, Kopflänge, Zeitstempel-Flags, PTS und DTS
+   gleich dem Index; TS: das Paket am indizierten Offset ist ein PES-Anfang der PID mit gleichem Kopf. Jedes Paket beginnt an einem Sequenz-, GOP- oder Bildstartcode;
+   die gewählten Teilgrenzen (und der Vorlauf) werden gegen die Datei als Startpunkte geprüft. Jede Abweichung ist `invalid:index_mismatch`.
+4. Die Pakettabelle wird aus den Rohdaten neu gerechnet; ein geänderter PTS, Bildtyp oder GOP-Zustand verletzt das Raster (`unsupported:irregular_timestamps`/`pes_timestamps`) oder die Struktur.
+5. Parser für untrusted Eingaben: Größenlimit, jede Zahl gegen die Resteingabe geprüft (Allokation höchstens `Eingabe/3` Einträge, die Zahl der Einträge zusätzlich begrenzt), keine Schleife ohne
+   Fortschritt, `checked_*`-Arithmetik, kein `unwrap` auf Eingabedaten.
+
+**Grenzen des Schutzes (ehrlich).** Eine Änderung der Datei außerhalb der Stichproben und außerhalb der gerade gelesenen Teile (gleiche Größe) erkennt der Aufruf nicht; die Hashes seiner Teile
+sind dann trotzdem die der gelesenen Bytes. Was ein Teil nicht liest (Zeiten und Rang der anderen Teile), wirkt über die Pakettabelle auf seine Zeiten; dort schützen Prüfsumme und Raster, nicht
+ein erneutes Lesen. Ein absichtlich gefälschter Index samt Datei (FNV ist nicht kollisionsfest) wird nicht abgewehrt.
+
+**Prüfung.** `tests/video_mpeg_ps_ts.rs` (jeder PS/TS/M2TS-Clip, `sph` 0/1: Index erzeugen zweimal gleich, Index-Weg voll, skip und 4 Teile Zeichen für Zeichen gleich `oxiframe hash`),
+`crates/oxiframe-video/tests/mpeg_ps_ts_index.rs` (Referenz = Durchlauf ohne Index, voll/skip, 0/1/4/7 Teile; Manipulationen):
+
+| Manipulation | Ergebnis |
+|---|---|
+| jedes Bit des Index (ca. 3000 je Clip, Prüfsumme nicht angepasst) | `invalid:index_corrupt`, in Magic/Version `unsupported:index_version` |
+| Index abgeschnitten (8 Längen), um 1 Byte verlängert, Version 2 mit gültiger Prüfsumme | `invalid:index_corrupt` bzw. `unsupported:index_version` |
+| anderer Clip gleicher Art, erstes/letztes Byte der Datei, 1 Byte angehängt, PS-Index für TS und umgekehrt | `invalid:index_mismatch` |
+| einzelnes Indexfeld (jedes Byte × 4 Änderungen, Prüfsumme neu gerechnet; 3 Clips × voll/skip = 32 614 Läufe) | 1 144 gleiche Hashes wie ohne Index, 7 825 `index_mismatch`, 23 645 andere benannte Fehler, **0 abweichende Hashes, 0 Paniken** |
+| verstümmelte Datei mit dem Index der unverstümmelten (6 Arten: Bitflips, Nullen, Löschen, Einfügen, Kürzen, Startcode-Bytes; 900 Läufe) | 42 gleich (wie Durchlauf oder Original), 760 `index_mismatch`, 98 andere benannte Fehler, 0 abweichend; langsamster 0,03 s |
+| Parser: 6000 Zufalls-/Kopf-/Zählerextrem-/Kürzungsfälle | nur `invalid:`/`unsupported:`, langsamster 2,3 ms |
+| Teil 0, 3, 7 von 8 an 40-s-Clips (8 MB) | 14 bis 17 % (voll) bzw. 9 bis 10 % (skip) der Datei gelesen (eigener Teil 12,5 % + Fingerabdruck 4,6 %) |
+
+**Messung: 1,2-GB-Dateien, 16 Minuten 720×576 25i MPEG-2, 10 Mbit/s, GOP 12 mit 2 B-Bildern (24 000 Bilder, `testsrc2` mit Rauschen, ffmpeg 8.1.2).**
+`long.ts` (1 232 158 392 Bytes) und `long.vob` (1 214 613 504 Bytes, `-c copy` aus der TS), `--seconds-per-hash 1` (960 Hashes). Referenz: `oxiframe --seconds-per-hash 1 hash` (beide gleich).
+Nativ (`oxiframe-video --index`, voll und skip) und WASM (wasmtime mit Fuel, 4-GiB-Speichergrenze, nur `host.len`/`host.read_at`): **alle Läufe BITGLEICH** (je Datei 12 WASM-Läufe).
+Ohne Index lehnt das Modul beide Dateien sofort mit `unsupported:scan_size` ab.
+Rechner: 6 Kerne, **Fremdlast** (Load 3 bis 6): Wandzeiten sind unsicher, Fuel und CPU belastbar.
+
+Index erzeugen (ein Aufruf):
+
+| | TS | PS |
+|---|---|---|
+| Fuel (je Byte) | 2,632·10¹⁰ (21,4) | 2,547·10¹⁰ (21,0) |
+| CPU WASM / nativ | 4,7 s / 2,3 s | 4,7 s / 2,4 s |
+| Wand WASM (Fremdlast) | 5,3 s | 5,6 s |
+| Speicher Modul / Prozess-RSS WASM / RSS nativ | 8,3 MiB / 78 MiB / 9 MB | 105 MiB / 155 MiB / 78 MB |
+| `read_at`-Aufrufe / gelesene Bytes | 3 740 / 1 249 147 100 (101,4 %) | 7 356 / 1 223 608 324 (100,7 %) |
+| Index binär / Text | 343 977 B / 458 636 Zeichen | 2 572 011 B / 3 429 348 Zeichen |
+
+Der WASM-Index ist Byte für Byte der des nativen Programms.
+
+Hash mit Index in WASM, Fuel gesamt (Summe der Aufrufe), größter Aufruf, CPU (Summe), Wand, `read_at`-Aufrufe, gelesene Bytes (Summe), Modulspeicher:
+
+| Datei | Modus | Teile × Threads | Fuel gesamt | größter Aufruf | CPU | Wand | `read_at` | gelesen | Modul |
+|---|---|---|---|---|---|---|---|---|---|
+| TS | skip | 1 × 1 | 5,808·10¹¹ | 5,808·10¹¹ | 54,5 s | 59,1 s | 70 773 | 591 MB | 12,4 MiB |
+| TS | skip | 16 × 1 | 5,860·10¹¹ | 3,671·10¹⁰ | 54,7 s | 55,6 s | 72 408 | 602 MB | 12,4 MiB |
+| TS | skip | 16 × 2 | 5,860·10¹¹ | 3,671·10¹⁰ | 55,4 s | 28,6 s | 72 408 | 602 MB | 12,4 MiB |
+| TS | skip | 16 × 4 | 5,860·10¹¹ | 3,671·10¹⁰ | 57,1 s | 15,5 s | 72 408 | 602 MB | 12,4 MiB |
+| TS | voll | 16 × 4 | 1,680·10¹² | 1,052·10¹¹ | 173,2 s | 46,8 s | 118 930 | 1 301 MB | 12,4 MiB |
+| TS | voll | 1 × 1 | 1,675·10¹² | 1,675·10¹² | 173,1 s | 387,6 s (Last) | 117 295 | 1 290 MB | 12,4 MiB |
+| PS | skip | 1 × 1 | 5,800·10¹¹ | 5,800·10¹¹ | 55,6 s | 60,2 s | 564 511 | 527 MB | 39,2 MiB |
+| PS | skip | 16 × 1 | 5,903·10¹¹ | 3,697·10¹⁰ | 56,9 s | 69,6 s | 570 781 | 538 MB | 39,2 MiB |
+| PS | skip | 16 × 2 | 5,903·10¹¹ | 3,697·10¹⁰ | 57,4 s | 41,4 s | 570 781 | 538 MB | 39,2 MiB |
+| PS | skip | 16 × 4 | 5,903·10¹¹ | 3,697·10¹⁰ | 57,2 s | 15,7 s | 570 781 | 538 MB | 39,2 MiB |
+| PS | voll | 16 × 4 | 1,684·10¹² | 1,054·10¹¹ | 170,7 s | 43,6 s | 1 216 523 | 1 217 MB | 39,7 MiB |
+| PS | voll | 1 × 1 | 1,673·10¹² | 1,673·10¹² | 164,4 s | 167,1 s | 1 210 238 | 1 207 MB | 39,2 MiB |
+
+Je Aufruf bei 16 Teilen: voll 72 bis 78 MiB gelesen (der eigene Anteil an der Datei ist 73,4 MiB), skip 32 bis 36 MiB (nur die Köpfe nicht gewählter B-Bilder, ganze Pakete der gewählten und der
+Referenzbilder); die Summe über alle Teile ist 1,00 bis 1,07 × die einteilige Lesemenge (je Aufruf 384 KiB Fingerabdruck, ein Vorlauf-GOP, erstes Paket, Indexprüfung der PES-Köpfe). Ohne Index liest dagegen
+**jeder** Aufruf die ganze Datei (1,2 GB × 16). Fuel-Aufschlag je zusätzlichem Aufruf (Index lesen, Prüfsumme, Pakettabelle rechnen, Fingerabdruck, Vorlauf): TS 3,5·10⁸, PS 6,8·10⁸ (< 1,2 % der skip-Arbeit je Teil).
+PS-Zugriffe sind kleiner (eine PES, 2 KiB, je `read_at`); 570 000 Aufrufe je 1,2 GB.
+
+**Hochrechnung 2 h (180 000 Bilder, Faktor 7,5 gegen 24 000; Rechnung, keine Messung).** Index erzeugen: 21 Fuel je Byte, bei 4 GB 9·10¹⁰ (9 GB bei 10 Mbit/s: 2·10¹¹), einmal, CPU etwa 15 s je 4 GB,
+Modulspeicher der Erzeugung bei PS etwa 370 MiB (2 Mio. PES à 186 Bytes), bei TS unter 30 MiB. Hash mit Index (Modulspeicher PS etwa 135 MiB, 69 Bytes je PES; TS unter 30 MiB; SD, 10 Mbit/s): skip 4,4·10¹² Fuel, 7 min CPU; voll 1,26·10¹³ Fuel, 22 min CPU. Mit 64 Teilen: größter Aufruf skip etwa 7·10¹⁰, voll 2·10¹¹;
+mit 16 Teilen skip 2,8·10¹¹, voll 7,9·10¹¹. Wand auf 4 Kernen: skip etwa 2 min, voll etwa 6 min (CPU-Summe / 4 · 0,9; die Effizienz 4 Threads war hier 90 bis 95 %). Index je Aufruf lesen/prüfen bei 2 h PS:
+etwa 2,4·10⁹ Fuel (3,5-fache Indexgröße), Request-JSON 11,5 MB (TS 3,4 MB). Ohne Index wäre die Datei abgelehnt (`scan_size`) oder jeder Aufruf müsste 9·10¹⁰ Fuel für den Durchlauf zahlen.
+
+**Für ahornblatt.** (1) Einmal `{"op":"index"}` je Datei (Fuel mindestens 25 Fuel je Byte der Datei, Speicher bei PS/2 h etwa 400 MiB, bei TS 64 MiB, das Instanzlimit entsprechend), Ergebnis neben der Datei speichern
+(Schlüssel: Pfad + Größe + Änderungszeit; der Index prüft Größe und Fingerabdruck selbst). (2) Jedem `hash_video` das Feld `"index"` mitgeben; Anfragegröße bis 12 MB (PS, 2 h) einplanen. (3) `invalid:index_mismatch` und
+`invalid:index_corrupt` heißen: Index verwerfen und neu erzeugen. (4) Bei Dateien bis 256 MiB geht es weiter ohne Index (gleiche Hashes); mit Index ist der Aufruf billiger, wenn die Datei in mehrere Teile geht.
+
+### 10.4 MKV, MP4, MXF: kein Index nötig
+
+Diese Container lesen keine ganze Datei: **MP4/MOV** die Sample-Tabellen (`moov`), **MXF** Header-Metadaten, Index-Tabellen und je Edit Unit höchstens 25 Bytes KLV-Kopf, **Matroska** `Info`/`Tracks` und die
+Blockköpfe (die Nutzdaten werden nie gelesen; die Zeiten stehen in den Blockköpfen, nicht im Elementarstrom). Der Aufwand je Aufruf ist
+proportional zur Zahl der Pakete, nicht zur Dateigröße, und gemessen klein (MXF 10 min 4,5 GB: Abschnitt 9a, MP4/MKV 12 min: 5b/5c).
+Bei PS/TS dagegen liegen Bilder quer zu den Paketen (Startcodes im Elementarstrom, Zeiten in PES-Köpfen), deshalb hier der Index. `{"op":"index"}` ist für diese Container `unsupported:index_not_needed`.
+Nicht gemessen: ein Matroska-Film über 2 h am Stück in WASM (Zahl der Blockkopf-Zugriffe und ihr Fuel je Aufruf); falls dort ein Aufruf zu teuer wird, wäre derselbe Index auch für Matroska denkbar (nicht gebaut).

@@ -6,6 +6,9 @@
 //! - `{"op":"info"}`
 //! - `{"op":"hash_video","seconds_per_hash":1,"mode":"full"}`: liest die Datei über die
 //!   Leseschnittstelle des Hosts (`read_at`/`len`).
+//! - `{"op":"index"}`: einmal über die ganze Datei (nur MPEG-PS/TS) und liefert den gespeicherten Index
+//!   als Text (Base64); `hash_video`/`hash_video_bytes` nehmen ihn als `"index":"<Base64>"` und
+//!   brauchen dann keinen Durchlauf mehr (keine Größengrenze, siehe `docs/wasm-video.md`).
 //! - `{"op":"hash_video_bytes","data":"<Base64 der Datei>",…}`: ganze Datei in der Anfrage (Tests,
 //!   kleine Clips).
 //!
@@ -22,7 +25,7 @@ use serde_json::{Map, Value, json};
 use crate::pipeline::{Mode, Options, hash_video};
 use crate::source::{ByteSource, SliceSource};
 
-const OPS: [&str; 3] = ["hash_video", "hash_video_bytes", "info"];
+const OPS: [&str; 4] = ["hash_video", "hash_video_bytes", "index", "info"];
 
 /// Führt eine Anfrage aus. `host` ist die Leseschnittstelle des Hosts (fehlt sie, gibt es nur
 /// `hash_video_bytes`). Fehlertext wie [`crate::VideoError`] (`unsupported:…`, `invalid:…`) oder
@@ -55,11 +58,17 @@ pub fn run(input: &[u8], host: Option<&dyn ByteSource>) -> Result<String, String
             })
             .to_string())
         }
-        "hash_video" => {
-            let (options, stats, es) = options(&mut object)?;
+        "index" => {
             no_more(&object)?;
             let src = host.ok_or("request:keine Leseschnittstelle (host.read_at) vorhanden")?;
-            answer(src, &options, stats, es)
+            crate::index::create_text(src).map_err(|e| e.to_string())
+        }
+        "hash_video" => {
+            let (options, stats, es) = options(&mut object)?;
+            let index = index_field(&mut object, es.is_some())?;
+            no_more(&object)?;
+            let src = host.ok_or("request:keine Leseschnittstelle (host.read_at) vorhanden")?;
+            answer(src, &options, stats, es, index.as_deref())
         }
         "hash_video_bytes" => {
             let data = match object.remove("data") {
@@ -67,13 +76,27 @@ pub fn run(input: &[u8], host: Option<&dyn ByteSource>) -> Result<String, String
                 _ => return Err("request:data (Base64) fehlt".into()),
             };
             let (options, stats, es) = options(&mut object)?;
+            let index = index_field(&mut object, es.is_some())?;
             no_more(&object)?;
             let bytes =
                 oxiframe_core::base64::decode(&data).map_err(|e| format!("request:data: {e}"))?;
             drop(data);
-            answer(&SliceSource(&bytes), &options, stats, es)
+            answer(&SliceSource(&bytes), &options, stats, es, index.as_deref())
         }
         other => Err(format!("request:unbekannte op {other}")),
+    }
+}
+
+/// Gespeicherter Index (`"index":"<Base64>"`, siehe [`crate::index`]); nur für Container, nicht für
+/// rohe Elementarströme.
+fn index_field(object: &mut Map<String, Value>, es: bool) -> Result<Option<Vec<u8>>, String> {
+    match object.remove("index") {
+        None => Ok(None),
+        Some(_) if es => Err("request:index nicht mit format mpeg2es".into()),
+        Some(Value::String(text)) => crate::index::decode_text(&text)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        Some(_) => Err("request:index muss ein Text (Base64) sein".into()),
     }
 }
 
@@ -153,9 +176,13 @@ fn answer(
     options: &Options,
     stats: bool,
     es: Option<EsRequest>,
+    index: Option<&[u8]>,
 ) -> Result<String, String> {
     let report = match es {
-        None => hash_video(src, options),
+        None => match index {
+            Some(index) => crate::pipeline::hash_video_indexed(src, index, options),
+            None => hash_video(src, options),
+        },
         Some(es) => crate::mpeg2::track_from_source(src, es.fps.map(|n| (n, 1)))
             .and_then(|track| crate::pipeline::hash_track(src, &track, options)),
     }

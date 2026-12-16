@@ -425,6 +425,7 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
         samples,
         es_map: None,
         time_shift,
+        resolved: false,
     })
 }
 

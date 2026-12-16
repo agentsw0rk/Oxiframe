@@ -131,6 +131,44 @@ fn assert_equal(path: &Path, steps: &[f64]) {
             name(path)
         );
     }
+    // Gespeicherter Index: gleiche Bytes wie die CLI (voll, skip, 4 Teile), Index deterministisch.
+    let index =
+        oxiframe_video::index::create(&src).unwrap_or_else(|e| panic!("{} Index: {e}", name(path)));
+    assert_eq!(
+        index,
+        oxiframe_video::index::create(&src).unwrap(),
+        "{} Index nicht deterministisch",
+        name(path)
+    );
+    for &sph in steps {
+        let expected = cli(path, sph);
+        for mode in [Mode::Full, Mode::SkipNonRef] {
+            let r = oxiframe_video::hash_video_indexed(&src, &index, &options(sph, mode, None))
+                .unwrap_or_else(|e| panic!("{} Index sph={sph} {mode:?}: {e}", name(path)));
+            assert_eq!(
+                serde_json::to_string(&r.frames).unwrap(),
+                expected,
+                "{} Index sph={sph} {mode:?}",
+                name(path)
+            );
+            let mut all = Vec::new();
+            for k in 0..4 {
+                let report = oxiframe_video::hash_video_indexed(
+                    &src,
+                    &index,
+                    &options(sph, mode, Some((k, 4))),
+                )
+                .unwrap_or_else(|e| panic!("{} Index Teil {k}: {e}", name(path)));
+                all.extend(report.frames);
+            }
+            assert_eq!(
+                serde_json::to_string(&all).unwrap(),
+                expected,
+                "{} Index Teile {mode:?} sph={sph}",
+                name(path)
+            );
+        }
+    }
 }
 
 #[track_caller]
@@ -341,6 +379,10 @@ fn rejected_cases_are_named() {
         .unwrap()
         .to_string();
     assert!(e.starts_with("unsupported:scan_size"), "{e}");
+    assert!(
+        e.contains("Index"),
+        "Ablehnung weist nicht auf den Index hin: {e}"
+    );
     // Transportstrom mit H.264: erster Videostrom ist nicht MPEG-2.
     let ts = d.join("h264.ts");
     ffmpeg(&[

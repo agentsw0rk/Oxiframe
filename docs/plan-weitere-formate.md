@@ -640,12 +640,13 @@ nur Teil k ablehnen; **ahornblatt muss alles verwerfen, sobald ein Teil ablehnt.
   Seitenverhältnisse, mit/ohne CodecPrivate, Open GOP am Anfang, Audio/Untertitel vor dem Video), in WASM bitgleich
   (`tff576.mkv` voll 9,6·10⁹ Fuel, skip 5,2·10⁹). PixelCrop, Drehung, Header-Stripping, Größenabweichung: benannte Ablehnung.
 - **MPEG-PS (`.vob`/`.mpg`) und MPEG-TS/M2TS: im eindeutigen Fall freigegeben** (Zeitraster aus dem Sequenzkopf, jede ausdrückliche PTS auf dem
-  Raster, Index per Durchlauf, Grenze 256 MiB `unsupported:scan_size`); bitgleich auf rund 40 ffmpeg-Clips, in WASM auf
+  Raster, Index per Durchlauf, Grenze 256 MiB `unsupported:scan_size`, darüber mit gespeichertem Index, siehe unten); bitgleich auf rund 40 ffmpeg-Clips, in WASM auf
   `.ts`, `.vob`, `.m2ts`. Alles Unklare wird benannt abgelehnt (Halbbild-Bilder, MPEG-1-System, unregelmäßige Zeiten, PTS-Überlauf, mehrere Programme …).
 - Einzelheiten, Messtabelle, Fehlernamen und offene Punkte: `docs/wasm-video.md`, Abschnitt 10.
 - Weitere Änderung: führende B-Bilder bei offenem GOP-Anfang sind jetzt auch für Überspring-Modus und Teile bitgleich (auch MXF).
 - MKV/MP4 mit Startzeit ≠ 0 (früher: `seconds` in der letzten Gleitkommastelle anders): behoben, Ursache war `pts·tb − erste` statt ffmpegs `(pts − Start)·tb` mit ganzzahliger Startzeit (Minimum aller Spuren, auch Audio); `tests/video_start_time.rs`, Einzelheiten in `docs/wasm-video.md`, Abschnitt 10.
-- Offen: echte DVD-/DVB-Dateien; Dateien über 256 MiB (bräuchten einen gespeicherten Index).
+- **Dateien über 256 MiB: geschlossen durch den gespeicherten Index (Stand 2026-12-16).** `oxiframe-video index film.vob > film.idx` (WASM: Operation `index`) scannt die Datei einmal; jeder Hash-Aufruf (voll, skip, `part k/K`) bekommt ihn mit (`--index`, Feld `"index"`) und braucht weder den Durchlauf noch die Größengrenze, liest nur die Bytes seiner Teile. Ein nicht passender oder beschädigter Index ist `invalid:index_mismatch`/`invalid:index_corrupt`, nie ein anderer Hash. Format, Schutz, Messungen (1,2-GB-Dateien, Hochrechnung 2 h) in `docs/wasm-video.md`, Abschnitt 10.3. MKV/MP4/MXF brauchen das nicht (lesen nur Tabellen bzw. Blockköpfe).
+- Offen: echte DVD-/DVB-Dateien.
 
 ### Etappe 4 — allgemeiner swscale-Pfad: 4:2:0 10 Bit und ungerade Höhe (M, 5 bis 8 Tage)
 

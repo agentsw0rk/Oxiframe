@@ -20,7 +20,7 @@ use filmcraft_mpeg2v::{ChromaFormat, Decoder, PictureType, headers, probe, scan_
 
 use crate::VideoError;
 use crate::decoder::{Decoded, Output, PacketDecoder, check_part};
-use crate::demux::{Codec, KEY, Sample};
+use crate::demux::{Codec, KEY, PROBED, START, Sample};
 use crate::source::{ByteSource, read_exact_at};
 use crate::yuv::{ColorMatrix, Subsampling};
 
@@ -82,6 +82,8 @@ fn check_size(sample: &Sample) -> Result<(), VideoError> {
 pub struct Mpeg2Decoder {
     decoder: Decoder,
     buf: Vec<u8>,
+    /// Gespeicherter Index: jedes Paket muss mit einem Startcode eines Zugriffseinheit-Anfangs beginnen.
+    check_starts: bool,
 }
 
 impl Mpeg2Decoder {
@@ -89,7 +91,31 @@ impl Mpeg2Decoder {
         Self {
             decoder: Decoder::new(),
             buf: Vec::new(),
+            check_starts: false,
         }
+    }
+
+    /// Prüft bei jedem Paket, dass es an einem Zugriffseinheit-Anfang (Sequenz-, GOP- oder Bildkopf) beginnt;
+    /// sonst passt der gespeicherte Index nicht zur Datei.
+    pub fn with_start_checks(mut self, on: bool) -> Self {
+        self.check_starts = on;
+        self
+    }
+
+    fn check_start(&self, data: &[u8]) -> Result<(), VideoError> {
+        let ok = data.len() >= 4
+            && data[..3] == [0, 0, 1]
+            && matches!(
+                data[3],
+                headers::SEQUENCE_HEADER | headers::GROUP_START | headers::PICTURE_START
+            );
+        if !ok && self.check_starts {
+            return Err(VideoError::Io(format!(
+                "{}: Paket beginnt nicht an einem Bildanfang",
+                crate::pes::INDEX_MISMATCH
+            )));
+        }
+        Ok(())
     }
 
     fn collect(&self, pictures: Vec<filmcraft_mpeg2v::Picture>, out: &mut Output) {
@@ -168,6 +194,7 @@ impl PacketDecoder for Mpeg2Decoder {
             have = size.min(HEAD_PROBE);
             self.buf.resize(have, 0);
             read_exact_at(src, sample.offset, &mut self.buf)?;
+            self.check_start(&self.buf)?;
             let mut cut = first_slice(&self.buf);
             if cut.is_none() && have < size {
                 self.buf.resize(size, 0);
@@ -202,6 +229,7 @@ impl PacketDecoder for Mpeg2Decoder {
             self.buf.resize(size, 0);
             read_exact_at(src, sample.offset + have as u64, &mut self.buf[have..])?;
         }
+        self.check_start(&self.buf)?;
         check_structure(&scan_access_unit(&self.buf), index)?;
         let pictures = self
             .decoder
@@ -236,9 +264,21 @@ impl PacketDecoder for Mpeg2Decoder {
         // Der Container sagt „Keyframe“, aber nur ein Paket mit Sequenzkopf und I-Bild ist ein Startpunkt,
         // an dem ein frischer Dekoder richtig anfängt (Muxer markieren auch P-Bilder oder lassen den
         // Sequenzkopf weg); alle anderen werden nicht als Teilgrenze benutzt.
+        // Mit gespeichertem Index (`PROBED`) ist das je Paket schon entschieden; dann werden nur die
+        // gewählten Grenzen unten gegen die Datei geprüft.
         let mut keys = vec![0usize];
+        let mut from_index = false;
         for (i, s) in samples.iter().enumerate().skip(1) {
-            if s.flags & KEY != 0 && is_start_point(src, s)? {
+            if s.flags & KEY == 0 {
+                continue;
+            }
+            let is_start = if s.flags & PROBED != 0 {
+                from_index = true;
+                s.flags & START != 0
+            } else {
+                is_start_point(src, s)?
+            };
+            if is_start {
                 keys.push(i);
             }
         }
@@ -247,12 +287,22 @@ impl PacketDecoder for Mpeg2Decoder {
         let at = |j: usize| keys.get(j).copied().unwrap_or(samples.len());
         let start = at(a);
         let warmup = if a == 0 { 0 } else { at(a - 1) };
+        if from_index {
+            for i in [start, warmup] {
+                if i > 0 && i < samples.len() && !is_start_point(src, &samples[i])? {
+                    return Err(VideoError::Io(format!(
+                        "{}: Teilgrenze ist kein Startpunkt",
+                        crate::pes::INDEX_MISMATCH
+                    )));
+                }
+            }
+        }
         Ok((warmup, start, at(b)))
     }
 }
 
 /// Beginnt das Paket mit Sequenzkopf und I-Bild (Kopfdaten bis zum ersten Slice, höchstens `DROP_PROBE` Bytes)?
-fn is_start_point(src: &dyn ByteSource, s: &Sample) -> Result<bool, VideoError> {
+pub(crate) fn is_start_point(src: &dyn ByteSource, s: &Sample) -> Result<bool, VideoError> {
     check_size(s)?;
     let want = (s.size as usize).min(DROP_PROBE);
     let mut buf = vec![0u8; want];
@@ -362,6 +412,7 @@ impl Order {
             samples: self.samples,
             es_map: None,
             time_shift: 0,
+            resolved: false,
         })
     }
 }
@@ -489,6 +540,7 @@ pub fn track_from_mxf(m: &crate::mxf::MxfTrack) -> crate::demux::Track {
         samples: m.samples(),
         es_map: None,
         time_shift: 0,
+        resolved: false,
     }
 }
 

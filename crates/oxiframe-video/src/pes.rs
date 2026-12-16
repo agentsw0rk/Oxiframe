@@ -16,17 +16,23 @@
 //! Zeitstempel streng gleichmäßig sein (jede Differenz in Anzeigereihenfolge = Bilddauer laut
 //! Sequenzkopf, ganzzahlig in 1/90000 s), weil `avg_frame_rate` sonst aus den Zeiten geschätzt wird.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use filmcraft_mpeg2v::headers;
 
 use crate::VideoError;
-use crate::demux::{Codec, ContainerColor, KEY, MAX_SAMPLES, Sample, Track};
+use crate::demux::{
+    Codec, ContainerColor, DISCARD, KEY, MAX_SAMPLES, PROBED, START, Sample, Track,
+};
 use crate::source::{ByteSource, read_exact_at};
 
-/// Größe des Elementarstroms (Datei), bis zu der die Kette PS/TS annimmt: Der Zeitindex braucht einen
+/// Größe der Datei, bis zu der die Kette PS/TS ohne gespeicherten Index ([`crate::index`]) annimmt: Der Zeitindex braucht einen
 /// Durchlauf über die ganze Datei (jeder Aufruf, auch jeder Teil).
 pub const MAX_SCAN: u64 = 256 << 20;
+
+/// Höchstzahl PES je Videostrom (Durchlauf und Index); schützt vor Unsinn.
+pub const MAX_PES: usize = 4_000_000;
 
 /// Zeitbasis von PES-Zeitstempeln.
 pub const TIME_BASE: i64 = 90_000;
@@ -37,8 +43,15 @@ pub const TIME_BASE: i64 = 90_000;
 pub struct Extent {
     pub virt: u64,
     pub file: u64,
+    /// Bytes PES-Kopf (`9 + Länge der Kopfdaten`) vor den Nutzdaten.
     pub skip: u32,
+    /// PTS/DTS aus dem PES-Kopf ([`NO_TS`], wenn nicht vorhanden).
+    pub pts: i64,
+    pub dts: i64,
 }
+
+/// „Kein Zeitstempel“ in [`Extent::pts`]/[`Extent::dts`] (echte Werte haben 33 Bit).
+pub const NO_TS: i64 = i64::MIN;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapKind {
@@ -56,10 +69,21 @@ pub struct EsMap {
     pub extents: Vec<Extent>,
     /// Länge des Elementarstroms.
     pub total: u64,
+    /// Aus einem gespeicherten Index ([`crate::index`]): jede PES wird beim Lesen gegen die Datei geprüft
+    /// (Startcode, Länge, Zeitstempel), Abweichung ist `index_mismatch`.
+    pub verify: bool,
 }
 
-/// Transportpakete, die je Lesezugriff geholt werden.
+/// Transportpakete, die je Lesezugriff höchstens geholt werden.
 const TS_BATCH: usize = 64;
+
+/// Kennung für Fehler, wenn ein gespeicherter Index nicht zur Datei passt (die Pipeline macht daraus
+/// `invalid:index_mismatch`).
+pub const INDEX_MISMATCH: &str = "index_mismatch";
+
+fn mismatch(what: &str) -> String {
+    format!("{INDEX_MISMATCH}: {what}")
+}
 
 impl EsMap {
     fn extent_len(&self, i: usize) -> u64 {
@@ -76,11 +100,15 @@ impl EsMap {
         i: usize,
         offset: u64,
         out: &mut [u8],
+        seen: &RefCell<Vec<u64>>,
     ) -> Result<(), String> {
         let e = self.extents[i];
         let inside = offset - e.virt;
         match self.kind {
             MapKind::Contiguous => {
+                if self.verify {
+                    self.verify_ps(src, i, seen)?;
+                }
                 let mut done = 0;
                 while done < out.len() {
                     let n = src.read_at(e.file + inside + done as u64, &mut out[done..])?;
@@ -91,14 +119,96 @@ impl EsMap {
                 }
                 Ok(())
             }
-            MapKind::Ts { pid, stride, lead } => {
-                read_ts(src, e, inside, out, pid, stride as usize, lead as usize)
-            }
+            MapKind::Ts { pid, stride, lead } => read_ts(
+                src,
+                e,
+                inside,
+                out,
+                pid,
+                stride as usize,
+                lead as usize,
+                self.verify,
+            ),
         }
+    }
+
+    /// Programmstrom, gespeicherter Index: der PES-Kopf vor den Nutzdaten von Extent `i` (einmal je
+    /// Aufruf) muss zum Index passen.
+    fn verify_ps(
+        &self,
+        src: &dyn ByteSource,
+        i: usize,
+        seen: &RefCell<Vec<u64>>,
+    ) -> Result<(), String> {
+        let (word, bit) = (i / 64, 1u64 << (i % 64));
+        if seen.borrow().get(word).is_some_and(|w| w & bit != 0) {
+            return Ok(());
+        }
+        let e = self.extents[i];
+        let skip = e.skip as usize;
+        let start = e
+            .file
+            .checked_sub(skip as u64)
+            .filter(|_| skip >= 9)
+            .ok_or_else(|| mismatch("PES-Kopf"))?;
+        let mut head = vec![0u8; skip];
+        let mut done = 0;
+        while done < skip {
+            let n = src.read_at(start + done as u64, &mut head[done..])?;
+            if n == 0 {
+                return Err(mismatch("PES-Kopf hinter dem Dateiende"));
+            }
+            done += n;
+        }
+        // PES_packet_length zählt ab Byte 6: Kopf ohne die ersten 6 Bytes plus Nutzdaten.
+        let plen = (skip as u64 - 6).saturating_add(self.extent_len(i));
+        check_pes_header(&head, &e, Some(plen))?;
+        let mut seen = seen.borrow_mut();
+        if seen.len() <= word {
+            seen.resize(self.extents.len() / 64 + 1, 0);
+        }
+        seen[word] |= bit;
+        Ok(())
     }
 }
 
-/// Liest `out.len()` Bytes ab `inside` Bytes hinter dem PES-Kopf eines TS-Extents.
+/// Prüft den PES-Kopf `h` (ab `00 00 01 <id>`, mindestens `e.skip` Bytes) gegen den Index; `plen` ist
+/// die erwartete `PES_packet_length` (Programmstrom; im Transportstrom darf sie 0 sein).
+fn check_pes_header(h: &[u8], e: &Extent, plen: Option<u64>) -> Result<(), String> {
+    let skip = e.skip as usize;
+    if skip < 9 || h.len() < skip || h[..3] != [0, 0, 1] || !(0xE0..=0xEF).contains(&h[3]) {
+        return Err(mismatch("kein PES-Startcode am indizierten Offset"));
+    }
+    if let Some(plen) = plen
+        && u64::from(h[4]) << 8 | u64::from(h[5]) != plen
+    {
+        return Err(mismatch("PES-Länge weicht vom Index ab"));
+    }
+    if h[6] >> 6 != 2 || usize::from(h[8]) != skip - 9 {
+        return Err(mismatch("PES-Kopf weicht vom Index ab"));
+    }
+    let flags = h[7] >> 6;
+    let want = match (e.pts != NO_TS, e.dts != NO_TS) {
+        (false, false) => 0,
+        (true, false) => 2,
+        (true, true) => 3,
+        (false, true) => return Err(mismatch("DTS ohne PTS im Index")),
+    };
+    if flags != want {
+        return Err(mismatch("PES-Zeitstempel-Flags weichen vom Index ab"));
+    }
+    let hdr = &h[9..skip];
+    if (want >= 2 && (hdr.len() < 5 || crate::mpegps::read_ts(hdr) != e.pts))
+        || (want == 3 && (hdr.len() < 10 || crate::mpegps::read_ts(&hdr[5..]) != e.dts))
+    {
+        return Err(mismatch("PES-Zeitstempel weichen vom Index ab"));
+    }
+    Ok(())
+}
+
+/// Liest `out.len()` Bytes ab `inside` Bytes hinter dem PES-Kopf eines TS-Extents. Mit `verify` muss das
+/// erste Paket der PID ein PES-Anfang sein, dessen Kopf zum Index passt.
+#[allow(clippy::too_many_arguments)]
 fn read_ts(
     src: &dyn ByteSource,
     e: Extent,
@@ -107,6 +217,7 @@ fn read_ts(
     pid: u16,
     stride: usize,
     lead: usize,
+    verify: bool,
 ) -> Result<(), String> {
     let mut to_skip = u64::from(e.skip) + inside;
     let mut filled = 0;
@@ -114,7 +225,10 @@ fn read_ts(
     let mut first = true;
     let mut buf = vec![0u8; stride * TS_BATCH];
     while filled < out.len() {
-        let n = src.read_at(pos, &mut buf)?;
+        // Nur so viele Pakete holen, wie für den Rest gebraucht werden (Nutzlast höchstens 184 Bytes).
+        let need = (to_skip as usize).saturating_add(out.len() - filled) / 100 + 2;
+        let batch = need.clamp(2, TS_BATCH);
+        let n = src.read_at(pos, &mut buf[..stride * batch])?;
         let whole = n / stride;
         if whole == 0 {
             return Err("Transportstrom abgeschnitten".into());
@@ -132,9 +246,15 @@ fn read_ts(
             if start && !first {
                 return Err("Transportstrom: PES zu kurz".into());
             }
-            first = false;
+            let was_first = std::mem::replace(&mut first, false);
+            if verify && was_first && !start {
+                return Err(mismatch("kein PES-Beginn am indizierten Offset"));
+            }
             let afc = (p[3] >> 4) & 3;
             if afc & 1 == 0 {
+                if verify && was_first {
+                    return Err(mismatch("PES-Beginn ohne Nutzlast"));
+                }
                 continue;
             }
             let mut at = 4;
@@ -144,6 +264,9 @@ fn read_ts(
             let Some(payload) = p.get(at..) else {
                 return Err("Transportstrom: Adaptationfeld".into());
             };
+            if verify && was_first {
+                check_pes_header(payload, &e, None)?;
+            }
             let mut payload = payload;
             if to_skip > 0 {
                 let s = (payload.len() as u64).min(to_skip) as usize;
@@ -166,6 +289,18 @@ fn read_ts(
 pub struct MappedSource<'a> {
     pub inner: &'a dyn ByteSource,
     pub map: &'a EsMap,
+    /// Programmstrom mit Index: Bitmenge der Extents, deren PES-Kopf schon geprüft ist.
+    seen: RefCell<Vec<u64>>,
+}
+
+impl<'a> MappedSource<'a> {
+    pub fn new(inner: &'a dyn ByteSource, map: &'a EsMap) -> Self {
+        Self {
+            inner,
+            map,
+            seen: RefCell::new(Vec::new()),
+        }
+    }
 }
 
 impl ByteSource for MappedSource<'_> {
@@ -192,7 +327,7 @@ impl ByteSource for MappedSource<'_> {
             let n = (want - done).min((end.saturating_sub(pos)) as usize);
             if n > 0 {
                 self.map
-                    .read_extent(self.inner, i, pos, &mut buf[done..done + n])?;
+                    .read_extent(self.inner, i, pos, &mut buf[done..done + n], &self.seen)?;
                 done += n;
                 pos += n as u64;
             }
@@ -364,29 +499,31 @@ pub fn access_units(events: &[StartEvent]) -> Result<Vec<Au>, VideoError> {
     Ok(out)
 }
 
-/// Eine PES des Videostroms: Beginn im Elementarstrom und Zeitstempel.
-#[derive(Debug, Clone, Copy)]
-pub struct PesEntry {
-    pub virt: u64,
-    pub pts: Option<i64>,
-    pub dts: Option<i64>,
+/// Ergebnis des Durchlaufs über die Datei: alles, was der Zeitindex aus der Datei braucht. Daraus
+/// entsteht die Pakettabelle ([`track_from_scan`], reine Rechnung ohne Dateizugriff); dasselbe
+/// speichert der Index ([`crate::index`]).
+#[derive(Debug, Clone)]
+pub struct Scan {
+    pub container: &'static str,
+    /// Abbildung Elementarstrom → Datei; `extents` tragen PTS/DTS jeder PES.
+    pub map: EsMap,
+    /// Bilder (Zugriffseinheiten) in Dekodierreihenfolge.
+    pub aus: Vec<Au>,
+    /// Bildrate aus dem ersten Sequenzkopf.
+    pub rate: (i64, i64),
 }
 
-/// Baut die Spur aus Extents, PES-Zeiten und den Startcodes des Elementarstroms.
-pub fn build_track(
+/// Aus den Rohdaten des Durchlaufs (Extents mit Zeiten, Startcodes) die Bilder und die Bildrate.
+pub fn scan(
     src: &dyn ByteSource,
     container: &'static str,
     map: EsMap,
-    pes: &[PesEntry],
     events: &[StartEvent],
-) -> Result<Track, VideoError> {
+) -> Result<Scan, VideoError> {
     let aus = access_units(events)?;
     let total = map.total;
     // Bildrate aus dem ersten Sequenzkopf.
-    let mapped = MappedSource {
-        inner: src,
-        map: &map,
-    };
+    let mapped = MappedSource::new(src, &map);
     let head_len = aus.get(1).map_or(total, |n| n.start).min(4096) as usize;
     let mut head = vec![0u8; head_len];
     read_exact_at(&mapped, 0, &mut head)?;
@@ -397,6 +534,40 @@ pub fn build_track(
         .map(|(n, d)| (i64::from(n), i64::from(d)))
         .filter(|&(n, d)| n > 0 && d > 0)
         .ok_or_else(|| VideoError::unsupported("no_frame_rate", "keine Bildrate"))?;
+    drop(mapped);
+    Ok(Scan {
+        container,
+        map,
+        aus,
+        rate: (num, den),
+    })
+}
+
+/// Baut die Spur aus Extents, PES-Zeiten und den Startcodes des Elementarstroms.
+pub fn build_track(
+    src: &dyn ByteSource,
+    container: &'static str,
+    map: EsMap,
+    events: &[StartEvent],
+) -> Result<Track, VideoError> {
+    Ok(track_from_scan(scan(src, container, map, events)?, None)?.0)
+}
+
+/// Pakettabelle aus dem Ergebnis des Durchlaufs (kein Dateizugriff). `starts`: aus einem Index, je Bild,
+/// ob es ein Startpunkt für Teile ist (Sequenzkopf und I-Bild, siehe `mpeg2::is_start_point`); dann sind
+/// auch die am Anfang verworfenen B-Bilder (`DISCARD`) in den Flags und die Spur ist `resolved`.
+pub fn track_from_scan(
+    scan: Scan,
+    starts: Option<&[bool]>,
+) -> Result<(Track, Vec<Au>), VideoError> {
+    let Scan {
+        container,
+        map,
+        aus,
+        rate: (num, den),
+    } = scan;
+    let total = map.total;
+    let pes = &map.extents;
     // Nur ein Raster aus ganzen Ticks (siehe Moduldoku).
     let step = TIME_BASE * den;
     if step % num != 0 {
@@ -441,7 +612,7 @@ pub fn build_track(
     // ist der eindeutige Fall: höchstens eine solche PES, und sie liegt höchstens eine PES vor der, die
     // `q` enthält (der Parser merkt sich nur die letzten 4 PES). Mehrere offene PES, eine PES mit
     // Zeitstempel hinter dem letzten Bild und DTS nach PTS werden abgelehnt.
-    let timestamped: Vec<usize> = (0..pes.len()).filter(|&i| pes[i].pts.is_some()).collect();
+    let timestamped: Vec<usize> = (0..pes.len()).filter(|&i| pes[i].pts != NO_TS).collect();
     let mut next_ts = 0usize;
     let mut explicit: Vec<Option<i64>> = Vec::with_capacity(aus.len());
     for au in &aus {
@@ -465,10 +636,10 @@ pub fn build_track(
                     ));
                 }
                 let p = pes[i];
-                if p.dts.is_some_and(|d| Some(d) > p.pts) {
+                if p.dts != NO_TS && p.dts > p.pts {
                     return Err(VideoError::unsupported("pes_timestamps", "DTS nach PTS"));
                 }
-                explicit.push(p.pts);
+                explicit.push(Some(p.pts));
             }
             _ => {
                 return Err(VideoError::unsupported(
@@ -520,12 +691,24 @@ pub fn build_track(
             }
         };
         let end = aus.get(k + 1).map_or(total, |n| n.start);
+        let mut flags = if au.intra { KEY } else { 0 };
+        if starts.is_some() {
+            if display[k].is_none() {
+                flags |= DISCARD;
+            }
+            if au.intra {
+                flags |= PROBED;
+                if starts.is_some_and(|s| s.get(k) == Some(&true)) {
+                    flags |= START;
+                }
+            }
+        }
         samples.push(Sample {
             offset: au.start,
             size: u32::try_from(end - au.start)
                 .map_err(|_| VideoError::invalid("MPEG-2: Zugriffseinheit zu groß"))?,
             pts,
-            flags: if au.intra { KEY } else { 0 },
+            flags,
         });
     }
     // ffmpeg-CLI: `ts_offset` = -Startzeit des gewählten Stroms (MPEG-PS/TS gelten als unstetig, die Startzeit
@@ -535,7 +718,7 @@ pub fn build_track(
         .ok_or_else(|| VideoError::invalid("Startzeit"))?;
     let shift = -crate::demux::av_rescale(micros, TIME_BASE, 1_000_000)
         .ok_or_else(|| VideoError::invalid("Startzeit"))?;
-    Ok(Track {
+    let track = Track {
         container,
         codec: Codec::Mpeg2,
         avcc: Vec::new(),
@@ -550,5 +733,7 @@ pub fn build_track(
         samples,
         es_map: Some(Arc::new(map)),
         time_shift: shift,
-    })
+        resolved: starts.is_some(),
+    };
+    Ok((track, aus))
 }

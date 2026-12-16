@@ -7,6 +7,10 @@ use crate::source::ByteSource;
 pub const KEY: u8 = 1;
 /// Paket wird dekodiert, sein Bild aber nicht ausgegeben (MP4-Edit-List wie ffmpeg).
 pub const DISCARD: u8 = 2;
+/// MPEG-2-Keyframe ist ein Startpunkt für Teile (Sequenzkopf und I-Bild); gilt nur mit [`PROBED`].
+pub const START: u8 = 4;
+/// [`START`] ist schon entschieden (aus einem gespeicherten Index), der Dekoder braucht das Paket nicht zu prüfen.
+pub const PROBED: u8 = 8;
 
 /// Bruch (Zähler, Nenner).
 pub type Rational = (i64, i64);
@@ -71,6 +75,9 @@ pub struct Track {
     /// (`ts_offset`), und `seconds` entsteht aus `(pts + shift) · Zeitbasis`; das ändert nur die letzte
     /// Gleitkommastelle der Zeiten. 0 = nicht nachgebaut.
     pub time_shift: i64,
+    /// Die Flags `DISCARD`/`START` sind endgültig (aus einem gespeicherten Index): die Pipeline liest
+    /// keine Paketköpfe, um sie zu bestimmen.
+    pub resolved: bool,
 }
 
 /// Höchstzahl Pakete je Strom (2 h bei 240 Bilder/s); schützt vor riesigen Tabellen.
@@ -78,8 +85,13 @@ pub const MAX_SAMPLES: u64 = 2_000_000;
 /// Größtes einzelnes Paket.
 pub const MAX_SAMPLE_SIZE: u32 = 64 << 20;
 
-/// Erkennt den Container am Dateianfang und liest den Videostrom.
+/// Erkennt den Container am Dateianfang und liest den Videostrom (MPEG-PS/TS bis [`crate::pes::MAX_SCAN`]).
 pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
+    open_with(src, crate::pes::MAX_SCAN)
+}
+
+/// Wie [`open`]; `scan_limit` ist die größte Datei, über die MPEG-PS/TS ihren Zeitindex per Durchlauf baut.
+pub fn open_with(src: &dyn ByteSource, scan_limit: u64) -> Result<Track, VideoError> {
     let mut head = [0u8; 12];
     let n = src.read_at(0, &mut head).map_err(VideoError::Io)?;
     let head = &head[..n];
@@ -96,10 +108,10 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
         }
     }
     if crate::mpegps::probe(src)? {
-        return crate::mpegps::open(src);
+        return crate::mpegps::open_with(src, scan_limit);
     }
     if crate::mpegts::probe(src)? {
-        return crate::mpegts::open(src);
+        return crate::mpegts::open_with(src, scan_limit);
     }
     if crate::mxf::probe(src)? {
         return Ok(crate::mpeg2::track_from_mxf(&crate::mxf::open(src)?));
@@ -108,6 +120,34 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
         "container",
         "weder MP4/MOV, Matroska, MXF noch MPEG-PS",
     ))
+}
+
+/// Der Durchlauf über eine MPEG-PS/TS-Datei bis `limit` Bytes (Rohdaten für den gespeicherten Index,
+/// [`crate::index`]). Andere Container brauchen keinen Index.
+pub fn scan_es(src: &dyn ByteSource, limit: u64) -> Result<crate::pes::Scan, VideoError> {
+    if crate::mpegps::probe(src)? {
+        return crate::mpegps::scan(src, limit);
+    }
+    if crate::mpegts::probe(src)? {
+        return crate::mpegts::scan(src, limit);
+    }
+    let mut head = [0u8; 12];
+    let n = src.read_at(0, &mut head).map_err(VideoError::Io)?;
+    let known = n >= 4 && head[..4] == [0x1a, 0x45, 0xdf, 0xa3]
+        || n >= 8
+            && matches!(
+                &head[4..8],
+                b"ftyp" | b"moov" | b"mdat" | b"free" | b"wide" | b"skip" | b"pnot" | b"uuid"
+            )
+        || crate::mxf::probe(src)?;
+    Err(if known {
+        VideoError::unsupported(
+            "index_not_needed",
+            "MP4/MOV, Matroska und MXF lesen nur ihre Tabellen, kein Index nötig",
+        )
+    } else {
+        VideoError::unsupported("container", "weder MPEG-PS noch MPEG-TS")
+    })
 }
 
 /// Rationale Zahl kürzen und auf `max` begrenzen, Nachbau von ffmpegs `av_reduce`

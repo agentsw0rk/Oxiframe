@@ -3,10 +3,12 @@
 //! Datei. Vergleicht die Antwort mit einer Referenz-Hashliste (`oxiframe hash`).
 //!
 //! Aufruf: `wasmrun <wasm> video <video> [--sph S] [--mode full|skip] [--fuel N|--nofuel]
-//! [--mem MiB] [--ref ref.json] [--bytes] [--parts K] [--threads N]`
+//! [--mem MiB] [--ref ref.json] [--bytes] [--parts K] [--threads N] [--make-index out.idx] [--index in.idx]`
 //! `--parts K`: K Aufrufe (Teil 0..K, je frische Instanz), Listen aneinandergehängt verglichen.
 //! `--threads N`: die K Teile auf N Threads verteilen (je Teil eigene Store/Instanz, gemeinsame Datei).
 //! `--bytes`: Datei als Base64 in der Anfrage (`hash_video_bytes`) statt über `read_at`.
+//! `--make-index out.idx`: statt zu hashen einen Index erzeugen (`{"op":"index"}`, ein Aufruf) und nach `out.idx` schreiben.
+//! `--index in.idx`: den Index (Text) in jede Anfrage geben (`"index"`), Durchlauf entfällt.
 //! `--es`: die Datei ist ein roher MPEG-2-Elementarstrom (`"format":"mpeg2es"`, Zeit = Anzeigeindex/Bildrate).
 
 use std::fs::File;
@@ -66,6 +68,8 @@ pub fn run(wasm: &[u8], args: &[String]) {
         mut parts,
         mut threads,
         mut es,
+        mut make_index,
+        mut index_text,
     ) = (
         1.0f64,
         "full".to_owned(),
@@ -76,6 +80,8 @@ pub fn run(wasm: &[u8], args: &[String]) {
         0u32,
         1usize,
         false,
+        None::<String>,
+        None::<String>,
     );
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
@@ -90,6 +96,15 @@ pub fn run(wasm: &[u8], args: &[String]) {
             "--parts" => parts = it.next().unwrap().parse().unwrap(),
             "--threads" => threads = it.next().unwrap().parse().unwrap(),
             "--es" => es = true,
+            "--make-index" => make_index = Some(it.next().unwrap().clone()),
+            "--index" => {
+                index_text = Some(
+                    std::fs::read_to_string(it.next().unwrap())
+                        .unwrap()
+                        .trim()
+                        .to_owned(),
+                )
+            }
             other => panic!("unbekannte Option {other}"),
         }
     }
@@ -115,9 +130,16 @@ pub fn run(wasm: &[u8], args: &[String]) {
         .unwrap();
 
     let esf = if es { r#","format":"mpeg2es""# } else { "" };
+    let idxf = index_text
+        .as_ref()
+        .map(|t| format!(r#","index":"{t}""#))
+        .unwrap_or_default();
     // Ohne `--parts` ein Aufruf; sonst `parts` Aufrufe (je frische Instanz), Listen aneinander.
-    let calls: Vec<String> = (0..parts.max(1))
+    let calls: Vec<String> = (0..if make_index.is_some() { 1 } else { parts.max(1) })
         .map(|k| {
+            if make_index.is_some() {
+                return r#"{"op":"index"}"#.to_owned();
+            }
             let part = if parts > 0 {
                 format!(r#","part":{k},"parts":{parts}"#)
             } else {
@@ -126,11 +148,11 @@ pub fn run(wasm: &[u8], args: &[String]) {
             if bytes {
                 let data = std::fs::read(path).unwrap();
                 format!(
-                    r#"{{"op":"hash_video_bytes","data":"{}","seconds_per_hash":{sph},"mode":"{mode}"{part}{esf}}}"#,
+                    r#"{{"op":"hash_video_bytes","data":"{}","seconds_per_hash":{sph},"mode":"{mode}"{part}{esf}{idxf}}}"#,
                     oxiframe_core::base64::encode(&data)
                 )
             } else {
-                format!(r#"{{"op":"hash_video","seconds_per_hash":{sph},"mode":"{mode}"{part}{esf}}}"#)
+                format!(r#"{{"op":"hash_video","seconds_per_hash":{sph},"mode":"{mode}"{part}{esf}{idxf}}}"#)
             }
         })
         .collect();
@@ -171,7 +193,12 @@ pub fn run(wasm: &[u8], args: &[String]) {
         peak = peak.max(r.memory);
         reads += r.reads;
         read_bytes += r.bytes;
-        per_part.push(format!("{i}:{:.3e}/{:.1}s", r.fuel as f64, r.secs));
+        per_part.push(format!(
+            "{i}:{:.3e}/{:.1}s/{:.1}MiB-gelesen",
+            r.fuel as f64,
+            r.secs,
+            r.bytes as f64 / (1 << 20) as f64
+        ));
         match r.outcome {
             Err(e) => {
                 error.get_or_insert(e);
@@ -200,7 +227,15 @@ pub fn run(wasm: &[u8], args: &[String]) {
             .join(",")
     );
     let frames = joined.matches("\"frame\"").count();
+    let mut indexed = None;
+    if let (Some(out), None) = (&make_index, &error) {
+        std::fs::write(out, lists[0].as_bytes()).unwrap();
+        indexed = Some(lists[0].len());
+    }
     let verdict = match (&error, &reference) {
+        (None, _) if indexed.is_some() => {
+            format!("Index geschrieben ({} Zeichen)", indexed.unwrap_or(0))
+        }
         (Some(e), _) => format!("FEHLER {e}"),
         (None, Some(r)) if joined == r.trim_end() => format!("BITGLEICH ({frames} Frames)"),
         (None, Some(_)) => format!("ABWEICHUNG {}", &joined[..joined.len().min(200)]),

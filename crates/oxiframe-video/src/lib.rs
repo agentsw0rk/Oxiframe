@@ -14,6 +14,7 @@ pub mod api;
 pub mod decoder;
 pub mod demux;
 pub mod geometry;
+pub mod index;
 pub mod mkv;
 pub mod mp4;
 pub mod mpeg2;
@@ -29,7 +30,7 @@ pub mod yuv;
 mod bytes;
 
 pub use oxiframe_core::hash::FrameHash;
-pub use pipeline::{Mode, Options, Report, Stats, hash_track, hash_video};
+pub use pipeline::{Mode, Options, Report, Stats, hash_track, hash_video, hash_video_indexed};
 pub use source::{ByteSource, SliceSource};
 
 #[cfg(all(feature = "std-fs", unix))]

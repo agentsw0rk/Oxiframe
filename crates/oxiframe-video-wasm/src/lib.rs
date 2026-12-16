@@ -129,6 +129,11 @@ mod tests {
             r#"{"op":"hash_video_bytes","data":"AAAA"}"#,
             r#"{"op":"hash_video_bytes","data":"AAAA","mode":"fast"}"#,
             r#"{"op":"hash_video_bytes","data":"AAAA","tippfehler":1}"#,
+            r#"{"op":"index"}"#,
+            r#"{"op":"index","mode":"skip"}"#,
+            r#"{"op":"hash_video_bytes","data":"AAAA","index":"!!"}"#,
+            r#"{"op":"hash_video_bytes","data":"AAAA","index":"AAAA"}"#,
+            r#"{"op":"hash_video_bytes","data":"AAAA","index":5}"#,
         ] {
             assert!(reply(bad)["err"].is_string(), "{bad}");
         }

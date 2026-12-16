@@ -209,6 +209,7 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
         samples,
         es_map: None,
         time_shift,
+        resolved: false,
     })
 }
 

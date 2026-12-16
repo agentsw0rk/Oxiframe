@@ -1,7 +1,11 @@
-//! `oxiframe-video [--seconds-per-hash S] [--skip] [--part k/K] [--stats] <video>`: hasht ein Video mit der
+//! `oxiframe-video [--seconds-per-hash S] [--skip] [--part k/K] [--index datei.idx] [--stats] <video>`: hasht ein Video mit der
 //! reinen Rust-Kette und gibt die Frame-Liste wie `oxiframe hash` aus (eine Zeile JSON). Fehler:
 //! `{"err":"<art>:<grund>"}` auf stdout und Exit-Code 2. `--stats` schreibt Zähler und Zeit nach
 //! stderr.
+//!
+//! `oxiframe-video index [--stats] <video>` schreibt den gespeicherten Index (Text, Base64, eine Zeile) nach
+//! stdout (MPEG-PS/TS; `... > film.idx`); `--index film.idx` hasht damit ohne Durchlauf über die Datei und ohne
+//! Größengrenze (`docs/wasm-video.md`).
 
 #[cfg(unix)]
 fn main() {
@@ -9,7 +13,13 @@ fn main() {
     let mut options = Options::default();
     let mut stats = false;
     let mut path = None;
-    let mut args = std::env::args().skip(1);
+    let mut index_path: Option<String> = None;
+    let mut make_index = false;
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().map(String::as_str) == Some("index") {
+        make_index = true;
+        args.next();
+    }
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--seconds-per-hash" => {
@@ -28,19 +38,62 @@ fn main() {
                 }
             }
             "--stats" => stats = true,
+            "--index" => index_path = args.next(),
             _ => path = Some(arg),
         }
     }
     let Some(path) = path else {
         eprintln!(
-            "Aufruf: oxiframe-video [--seconds-per-hash S] [--skip] [--part k/K] [--stats] <video>"
+            "Aufruf: oxiframe-video [--seconds-per-hash S] [--skip] [--part k/K] [--index datei.idx] [--stats] <video> | index <video>"
         );
         std::process::exit(64);
     };
     let start = std::time::Instant::now();
+    if make_index {
+        let result = std::panic::catch_unwind(|| {
+            let src = FileSource::open(std::path::Path::new(&path))?;
+            oxiframe_video::index::create_text(&src)
+        })
+        .unwrap_or_else(|_| Err(oxiframe_video::VideoError::Decode("panic".into())));
+        match result {
+            Ok(text) => {
+                if stats {
+                    eprintln!(
+                        "Index {} Zeichen zeit={:.3}s",
+                        text.len(),
+                        start.elapsed().as_secs_f64()
+                    );
+                }
+                println!("{text}");
+            }
+            Err(e) => {
+                println!("{}", serde_json::json!({ "err": e.to_string() }));
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
+    let index =
+        match index_path.map(|p| std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))) {
+            None => None,
+            Some(Ok(text)) => match oxiframe_video::index::decode_text(&text) {
+                Ok(bytes) => Some(bytes),
+                Err(e) => {
+                    println!("{}", serde_json::json!({ "err": e.to_string() }));
+                    std::process::exit(2);
+                }
+            },
+            Some(Err(e)) => {
+                println!("{}", serde_json::json!({ "err": format!("io:{e}") }));
+                std::process::exit(2);
+            }
+        };
     let result = std::panic::catch_unwind(|| {
         let src = FileSource::open(std::path::Path::new(&path))?;
-        hash_video(&src, &options)
+        match &index {
+            Some(index) => oxiframe_video::hash_video_indexed(&src, index, &options),
+            None => hash_video(&src, &options),
+        }
     })
     .unwrap_or_else(|_| Err(oxiframe_video::VideoError::Decode("panic".into())));
     if stats {
