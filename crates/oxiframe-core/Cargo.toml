@@ -1,0 +1,19 @@
+[package]
+name = "oxiframe-core"
+version = "0.1.0"
+edition = "2024"
+description = "Reiner Kern von oxiframe: Hash-Vergleich, MIH-Index, Alignment, Embedding-Vergleich (ohne Dateien, Prozesse, Modell)"
+
+[features]
+# Index auf der Platte (`Index::save`/`Index::load` per mmap). Ohne dieses Feature ist der Kern
+# frei von Datei- und mmap-Zugriffen und baut für `wasm32-unknown-unknown`.
+mmap = ["dep:memmap2"]
+
+[dependencies]
+anyhow = "1.0.105"
+memmap2 = { version = "0.9.12", optional = true }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[dev-dependencies]
+pdqhash = "0.1.1"

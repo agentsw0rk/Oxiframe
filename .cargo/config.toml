@@ -1,0 +1,5 @@
+# WASM-Modul (crates/oxiframe-wasm): WASM-SIMD (simd128) einschalten. wasmtime (auch in
+# ahornblatt-sandbox) unterstützt es standardmäßig; der int8-Embedding-Vergleich braucht damit
+# etwa ein Zehntel des Fuels (docs/wasm-kern.md). Native Builds sind nicht betroffen.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

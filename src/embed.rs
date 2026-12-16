@@ -13,7 +13,11 @@ use anyhow::{Context, Result, bail, ensure};
 use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use candle_transformers::models::siglip;
-use pdqhash::image::RgbImage;
+use image::RgbImage;
+
+pub use oxiframe_core::embed::{
+    EmbeddingComparison, FrameEmbedding, compare_embeddings, similarity,
+};
 
 /// Kantenlänge, die das Modell erwartet.
 pub const INPUT_SIZE: u32 = 224;
@@ -112,18 +116,6 @@ impl Embedder {
         );
         Ok(rows)
     }
-}
-
-/// Kosinus-Ähnlichkeit zweier normierter Embeddings (Skalarprodukt).
-pub fn similarity(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
-
-/// Embedding eines Frames mit Zeitstempel.
-#[derive(Debug, Clone)]
-pub struct FrameEmbedding {
-    pub seconds: f64,
-    pub vector: Vec<f32>,
 }
 
 const BATCH: usize = 16;
@@ -323,58 +315,6 @@ pub fn cached_embed_video(
         eprintln!("Warnung: Embedding-Cache nicht geschrieben: {e:#}");
     }
     Ok(frames)
-}
-
-/// Ergebnis eines Embedding-Vergleichs.
-#[derive(Debug, Clone)]
-pub struct EmbeddingComparison {
-    /// Anteil der Anfrage-Frames mit einem ähnlichen Ziel-Frame.
-    pub query_in_target: f64,
-    /// Anteil der Ziel-Frames mit einem ähnlichen Anfrage-Frame.
-    pub target_in_query: f64,
-    /// `(Anfrage-Zeit, Ziel-Zeit)`: je Anfrage-Frame der beste Zielframe, falls
-    /// seine Ähnlichkeit ≥ Schwelle ist (höchstens ein Paar je Anfrage-Frame).
-    pub pairs: Vec<(f64, f64)>,
-}
-
-/// Brute-Force-Vergleich zweier Videos über Kosinus-Ähnlichkeit.
-pub fn compare_embeddings(
-    query: &[FrameEmbedding],
-    target: &[FrameEmbedding],
-    threshold: f32,
-) -> Option<EmbeddingComparison> {
-    if query.is_empty() || target.is_empty() {
-        return None;
-    }
-    // Nur der beste Treffer je Frame zählt: ein Frame, der vielen Zielframes
-    // ähnelt (selbstähnliches Material), erzeugt so ein Paar statt Dutzender.
-    let best = |from: &[FrameEmbedding], to: &[FrameEmbedding]| -> Vec<Option<usize>> {
-        from.iter()
-            .map(|f| {
-                let (j, s) = to
-                    .iter()
-                    .enumerate()
-                    .map(|(j, t)| (j, similarity(&f.vector, &t.vector)))
-                    .fold((0, f32::NEG_INFINITY), |a, b| if b.1 > a.1 { b } else { a });
-                (s >= threshold).then_some(j)
-            })
-            .collect()
-    };
-    let q_best = best(query, target);
-    let t_best = best(target, query);
-    let pairs = q_best
-        .iter()
-        .enumerate()
-        .filter_map(|(i, j)| j.map(|j| (query[i].seconds, target[j].seconds)))
-        .collect();
-    let query_hit: Vec<bool> = q_best.iter().map(|b| b.is_some()).collect();
-    let target_hit: Vec<bool> = t_best.iter().map(|b| b.is_some()).collect();
-    let share = |hits: &[bool]| hits.iter().filter(|&&h| h).count() as f64 / hits.len() as f64;
-    Some(EmbeddingComparison {
-        query_in_target: share(&query_hit),
-        target_in_query: share(&target_hit),
-        pairs,
-    })
 }
 
 #[cfg(test)]

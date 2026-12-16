@@ -1,0 +1,17 @@
+[package]
+name = "wasmrun"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# wasmtime in der Version von ahornblatt-sandbox (ohne async, ohne wat). Eigenes Projekt außerhalb
+# des Workspace: nur zum Messen des WASM-Moduls (docs/wasm-kern.md, Abschnitt 5 und 8).
+wasmtime = { version = "=50.0.2", default-features = false, features = ["cranelift", "runtime", "std"] }
+oxiframe-core = { path = "../../crates/oxiframe-core", features = ["mmap"] }
+pdqhash = "0.1.1"
+serde_json = "1"
+
+[profile.release]
+debug = false
+
+[workspace]

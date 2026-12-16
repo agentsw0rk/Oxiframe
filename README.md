@@ -59,6 +59,20 @@ Das Modell wird mit `--model models/siglip` oder `OXIFRAME_MODEL_DIR=models/sigl
 Globale Optionen: `--seconds-per-hash <s>` (Standard 1, 0 = jeder Frame), `--query-seconds-per-hash <s>` (Abstand nur für die Anfrage, z. B. 0,2 bei einem 1-s-Index), `--downsample <N>`, `--merge-distance <d>`.
 Alle Optionen zeigt `oxiframe --help` und `oxiframe <befehl> --help`.
 
+**Als WASM-Tool:** Der reine Kern (Hash-Vergleich, Index im Speicher, Alignment, Zusammenfassen, Embedding-Vergleich auf
+fertigen Hashes/Vektoren) liegt im Crate `crates/oxiframe-core` und baut als WASM-Modul nach der ahornblatt Tool-ABI v1
+(`cargo build -p oxiframe-wasm --target wasm32-unknown-unknown --release`, JSON rein und raus, keine Importe). Formate,
+Messwerte und nötige Limits: [docs/wasm-kern.md](docs/wasm-kern.md). Die Operation `hash_frames` hasht RGB24-Frames
+(Base64) im Modul zu PDQ-Hash und Qualität, bitgleich zu `oxiframe hash` (Abschnitt 9 dort); ein Frame kostet
+etwa 50 Fuel je Pixel (640×360: 12 Mio., 1920×1080: 100 Mio.; WASM-SIMD, eigener bitgleicher PDQ-Port), größere Mengen
+werden stückweise gehasht.
+
+**Video ohne ffmpeg (WASM):** `crates/oxiframe-video` demuxt MP4/MOV und Matroska selbst, dekodiert H.264 mit
+`rust_h264` (Fork mit WASM-SIMD unter `third_party/rust_h264`, Herkunft und Lizenz dort) und liefert dieselbe Hash-Liste wie `oxiframe hash`, Zeichen für Zeichen. Was sich nicht exakt
+nachbauen lässt, lehnt es als `unsupported:<grund>` ab. Das Modul `crates/oxiframe-video-wasm` liest die Datei
+über die Importe `host.read_at`/`host.len` und bietet einen Überspring-Modus sowie Päckchen (`part`/`parts`).
+Der SIMD-Fork senkt den Fuel je Film auf 0,36 bis 0,47 des Originals (gemessen, Abschnitt 5a dort). Vertrag, Messwerte und Grenzen: [docs/wasm-video.md](docs/wasm-video.md).
+
 ## So funktioniert es
 
 ```mermaid

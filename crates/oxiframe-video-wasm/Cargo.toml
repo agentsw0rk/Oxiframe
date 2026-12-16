@@ -1,0 +1,18 @@
+[package]
+name = "oxiframe-video-wasm"
+version = "0.1.0"
+edition = "2024"
+description = "oxiframe-Videokette als WASM-Modul (ahornblatt Tool-ABI v1 plus Leseschnittstelle host.read_at/host.len)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["host-read"]
+# Importe `host.read_at` und `host.len` (Datei liegt beim Host). Ohne dieses Feature ist das Modul
+# importfrei und kennt nur `hash_video_bytes` (ganze Datei in der Anfrage).
+host-read = []
+
+[dependencies]
+oxiframe-video = { path = "../oxiframe-video", default-features = false }
+serde_json = "1.0.157"

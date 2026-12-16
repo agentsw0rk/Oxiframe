@@ -137,7 +137,7 @@ impl Default for AlignConfig {
 /// Die Zuordnung Anfrage zu Ziel ist `Ziel(q) = query_start + offset + speed * (q - query_start)`.
 /// `offset` ist also der Zeitversatz `Ziel - Anfrage` bei `query_start` (bei `speed == 1` im
 /// ganzen Segment). Bei `speed != 1` wächst oder schrumpft er entlang des Segments.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Segment {
     /// Zeit des ersten und letzten Treffer-Frames in der Anfrage (Sekunden).
     pub query_start: f64,
@@ -177,6 +177,28 @@ pub fn align(
             }
         }
     }
+    let times: Vec<f64> = query.iter().map(|f| f.seconds).collect();
+    align_pairs(&pairs, &times, config)
+}
+
+/// Wie [`align`], aber die Treffer-Paare kommen aus einem MIH-Index des Ziels im Speicher
+/// ([`crate::index::for_each_similar`]) statt aus dem Vergleich aller Paare. Dieselben Paare in
+/// derselben Reihenfolge, also dasselbe Ergebnis; lohnt bei großen Listen.
+pub fn align_indexed(
+    query: &[FrameHash],
+    target: &[FrameHash],
+    matching: MatchConfig,
+    config: AlignConfig,
+) -> Result<Vec<Segment>> {
+    let usable = |f: &&FrameHash| f.quality >= matching.min_quality;
+    let query: Vec<_> = query.iter().filter(usable).collect();
+    let target: Vec<_> = target.iter().filter(usable).collect();
+    let mut pairs = Vec::new();
+    crate::index::for_each_similar(&query, &target, matching.max_distance, |i, j| {
+        pairs.push((query[i].seconds, target[j].seconds));
+        ensure!(pairs.len() <= MAX_PAIRS, too_many());
+        Ok(())
+    })?;
     let times: Vec<f64> = query.iter().map(|f| f.seconds).collect();
     align_pairs(&pairs, &times, config)
 }

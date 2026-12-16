@@ -1,0 +1,13 @@
+[package]
+name = "oxiframe-wasm"
+version = "0.1.0"
+edition = "2024"
+description = "oxiframe-Kern als WASM-Tool (ahornblatt Tool-ABI v1)"
+
+[lib]
+# cdylib für das .wasm-Modul, rlib für die nativen Tests.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+oxiframe-core = { path = "../oxiframe-core" }
+serde_json = "1.0.157"

@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail, ensure};
-use pdqhash::image::RgbImage;
+use image::RgbImage;
 
 /// Obergrenze je Kantenlänge, damit ein defekter Header nicht beliebig viel Speicher anfordert.
 const MAX_DIM: u32 = 16_384;
