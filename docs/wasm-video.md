@@ -115,8 +115,21 @@ Abgelehnt wird mit `unsupported:`, jeweils mit Grund:
   CLI ab (`r` 50/1, `avg` 145 bis 849 durch 250 und mehr Pakete mit Dauer von 1 bis 2 Takten; CLI `N = 50`, Kette 145
   bis 849), jetzt 0 stumme Abweichungen; die Grenze 4 liegt zwischen dem Größten der bitgleichen (3,0) und dem
   Kleinsten der Abweichenden (5,8). Test: `crates/oxiframe-video/tests/frame_rate_unreliable.rs`
-  (`OXIFRAME_RATE_VECTOR`). Nicht geprüft: Matroska mit HEVC (dort bleibt `r_frame_rate` unbekannt, `avg` aus
-  `DefaultDuration`), PS/TS, MXF.
+  (`OXIFRAME_RATE_VECTOR`). **Weitere Container geprüft (2026-12-17), keine stille Abweichung:** 726 Dateien, 4356 Läufe
+  (je `--seconds-per-hash` 1, 0,5 und 5, Voll und `--skip`, gegen `oxiframe hash`), 0 stumme Abweichungen, kein Code
+  geändert. Matroska (H.264, HEVC, MPEG-2; CFR 24 bis 200, VFR, Rohströme mit fremdem `-framerate`, per `setts`
+  um 0,25 bis 40 verzerrte Zeitstempel, JVT- und FRExt-Vektoren, HEVC-Vektoren): ffprobe setzt `r_frame_rate` gleich
+  `avg_frame_rate` aus `DefaultDuration`, auch bei HEVC und bei Zeitstempeln, die der `DefaultDuration` widersprechen
+  (`r` höchstens größer als `avg`, nie unter `avg/2`); ohne `DefaultDuration` lehnt die Kette mit `no_default_duration`
+  ab. HEVC in MP4 hat dieselbe Lücke wie H.264 (mehrere `stts`-Einträge) und läuft über `check_frame_rate_reliable`
+  (66 Läufe der HEVC-Vektoren abgelehnt, 0 Abweichungen). MPEG-2 in PS/TS: jede nicht gleichmäßige PTS-Folge
+  (VFR, verzerrt, 23,976/29,97/59,94 mit Bilddauer ohne ganze 1/90000 s) wird schon mit `irregular_timestamps`
+  abgelehnt; gleichmäßige Folgen sind bitgleich. MXF OP1a: Rate = EditRate, 15 Bilder/s wird als `container`
+  abgelehnt; sonst bitgleich. Test: `crates/oxiframe-video/tests/frame_rate_parity.rs` (40 Clips, vergleicht
+  `Stats::every` mit dem aus ffprobe nach der CLI-Regel berechneten `N`, auch bei Teilen). Nicht geprüft:
+  echte Rips und Sendungsmitschnitte, Soft-Telecine (`repeat_first_field`), Halbbild-MPEG-2 in PS/TS mit
+  unregelmäßigen Dauern, Mehrprogramm-TS, PTS-Überlauf, MXF mit unregelmäßigen Zeiten, H.264/HEVC in PS/TS
+  (ohnehin als `codec` abgelehnt), `-itsoffset` nur bei CFR.
 
 ## 3b. Etappe 2: Geometrie, Pixelformate, Matroska-Sonderfälle (Stand 2026-12-15)
 

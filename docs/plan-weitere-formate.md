@@ -918,6 +918,15 @@ voll, skip und Teil; `HEVC_FUZZ=<n>`): keine Panik, Zeit- und Pufferschranken ei
 geprüft; ein DV-Strom mit gewöhnlichem `hvc1`-Eintrag, aber RPU-NALs vom Typ 62, wird als `hevc_nal_type` abgelehnt, nicht an der Basisschicht gehasht); HDR10+;
 Soundness der `unsafe`-Tabellen in `rust_h265`; 10-Bit-1080p als Langlauf; MP4-Edit-Listen mit HEVC außer dem CRA-Schnitt; Matroska-Spuren mit mehreren Parametersatz-Arrays.
 
+**Bildrate und `N` außerhalb von MP4 (Stand 2026-12-17).** Untersucht wurde, ob die Kette bei Matroska (H.264, HEVC,
+MPEG-2), HEVC in MP4/MKV, MPEG-2 in PS/TS und MXF ein anderes `N` wählt als die CLI (wie bei MP4 mit mehreren
+`stts`-Einträgen, `frame_rate_unreliable`). Ergebnis: 726 Dateien, 4356 Läufe, 0 stumme Abweichungen, kein Code geändert.
+Matroska: ffprobe setzt `r_frame_rate` gleich `avg_frame_rate` aus `DefaultDuration` (auch HEVC, auch bei widersprechenden
+Zeitstempeln), die Kette tut dasselbe; fehlt die `DefaultDuration`, lehnt sie benannt ab. PS/TS: die strenge
+Gleichmäßigkeitsprüfung (`irregular_timestamps`) fängt jede VFR- oder verzerrte Folge ab. MXF: Rate = EditRate. Regressionstest:
+`tests/frame_rate_parity.rs`. Nicht geprüft: Soft-Telecine (`repeat_first_field`), Mehrprogramm-TS, PTS-Überlauf, echte
+Rips und Mitschnitte. Einzelheiten und Zahlen: `docs/wasm-video.md` (Ablehnungsliste, Punkt Bildrate).
+
 Nicht empfohlen (derzeit): 4:4:4, ProRes/DNxHD, VP8, MPEG-4 ASP/AVI, VP9/AV1. Neu prüfen, wenn eine
 Bestandszählung sie zeigt.
 
