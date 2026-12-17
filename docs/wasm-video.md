@@ -108,6 +108,15 @@ Abgelehnt wird mit `unsupported:`, jeweils mit Grund:
 - Zeitstempel: `pts_not_monotonic` (gleiche oder fallende PTS; ffmpeg wechselt dann auf DTS-Zeiten, das ist
   nicht nachgebaut), `pts_poc_mismatch` (nur Überspringen und Teile: PTS weichen von der Anzeigereihenfolge ab, z. B. B-Bilder
   mit `PTS = DTS` nach `ffmpeg -c copy`; sonst stumm falsche Bildnummern), `no_leading_idr`, `format_change`
+- Bildrate: `frame_rate_unreliable` (nur MP4/MOV ohne von der Datei gesetzte `r_frame_rate`, also mehrere `stts`-Einträge,
+  und `avg_frame_rate` über dem Vierfachen der Rate der längsten Paketdauer; Voll-Modus, Skip und Teile). Die CLI
+  nimmt bei `avg > 2·r` die von ffprobe geschätzte `r_frame_rate` und damit ein anderes `N`; die Schätzung ist nicht
+  nachbaubar. Befund 2026-12-17: 12 JVT-Vektoren (per `ffmpeg -c copy` in MP4) wichen schon im Voll-Modus still von der
+  CLI ab (`r` 50/1, `avg` 145 bis 849 durch 250 und mehr Pakete mit Dauer von 1 bis 2 Takten; CLI `N = 50`, Kette 145
+  bis 849), jetzt 0 stumme Abweichungen; die Grenze 4 liegt zwischen dem Größten der bitgleichen (3,0) und dem
+  Kleinsten der Abweichenden (5,8). Test: `crates/oxiframe-video/tests/frame_rate_unreliable.rs`
+  (`OXIFRAME_RATE_VECTOR`). Nicht geprüft: Matroska mit HEVC (dort bleibt `r_frame_rate` unbekannt, `avg` aus
+  `DefaultDuration`), PS/TS, MXF.
 
 ## 3b. Etappe 2: Geometrie, Pixelformate, Matroska-Sonderfälle (Stand 2026-12-15)
 
@@ -817,7 +826,7 @@ IDR, BLA, VFR, Startzeit ungleich 0, `conformance_window` (1088 auf 1080), Conta
 
 **Abgelehnt, mit festem Namen:** `pix_fmt` (4:2:2, 4:4:4, Grau), `bit_depth`, `hevc_profile`, `hevc_ctb16`, `hevc_layers`, `hevc_eos`, `hevc_no_output_of_prior_pics`, `hevc_nal_type`,
 `hevc_sei47`, `hevc_slice_header_extension`, `hevc_missing_reference`, `hevc_frame_count`, `hevc_decoder`, `dolby_vision`, `start_time` (Matroska, an einem CRA geschnitten),
-`no_leading_irap`, `color_matrix`, `size`, `format_change`, `pts_not_monotonic`, `rotation` (10 Bit), `invalid:...` bei kaputter `hvcC`.
+`no_leading_irap`, `color_matrix`, `size`, `format_change`, `pts_not_monotonic`, `frame_rate_unreliable`, `rotation` (10 Bit), `invalid:...` bei kaputter `hvcC`.
 
 **Teile:** Grenzen an IRAP-Paketen, bei einem CRA mitten im Strom mit Vorlauf ab dem vorigen IRAP. **Die Teillisten müssen nach `frame` zusammengeführt werden** (bei offenen GOPs liegen Bilder
 eines Teils zwischen denen des Nachbarteils); aneinanderhängen nach Teilnummer reicht nur bei geschlossenen GOPs. `scripts/wasmrun` sortiert nach `frame`.

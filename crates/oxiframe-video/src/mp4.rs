@@ -219,6 +219,7 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track, VideoError> {
         .ok_or_else(|| VideoError::invalid("Zeitbasis"))?;
     let time_shift = file_time_shift(&t, &samples, &others, movie_timescale, time_base)?;
     let (avg, r) = frame_rates(&t);
+    check_frame_rate_reliable(&t, avg, r)?;
     Ok(Track {
         container: "mov",
         codec: if hevc { Codec::Hevc } else { Codec::H264 },
@@ -594,6 +595,41 @@ fn frame_rates(t: &TrakInfo) -> (Option<Rational>, Option<Rational>) {
         _ => None,
     };
     (avg, r)
+}
+
+/// Obergrenze für `avg_frame_rate · größte stts-Dauer (s)`, solange `r_frame_rate` unbekannt ist.
+/// Gemessen über 138 H.264-Vektoren als MP4 plus Clips: bitgleiche Fälle höchstens 3,0, Abweichungen
+/// ab 5,8 (siehe `docs/wasm-video.md`); 4 liegt dazwischen.
+const MAX_AVG_OVER_SLOWEST: i128 = 4;
+
+/// Die CLI wählt bei `avg > 2·r` die Rate `r_frame_rate`. Setzt der Demuxer `r_frame_rate` nicht
+/// (mehrere `stts`-Einträge), schätzt ffprobe ihn aus den Zeitstempeln; das ist nicht nachbaubar. Bleibt
+/// die mittlere Rate weit über der Rate der langsamsten Pakete (Pakete mit sehr kurzen Dauern
+/// verfälschen `avg`), kann `avg > 2·r` gelten und die Kette würde ein anderes `N` wählen als die CLI. Das
+/// wird benannt abgelehnt (`unsupported:frame_rate_unreliable`), im Voll-Modus wie bei Skip und Teilen.
+fn check_frame_rate_reliable(
+    t: &TrakInfo,
+    avg: Option<Rational>,
+    r: Option<Rational>,
+) -> Result<(), VideoError> {
+    let (Some((n, d)), None) = (avg, r) else {
+        return Ok(());
+    };
+    let slowest = t
+        .stts
+        .iter()
+        .filter(|&&(count, _)| count > 0)
+        .map(|&(_, delta)| delta as i128)
+        .max()
+        .unwrap_or(0);
+    // avg · slowest / timescale > MAX  <=>  n · slowest > MAX · d · timescale
+    if n as i128 * slowest > MAX_AVG_OVER_SLOWEST * d as i128 * t.timescale as i128 {
+        return Err(VideoError::unsupported(
+            "frame_rate_unreliable",
+            "r_frame_rate nicht bestimmbar, mittlere Bildrate weit über der der langsamsten Pakete",
+        ));
+    }
+    Ok(())
 }
 
 fn build_samples(
