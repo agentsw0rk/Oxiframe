@@ -12,8 +12,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use oxiframe::hash::hash_video;
-use oxiframe::ingest::Sampling;
+use oxiframe_ffmpeg_ref::hash_video;
+use oxiframe_ffmpeg_ref::ingest::Sampling;
 use oxiframe_video::demux::{self, KEY};
 use oxiframe_video::{FileSource, Mode, Options};
 

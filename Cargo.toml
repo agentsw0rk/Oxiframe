@@ -5,9 +5,9 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace]
-members = [".", "crates/oxiframe-core", "crates/oxiframe-wasm", "crates/oxiframe-video", "crates/oxiframe-video-wasm"]
-# `cargo test`/`cargo clippy` ohne `-p` prüfen alle drei Crates.
-default-members = [".", "crates/oxiframe-core", "crates/oxiframe-wasm", "crates/oxiframe-video", "crates/oxiframe-video-wasm"]
+members = [".", "crates/oxiframe-core", "crates/oxiframe-wasm", "crates/oxiframe-video", "crates/oxiframe-video-wasm", "crates/oxiframe-ffmpeg-ref"]
+# `cargo test`/`cargo clippy` ohne `-p` prüfen alle Crates.
+default-members = [".", "crates/oxiframe-core", "crates/oxiframe-wasm", "crates/oxiframe-video", "crates/oxiframe-video-wasm", "crates/oxiframe-ffmpeg-ref"]
 
 [dependencies]
 anyhow = "1.0.105"
@@ -24,6 +24,8 @@ serde_json = "1.0.157"
 [dev-dependencies]
 # Bitgleichheit der reinen Rust-Videokette gegen die CLI (tests/video_pipeline.rs).
 oxiframe-video = { path = "crates/oxiframe-video" }
+# Alte ffmpeg-Hashkette als Referenz (Dev-Crate, nie in der Release-Binärdatei; siehe README.md).
+oxiframe-ffmpeg-ref = { path = "crates/oxiframe-ffmpeg-ref" }
 # Referenz für PDQ: die CLI rechnet mit dem Port im Kern; `pdqhash` belegt in den Tests, dass er bitgleich ist.
 pdqhash = "0.1.1"
 

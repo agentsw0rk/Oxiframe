@@ -108,6 +108,9 @@ Details, Formate und Messwerte: [docs/technik.md](docs/technik.md).
 - Offen: Dekodieren mit `ffmpeg` im C-Pfad ist der Engpass, eine Parallelisierung fehlt.
 - Offen: Der Aufbau eines Embedding-Index braucht etwa 0,45 s je Frame (nur CPU).
 - Offen: Embedding-Suche ist ein exakter Scan (kein ANN); Audio-Embeddings und Whisper fehlen.
+- Tests: `tests/golden/` hält Ausgaben der heutigen ffmpeg-CLI für 28 kleine Clips fest (Golden, `scripts/make-golden.sh`);
+  `tests/golden.rs` prüft die reine Rust-Videokette dagegen, ohne ffmpeg. Das Dev-Crate `crates/oxiframe-ffmpeg-ref` (nicht Teil
+  der `oxiframe`-Binärdatei) bewahrt die ffmpeg-Kette als Testreferenz.
 
 Alle Messwerte und Grenzen: [docs/technik.md](docs/technik.md). Konzept und Roadmap: [Work.md](Work.md).
 

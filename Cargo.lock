@@ -1468,6 +1468,7 @@ dependencies = [
  "image",
  "memmap2",
  "oxiframe-core",
+ "oxiframe-ffmpeg-ref",
  "oxiframe-video",
  "pdqhash",
  "serde",
@@ -1482,6 +1483,17 @@ dependencies = [
  "memmap2",
  "pdqhash",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "oxiframe-ffmpeg-ref"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "image",
+ "oxiframe-core",
  "serde_json",
 ]
 

@@ -7,6 +7,23 @@ nachgebaut (Schritt 3, umgesetzt; Einzelheiten in `docs/wasm-video.md` 3d). `--d
 liefern damit dieselben Bilder und Hashes wie die heutige CLI, wo die Kette das Video annimmt; wo nicht, lehnt sie benannt ab
 (`unsupported:scale_<grund>`). Die Abschnitte 0, 1.2, 1.3, 2.1, 4, 5, 6 und 7 sind angepasst; Variante A bleibt als Vergleich stehen.
 
+**Stand 2026-12-17 (nach 298ac96): Schritt 0a und Schritt 1 sind erledigt, ohne Änderung an `src/`.**
+- **0a Goldens:** `scripts/make-golden.sh` (nur Shell) erzeugt 28 Clips mit ffmpeg 8.1.2 (zusammen 1,56 MB, größter 125 KB, `-threads 1`,
+  `bitexact`, `-map_metadata -1`; zwei Läufe liefern gleiche Bytes) nach `tests/golden/clips` (`.gitattributes`: `binary`).
+  Aus der heutigen CLI (Release-Build von 298ac96, ruft ffmpeg) entstehen 69 Erwartungsdateien in `tests/golden/expected`: Originalgröße
+  sph 1, 0,2 und 0 sowie `--downsample 64` und `224`. Die Kette (`oxiframe-video`, voll und `--skip`) trifft 66 davon **byteidentisch**,
+  3 Clips lehnt sie benannt ab (`reject_hevc.ts`: `unsupported:codec`, `reject_444.mp4`: `unsupported:pix_fmt`, `reject_mpeg4.avi`:
+  `unsupported:container`); **Abweichungen: 0**. `tests/golden.rs` prüft das ohne ffmpeg, dazu die Prüfsummen (`SHA256SUMS`); neue Stufe `golden`
+  in `scripts/run-tests.sh` (auch in `quick`). Abweichung vom Entwurf in 3.3: `h264_crop.mkv` (Matroska `PixelCrop*`) lässt sich mit ffmpeg allein
+  nicht erzeugen; stattdessen `h264_sps_crop.mkv` (SPS-Beschnitt 160×90); der Container-Beschnitt bleibt in `tests/video_geometry.rs`.
+  Zeile 22 (`reject_h264.ts`) ist ersetzt durch `h264_b3.ts`, `h264_b3.m2ts`, `h264_mbaff.ts` (laufen, Etappe 6) und `reject_hevc.ts`.
+- **1 Dev-Crate:** `crates/oxiframe-ffmpeg-ref` (`publish = false`, Workspace-Mitglied, nur `[dev-dependencies]` des Wurzelcrates) enthält die Kopie
+  von `src/ingest.rs` und `hash_video`. Zyklenfrei, weil es nur von `oxiframe-core` und `image` abhängt und `Sampling` selbst definiert
+  (`oxiframe_ffmpeg_ref::ingest::Sampling`). `oxiframe-ffmpeg-ref hash [--seconds-per-hash S] [--downsample N] <video>` liefert für alle 69 Fälle
+  dieselben Bytes wie die alte CLI (`tests/ffmpeg_ref_golden.rs`; zusätzlich Skriptlauf `make-golden.sh --expected` mit dem Programm: `diff -r` leer;
+  Fehlerfall gleiche Meldung und Exit 1). Die zehn Tests `tests/video_*.rs` (die acht aus 3.1 sowie `video_scale.rs` und `video_h264_ts.rs`) rufen
+  `oxiframe_ffmpeg_ref::hash_video` auf; `src/ingest.rs` und `src/hash.rs` sind unverändert (die Kopie ist zeitweise doppelt vorhanden).
+
 **Entscheidung (vorgegeben):** Die CLI `oxiframe` startet nie mehr `ffmpeg` oder `ffprobe`, auch nicht als Rückfall.
 Frames, Zeiten und Bildrate kommen nur noch aus `crates/oxiframe-video`. Was die Kette mit `unsupported:<grund>` ablehnt,
 lässt sich nicht hashen; die CLI endet dann mit einer klaren Meldung (Grund, Datei). ffmpeg bleibt ein reines Test- und
@@ -433,9 +450,9 @@ unverändert, und `cargo build --release -p oxiframe-video-wasm --target wasm32-
 
 | Schritt | Inhalt | hängt ab von | Abnahme |
 |---|---|---|---|
-| **0a Goldens erfassen** | `scripts/make-golden.sh`, `tests/golden/` (Clips, `SHA256SUMS`, `expected/*.json` aus der **alten** CLI), `tests/golden.rs` zunächst gegen die alte `hash_video` | – | Test grün mit der alten CLI; Clips ≤ 150 KB, gesamt ≤ 2,5 MB; Skript nur Shell; ffmpeg-Version im README des Ordners; keine Änderung an `src/` |
+| **0a Goldens erfassen** (erledigt) | `scripts/make-golden.sh`, `tests/golden/` (Clips, `SHA256SUMS`, `expected/*.json` aus der **alten** CLI), `tests/golden.rs` zunächst gegen die alte `hash_video` | – | Test grün mit der alten CLI; Clips ≤ 150 KB, gesamt ≤ 2,5 MB; Skript nur Shell; ffmpeg-Version im README des Ordners; keine Änderung an `src/` |
 | **0b Bestandsscan** (optional, empfohlen) | `scripts/scan-formats.sh <ordner>`: ruft `oxiframe-video --stats` je Datei und zählt Gründe (Histogramm, Shell/awk) | – | Liste „Grund → Anzahl, Beispiel“; keine Dateinamen ins Repo |
-| **1 Dev-Crate ffmpeg-Referenz** | `crates/oxiframe-ffmpeg-ref` (lib + bin, `publish = false`) mit dem heutigen `ingest.rs` + `hash_video`; Wurzel-`[dev-dependencies]`; `cli()` in den 8 `tests/video_*.rs` darauf umstellen | 0a | `oxiframe-ffmpeg-ref hash` == Goldens (Bytes); alle Tests grün mit derselben Zahl Vergleiche; `src/` unverändert |
+| **1 Dev-Crate ffmpeg-Referenz** (erledigt) | `crates/oxiframe-ffmpeg-ref` (lib + bin, `publish = false`) mit dem heutigen `ingest.rs` + `hash_video`; Wurzel-`[dev-dependencies]`; `cli()` in den 8 `tests/video_*.rs` darauf umstellen | 0a | `oxiframe-ffmpeg-ref hash` == Goldens (Bytes); alle Tests grün mit derselben Zahl Vergleiche; `src/` unverändert |
 | **2 Bild-Schnittstelle der Kette** | `hash_track_with_frames` öffentlich und dokumentiert; `pipeline::frame_rate` `pub`; `FileSource` portabel; `Send + Sync`-Zusicherung für `Track` | – | oxiframe-video-Tests grün; WASM baut; Ausgabe des WASM-Moduls auf einem Clip unverändert (`scripts/wasmrun --ref`) |
 | **3 Skalierer** (umgesetzt, Variante B) | `oxiframe-video/src/scale.rs` (ffmpegs Lanczos auf YUV bitgleich, Zweischritt, 8/10 Bit, 4:2:0/4:2:2) + `hash_*_scaled` + `oxiframe-video --downsample N`; Einheitentests (gleiche Größe = allgemeiner Pfad, konstantes Bild bleibt konstant, 1×1 ohne Panik, zu große Ziele abgelehnt, Filter gleich glibc-`sin`); `crates/oxiframe-video/tests/scale_bitexact.rs` (Rohebenen gegen ffmpeg), `tests/video_scale.rs` (Clips gegen die CLI) | – | Tests grün; keine neue externe Abhängigkeit; Ergebnis: `docs/wasm-video.md` 3d |
 | **4 Umstellung `ingest.rs` (einkernig)** | `ingest.rs` auf die Kette (`open_with(u64::MAX)`, `hash_track_with_frames`, Skalierung, `VideoRejected`, Zeit-Warnung, `catch_unwind`); `hash.rs`/`embed.rs` anpassen; `oxiframe-video` wird normale Abhängigkeit; `normalize_times`-Tests ziehen in die Kette | 1, 2, 3 | Golden-Test byte-gleich (threads 1); `tests/video_*` grün gegen die ffmpeg-Referenz; `grep -rn 'Command::new' src/` ohne ffmpeg/ffprobe; `Cargo.toml` ohne neue externe Crates; Exit-Code 3 für einen Ablehnungsclip (Integrationstest über `CARGO_BIN_EXE_oxiframe`) |

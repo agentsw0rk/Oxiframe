@@ -12,8 +12,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use oxiframe::hash::hash_video;
-use oxiframe::ingest::Sampling;
+use oxiframe_ffmpeg_ref::hash_video;
+use oxiframe_ffmpeg_ref::ingest::Sampling;
 use oxiframe_video::mpeg2::{track_from_es, track_from_source};
 use oxiframe_video::pipeline::hash_track;
 use oxiframe_video::{Mode, Options, SliceSource};

@@ -1,0 +1,16 @@
+[package]
+name = "oxiframe-ffmpeg-ref"
+version = "0.1.0"
+edition = "2024"
+description = "Entwicklungswerkzeug: die alte ffmpeg-Hashkette von oxiframe als Referenz für Tests (nie im Produkt)"
+publish = false
+
+# Hängt nur von `oxiframe-core` (Hash-Typen, PDQ) und `image` ab, nicht vom Wurzelcrate: So kann das
+# Wurzelcrate dieses Crate als `[dev-dependencies]` einbinden, ohne Zyklus. Die Typen `Sampling` und `Frame`
+# sind hier eigene Kopien (siehe README.md, Abschnitt Dev-Crate).
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+image = "0.23.14"
+oxiframe-core = { path = "../oxiframe-core" }
+serde_json = "1.0.157"

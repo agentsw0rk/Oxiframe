@@ -289,7 +289,8 @@ Weitere Messungen: Binärindex mit 1 Mio. Hashes (Abschnitt 5), Embedding-Index 
 (änderbar mit `OXIFRAME_TEST_LOG_DIR`) und zeigt am Ende eine Tabelle. Der Exit-Code ist ≠ 0, wenn eine Stufe fehlschlägt.
 
 ```sh
-scripts/run-tests.sh                 # quick: fmt, clippy, cargo test --release
+scripts/run-tests.sh                 # quick: fmt, clippy, cargo test --release, golden
+scripts/run-tests.sh golden          # nur der Golden-Test (ohne ffmpeg, siehe unten)
 scripts/run-tests.sh video           # Smoke-Tests mit Videos (fehlende Testvideos in testdata/ werden per ffmpeg erzeugt)
 OXIFRAME_SIGLIP_DIR=models/siglip scripts/run-tests.sh model        # SigLIP-Tests
 THREATEXCHANGE_DIR=/pfad/zu/ThreatExchange scripts/run-tests.sh reference
@@ -301,6 +302,13 @@ scripts/run-tests.sh --help
 
 `quick` führt auch die schnellen Tests für lange Videos aus (`tests/align_long.rs`: Schnittliste 2 h, 30-s-Clip in
 3-h-Ziel, Standbild-Block; `tests/time_base.rs`: Zeitbasis mit `ffmpeg`, übersprungen ohne `ffmpeg`).
+Die Stufe `golden` (auch in `quick`) braucht kein ffmpeg: `tests/golden.rs` hasht die 28 Clips unter `tests/golden/clips` mit der
+reinen Rust-Kette (`oxiframe-video`, voll und `--skip`) und vergleicht Byte für Byte mit `tests/golden/expected/`, den
+festgehaltenen Ausgaben der alten ffmpeg-CLI (66 bitgleich, 3 erwartete Ablehnungen; `--downsample 64` und `224` sind
+hartes Golden). `tests/ffmpeg_ref_golden.rs` belegt (mit ffmpeg), dass das Dev-Crate `oxiframe-ffmpeg-ref` dieselben Bytes
+wie die alte CLI liefert. Die Tests `tests/video_*.rs` messen die Kette gegen `oxiframe_ffmpeg_ref::hash_video` statt gegen
+`oxiframe::hash::hash_video`. Herkunft der Clips: `tests/golden/README.md`, `scripts/make-golden.sh`.
+
 Die Stufe `long` führt die ignorierten Tests aus: Skalierung des Alignments (bis 5·10^7 Paare) und Index mit 36 Mio.
 Hashes (ca. 6,6 GB RAM, 4,4 GB Datei; `OXIFRAME_BENCH_FRAMES` ändert die Zahl). Bekannte Lücken (Tests, die die
 gewünschte Eigenschaft prüfen und mit `#[ignore = "bekannte Lücke: ..."]` markiert sind) gibt es derzeit keine; die
@@ -366,6 +374,8 @@ der Scorequelle.
 | Datei | Inhalt |
 |---|---|
 | `src/ingest.rs` | Frames über `ffmpeg`-Unterprozess |
+| `crates/oxiframe-ffmpeg-ref/` | Dev-Crate (`publish = false`, nur `[dev-dependencies]`): Kopie der alten ffmpeg-Kette (`ingest.rs`, `hash_video`) und Programm `oxiframe-ffmpeg-ref hash` als Referenz für Tests |
+| `tests/golden/`, `tests/golden.rs`, `scripts/make-golden.sh` | Golden-Clips und festgehaltene Ausgaben der alten CLI, siehe `tests/golden/README.md` |
 | `src/hash.rs` | PDQ pro Frame (Port `oxiframe_core::pdq`; Crate `pdqhash` nur als Referenz in den Tests); Typen `PdqHash`/`FrameHash` in `crates/oxiframe-core/src/hash.rs` |
 | `crates/oxiframe-core/src/matching.rs` | vPDQ-Matching in beide Richtungen, Zusammenfassen gleicher Frames |
 | `crates/oxiframe-core/src/align.rs` | Alignment: gemeinsame Abschnitte, Zeitversatz, Länge |

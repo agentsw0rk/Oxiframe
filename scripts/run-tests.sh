@@ -15,7 +15,9 @@ usage() {
 Verwendung: scripts/run-tests.sh [Optionen] [Stufe ...]
 
 Stufen (kombinierbar, Standard: quick):
-  quick       fmt, clippy und cargo test --release
+  quick       fmt, clippy, cargo test --release und golden
+  golden      Golden-Test (tests/golden.rs): reine Rust-Videokette gegen die festgehaltenen Ausgaben der alten
+              ffmpeg-CLI, ohne ffmpeg; mit ffmpeg zusätzlich die Abnahme der ffmpeg-Referenz (tests/ffmpeg_ref_golden.rs)
   video       Smoke-Tests mit echten Videos (erzeugt fehlende Testvideos per ffmpeg)
   model       SigLIP-Tests inkl. Embedding-Index (nur mit Modell, sonst übersprungen)
   reference   Abgleich mit Metas Referenz-Hashes (nur mit THREATEXCHANGE_DIR)
@@ -55,12 +57,13 @@ EOF
 }
 
 # ---------------------------------------------------------------- Argumente
-WANT_QUICK=0 WANT_VIDEO=0 WANT_MODEL=0 WANT_REFERENCE=0 WANT_BENCH=0 WANT_LONG=0 WANT_CALIB=0
+WANT_GOLDEN=0 WANT_QUICK=0 WANT_VIDEO=0 WANT_MODEL=0 WANT_REFERENCE=0 WANT_BENCH=0 WANT_LONG=0 WANT_CALIB=0
 MODEL_DIR_ARG=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -h | --help) usage; exit 0 ;;
         quick) WANT_QUICK=1 ;;
+        golden) WANT_GOLDEN=1 ;;
         video) WANT_VIDEO=1 ;;
         model) WANT_MODEL=1 ;;
         reference) WANT_REFERENCE=1 ;;
@@ -77,9 +80,10 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-if [ $((WANT_QUICK + WANT_VIDEO + WANT_MODEL + WANT_REFERENCE + WANT_BENCH + WANT_LONG + WANT_CALIB)) -eq 0 ]; then
+if [ $((WANT_GOLDEN + WANT_QUICK + WANT_VIDEO + WANT_MODEL + WANT_REFERENCE + WANT_BENCH + WANT_LONG + WANT_CALIB)) -eq 0 ]; then
     WANT_QUICK=1
 fi
+[ $WANT_QUICK = 1 ] && WANT_GOLDEN=1
 
 # ---------------------------------------------------------------- Ausgabe
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -225,6 +229,7 @@ stage_prereq() {
 stage_fmt() { cargo fmt --check; }
 stage_clippy() { cargo clippy --all-targets -- -D warnings; }
 stage_unit() { cargo test --release; }
+stage_golden() { cargo test --release --test golden --test ffmpeg_ref_golden -- --nocapture; }
 
 stage_video() {
     CHECK_FAILS=0
@@ -415,6 +420,11 @@ if [ $WANT_QUICK = 1 ]; then
     else
         skip_stage "fmt" "$NO_CARGO"; skip_stage "clippy" "$NO_CARGO"; skip_stage "unit (cargo test)" "$NO_CARGO"
     fi
+fi
+
+if [ $WANT_GOLDEN = 1 ]; then
+    if [ $CARGO_OK = 1 ]; then run_stage "golden (Videokette)" golden stage_golden
+    else skip_stage "golden (Videokette)" "$NO_CARGO"; fi
 fi
 
 if [ $WANT_VIDEO = 1 ]; then
