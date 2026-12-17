@@ -83,11 +83,14 @@ pub struct Report {
     pub stats: Stats,
 }
 
-/// Anteil der Zeitschritte, der höchstens repariert werden darf (wie `ingest::MAX_REPAIR_SHARE`).
+/// Anteil der Zeitschritte, der höchstens repariert werden darf, bevor auf `Frame/Bildrate` zurückgefallen wird.
 const MAX_REPAIR_SHARE: f64 = 0.1;
 
-/// Kopie von `oxiframe::ingest::normalize_times` (die CLI liegt nicht im Kern; gleiche Rechnung,
-/// gleiche Reihenfolge der Gleitkomma-Operationen).
+/// Macht aus rohen Zeitstempeln (Sekunden) streng monotone Zeiten, Frame 0 = 0 s (die einzige Fassung; die CLI nutzt sie
+/// über die Kette, die alte ffmpeg-Referenz hat eine eigene Kopie). Gleiche Rechnung,
+/// gleiche Reihenfolge der Gleitkomma-Operationen wie in der alten CLI. `nominal_step` ist der erwartete Abstand zweier
+/// gewählter Frames (`N / Bildrate`); Schritte mit `0 < Δ ≤ max(60 s, 20·nominal_step)` bleiben erhalten, Stillstand,
+/// Rücksprünge und große Sprünge werden durch `nominal_step` ersetzt. Zweiter Wert: Zahl der Reparaturen.
 pub fn normalize_times(raw: &[f64], nominal_step: f64) -> (Vec<f64>, usize) {
     let Some(&first) = raw.first() else {
         return (Vec::new(), 0);
@@ -1221,4 +1224,44 @@ fn frame_times(
             .collect();
     }
     times
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_times;
+
+    #[test]
+    fn normal_times_start_at_zero() {
+        let (t, repairs) = normalize_times(&[0.0, 1.0, 2.0, 3.0], 1.0);
+        assert_eq!((t, repairs), (vec![0.0, 1.0, 2.0, 3.0], 0));
+        // Startoffset (und unregelmäßige Abstände) bleiben erhalten, nur Frame 0 wird 0.
+        let (t, repairs) = normalize_times(&[100.5, 101.5, 103.0], 1.0);
+        assert_eq!((t, repairs), (vec![0.0, 1.0, 2.5], 0));
+        assert_eq!(normalize_times(&[], 1.0), (Vec::new(), 0));
+        assert_eq!(normalize_times(&[7.0], 1.0), (vec![0.0], 0));
+    }
+
+    #[test]
+    fn stall_backjump_and_jump_are_repaired() {
+        // Stillstand: gleiche Zeit zweimal.
+        let (t, r) = normalize_times(&[0.0, 1.0, 1.0, 2.0], 1.0);
+        assert_eq!((t, r), (vec![0.0, 1.0, 2.0, 3.0], 1));
+        // Rücksprung um 100 s: danach geht es mit den echten Abständen weiter.
+        let (t, r) = normalize_times(&[0.0, 1.0, 2.0, -98.0, -96.5], 1.0);
+        assert_eq!((t, r), (vec![0.0, 1.0, 2.0, 3.0, 4.5], 1));
+        // Sprung vorwärts um 3600 s.
+        let (t, r) = normalize_times(&[0.0, 1.0, 3601.0, 3602.0], 1.0);
+        assert_eq!((t, r), (vec![0.0, 1.0, 2.0, 3.0], 1));
+        // Wiederholung der Zeit nach einem Rücksprung auf vorher Gesehenes.
+        let (t, r) = normalize_times(&[0.0, 1.0, 2.0, 1.0, 2.0], 1.0);
+        assert_eq!(r, 1);
+        assert!(t.windows(2).all(|w| w[1] > w[0]));
+    }
+
+    #[test]
+    fn jump_limit_scales_with_step() {
+        // Schritt 10 s: Grenze 200 s, 150 s sind erlaubt, 250 s nicht.
+        assert_eq!(normalize_times(&[0.0, 150.0], 10.0), (vec![0.0, 150.0], 0));
+        assert_eq!(normalize_times(&[0.0, 250.0], 10.0), (vec![0.0, 10.0], 1));
+    }
 }

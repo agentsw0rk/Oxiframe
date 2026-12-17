@@ -34,7 +34,7 @@ Query in Target | Target in Query | Video
 ## Installation
 
 1. Rust installieren (Edition 2024) und bauen: `cargo build --release`. Das Binary liegt in `target/release/oxiframe`.
-2. `ffmpeg` und `ffprobe` im `PATH` bereitstellen (nur zur Laufzeit nötig, nicht zum Bauen).
+2. Kein ffmpeg nötig: `oxiframe` dekodiert selbst (reine Rust-Kette `crates/oxiframe-video`). Formate, die sie nicht annimmt, lehnt die CLI mit `unsupported:<grund>` und Exit-Code 3 ab.
 3. Optional, nur für Embeddings: das Modell SigLIP (`google/siglip-base-patch16-224`, Apache-2.0, ca. 813 MB) laden:
 
 ```sh
@@ -77,7 +77,7 @@ Der SIMD-Fork senkt den Fuel je Film auf 0,36 bis 0,47 des Originals (gemessen, 
 
 ```mermaid
 flowchart LR
-    V["Video"] --> F["ffmpeg: Frames"]
+    V["Video"] --> F["Rust-Kette: Frames"]
     F --> P["PDQ-Hash (256 Bit)"]
     F --> S["SigLIP-Embedding"]
     P --> I1["Index: Multi-Index-Hashing"]
@@ -105,7 +105,7 @@ Details, Formate und Messwerte: [docs/technik.md](docs/technik.md).
 - Geschlossen: F1 (dieselbe Stelle mehrfach im Ziel ergibt je Kopie ein eigenes Segment; Wiederholungen unter
   `2·min_matches` Frames werden nicht gemeldet).
 - Offen: Alle Schwellen sind unkalibriert (u. a. Embedding-Schwelle 0,90, Alignment-Standardwerte).
-- Offen: Dekodieren mit `ffmpeg` im C-Pfad ist der Engpass, eine Parallelisierung fehlt.
+- Offen: Das Dekodieren läuft einkernig (Parallelität folgt); Videos außerhalb der unterstützten Formate sind nicht hashbar.
 - Offen: Der Aufbau eines Embedding-Index braucht etwa 0,45 s je Frame (nur CPU).
 - Offen: Embedding-Suche ist ein exakter Scan (kein ANN); Audio-Embeddings und Whisper fehlen.
 - Tests: `tests/golden/` hält Ausgaben der heutigen ffmpeg-CLI für 28 kleine Clips fest (Golden, `scripts/make-golden.sh`);

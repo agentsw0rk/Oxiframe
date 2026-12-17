@@ -3,7 +3,7 @@
 //! Die Gewichte (`model.safetensors` von `google/siglip-base-patch16-224`,
 //! Apache-2.0) liegen in einem lokalen Ordner und nicht im Repository.
 //! Frames müssen bereits 224×224 groß sein (`Sampling::downsample`);
-//! Skalieren übernimmt ffmpeg, wie es auch der HF-Prozessor tut (Stauchen,
+//! Skalieren übernimmt die Videokette (ffmpegs Lanczos nachgebaut, Stauchen,
 //! kein Seitenverhältnis erhalten).
 
 use std::fs;
@@ -126,7 +126,6 @@ pub fn embed_video(
     path: &Path,
     seconds_per_frame: f64,
 ) -> Result<Vec<FrameEmbedding>> {
-    let rate = crate::ingest::frame_rate(path)?;
     let sampling = crate::ingest::Sampling {
         seconds_per_hash: seconds_per_frame,
         downsample: Some((INPUT_SIZE, INPUT_SIZE)),
@@ -140,17 +139,23 @@ pub fn embed_video(
     };
     let mut error = None;
     // Die Zeiten liegen erst nach dem Dekodieren vor und werden danach zugeordnet.
-    let times = crate::ingest::for_each_frame(path, rate, sampling, |frame| {
-        if error.is_some() {
-            return;
-        }
-        pending.push(frame.image);
-        if pending.len() >= BATCH
-            && let Err(e) = flush(&mut pending, &mut vectors)
-        {
-            error = Some(e);
-        }
-    })?;
+    let times = crate::ingest::for_each_frame(
+        path,
+        sampling,
+        crate::ingest::Decode::default(),
+        Some(&mut |frame: crate::ingest::Frame| {
+            if error.is_some() {
+                return;
+            }
+            pending.push(frame.image);
+            if pending.len() >= BATCH
+                && let Err(e) = flush(&mut pending, &mut vectors)
+            {
+                error = Some(e);
+            }
+        }),
+    )?
+    .times;
     if let Some(e) = error {
         return Err(e);
     }

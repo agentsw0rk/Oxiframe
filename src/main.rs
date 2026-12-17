@@ -1,4 +1,6 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -9,7 +11,7 @@ use oxiframe::embed::{
 use oxiframe::embindex::{self, Dtype, EmbIndex, EmbIndexWriter};
 use oxiframe::hash::hash_video;
 use oxiframe::index::{AlignedMatch, Index, IndexBuilder};
-use oxiframe::ingest::Sampling;
+use oxiframe::ingest::{RejectKind, Sampling, VideoRejected, reject_code};
 use oxiframe::matching::{MatchConfig, compare, merge_similar};
 
 #[derive(Parser)]
@@ -231,7 +233,43 @@ enum IndexCommand {
     },
 }
 
-fn main() -> Result<()> {
+/// Exit-Codes: 0 Erfolg, 1 sonstiger Fehler, 2 Aufruf (clap), 3 Video von der Kette nicht unterstützt (`unsupported:<grund>`).
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Error: {error:?}");
+            match error.downcast_ref::<VideoRejected>() {
+                Some(r) if r.kind == RejectKind::Unsupported => ExitCode::from(3),
+                _ => ExitCode::FAILURE,
+            }
+        }
+    }
+}
+
+/// Zählt übersprungene Videos je Grund (`unsupported:codec` usw.) für die Zusammenfassung am Ende.
+#[derive(Default)]
+struct Skipped {
+    total: usize,
+    reasons: BTreeMap<String, usize>,
+}
+
+impl Skipped {
+    fn add(&mut self, error: &anyhow::Error) {
+        self.total += 1;
+        eprintln!("  übersprungen: {error:#}");
+        let reason = reject_code(error).unwrap_or_else(|| "sonstiger Fehler".to_owned());
+        *self.reasons.entry(reason).or_default() += 1;
+    }
+
+    fn summary(&self) {
+        for (reason, n) in &self.reasons {
+            eprintln!("{n}x {reason}");
+        }
+    }
+}
+
+fn run() -> Result<()> {
     let cli = Cli::parse();
     let sampling = Sampling {
         seconds_per_hash: cli.seconds_per_hash,
@@ -317,7 +355,7 @@ fn main() -> Result<()> {
             min_quality,
         }) => {
             let mut builder = IndexBuilder::default();
-            let mut failed = 0;
+            let mut skipped = Skipped::default();
             for (i, video) in videos.iter().enumerate() {
                 eprintln!("[{}/{}] {}", i + 1, videos.len(), video.display());
                 match hash(video) {
@@ -326,12 +364,12 @@ fn main() -> Result<()> {
                         eprintln!("  {n} von {} Frames indexiert", frames.len());
                     }
                     Err(e) => {
-                        failed += 1;
-                        eprintln!("  übersprungen: {e:#}");
+                        skipped.add(&e);
                     }
                 }
             }
-            if failed == videos.len() {
+            if skipped.total == videos.len() {
+                skipped.summary();
                 bail!("kein Video konnte verarbeitet werden");
             }
             let index = builder.build()?;
@@ -342,8 +380,9 @@ fn main() -> Result<()> {
                 index.len(),
                 output.display()
             );
-            if failed > 0 {
-                bail!("{failed} Video(s) übersprungen");
+            if skipped.total > 0 {
+                skipped.summary();
+                bail!("{} Video(s) übersprungen", skipped.total);
             }
         }
         Command::Index(IndexCommand::Verify { index }) => {
@@ -472,7 +511,7 @@ fn run_embed_index(
             };
             let mut writer =
                 EmbIndexWriter::create(output, DIMENSIONS, dtype, embedder.model_id())?;
-            let (mut failed, mut frames_total, mut added) = (0, 0, 0);
+            let (mut skipped, mut frames_total, mut added) = (Skipped::default(), 0, 0);
             for (i, video) in videos.iter().enumerate() {
                 eprintln!("[{}/{}] {}", i + 1, videos.len(), video.display());
                 let result = embed_with_cache(&embedder, video, step, cache.as_deref())
@@ -484,12 +523,12 @@ fn run_embed_index(
                         eprintln!("  {n} Frames indexiert");
                     }
                     Err(e) => {
-                        failed += 1;
-                        eprintln!("  übersprungen: {e:#}");
+                        skipped.add(&e);
                     }
                 }
             }
-            if failed == videos.len() {
+            if skipped.total == videos.len() {
+                skipped.summary();
                 bail!("kein Video konnte verarbeitet werden");
             }
             writer.finish()?;
@@ -497,8 +536,9 @@ fn run_embed_index(
                 "{added} Videos, {frames_total} Frames -> {}",
                 output.display()
             );
-            if failed > 0 {
-                bail!("{failed} Video(s) übersprungen");
+            if skipped.total > 0 {
+                skipped.summary();
+                bail!("{} Video(s) übersprungen", skipped.total);
             }
         }
         EmbedIndexCommand::Merge { output, inputs } => {

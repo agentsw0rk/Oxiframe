@@ -453,8 +453,6 @@ fn timestamp_oddities_give_one_segment() {
         "fwd.ts",   // Sprung vorwärts zwischen den Hälften
         "back.ts",  // Sprung rückwärts zwischen den Hälften
         "jump.mkv", // Sprung +3600 s im mkv (von ffmpeg nicht geglättet, wird repariert)
-        "raw.h264", // ohne Container-Zeitstempel
-        "bf.avi",   // B-Frames, Zeitstempel in Dekodierreihenfolge verschoben
     ] {
         let Some(o) = run(name) else { return };
         assert_eq!(o.variant_frames as f64, BASE_SECONDS, "{name}");
@@ -464,5 +462,17 @@ fn timestamp_oddities_give_one_segment() {
             o.last_variant_seconds
         );
         assert_one_segment(&o, BASE_SECONDS - 1.0, BASE_SECONDS - 1.0, 0.1);
+    }
+}
+
+/// Schritt 4 (`docs/plan-ohne-ffmpeg.md`): Die CLI hasht nur noch mit der reinen Rust-Kette. Ein roher Elementarstrom
+/// (ohne Container-Zeitstempel) und AVI (B-Frames) lehnt sie benannt ab, statt mit ffmpeg zu raten; Schritt 7 räumt auf.
+#[test]
+fn raw_h264_and_avi_are_rejected_by_name() {
+    let Some(s) = setup() else { return };
+    for name in ["raw.h264", "bf.avi"] {
+        let error = hash_video(&s.dir.join(name), Sampling::default()).expect_err(name);
+        let text = format!("{error:#}");
+        assert!(text.contains("unsupported:container"), "{name}: {text}");
     }
 }

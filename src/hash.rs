@@ -8,7 +8,7 @@ use image::RgbImage;
 
 pub use oxiframe_core::hash::{FrameHash, PdqHash};
 
-use crate::ingest::{self, Sampling};
+use crate::ingest::{self, Decode, Sampling};
 
 /// PDQ-Hash und Qualität eines Frames in seiner Originalgröße (kein Skalieren). Rechnet mit dem schnelleren
 /// Port im Kern (`oxiframe_core::pdq`), der bitgleich zu `pdqhash::generate_pdq_full_size` ist (Qualität
@@ -25,39 +25,16 @@ pub fn hash_image(image: &RgbImage) -> Result<(PdqHash, u8)> {
 }
 
 /// Hasht ein Video. Siehe [`Sampling`] für die Frame-Auswahl; `seconds` stammt aus den Zeitstempeln
-/// (siehe [`ingest::for_each_frame`]), `frame` ist die Nummer des dekodierten Frames.
+/// (siehe [`ingest::for_each_frame`]), `frame` ist die Nummer des dekodierten Frames. Lehnt die Kette das Video ab, ist der Fehler eine [`ingest::VideoRejected`].
 pub fn hash_video(path: &Path, sampling: Sampling) -> Result<Vec<FrameHash>> {
-    let rate = ingest::frame_rate(path)?;
-    let mut frames = Vec::new();
-    let mut failure = None;
-    // Die Zeiten liegen erst nach dem Dekodieren vor und werden dann eingetragen.
-    let times = ingest::for_each_frame(path, rate, sampling, |frame| {
-        let (hash, quality) = match hash_image(&frame.image) {
-            Ok(result) => result,
-            Err(error) => {
-                failure.get_or_insert(error);
-                return;
-            }
-        };
-        frames.push(FrameHash {
-            frame: frame.number,
-            seconds: 0.0,
-            quality,
-            hash,
-            run: 1,
-        });
-    })?;
-    if let Some(error) = failure {
-        return Err(error);
-    }
+    hash_video_with(path, sampling, Decode::default())
+}
+
+/// Wie [`hash_video`] mit Angabe, wie dekodiert wird.
+pub fn hash_video_with(path: &Path, sampling: Sampling, decode: Decode) -> Result<Vec<FrameHash>> {
+    // Die Hashes kommen direkt aus der Kette (bei `downsample` auf dem skalierten Bild), ohne RGB-Kopie.
+    let frames = ingest::for_each_frame(path, sampling, decode, None)?.hashes;
     ensure!(!frames.is_empty(), "keine Frames in {}", path.display());
-    ensure!(
-        times.len() == frames.len(),
-        "Zeitstempel passen nicht zu den Frames"
-    );
-    for (frame, seconds) in frames.iter_mut().zip(times) {
-        frame.seconds = seconds;
-    }
     Ok(frames)
 }
 

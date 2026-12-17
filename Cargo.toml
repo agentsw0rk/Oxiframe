@@ -17,13 +17,13 @@ candle-transformers = "0.11.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 memmap2 = "0.9.12"
 oxiframe-core = { path = "crates/oxiframe-core", features = ["mmap"] }
+# Reine Rust-Videokette (Demux, Dekoder, Skalierer); `std-fs` liefert `FileSource`. Kein ffmpeg zur Laufzeit.
+oxiframe-video = { path = "crates/oxiframe-video", default-features = false, features = ["std-fs"] }
 image = "0.23.14"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 
 [dev-dependencies]
-# Bitgleichheit der reinen Rust-Videokette gegen die CLI (tests/video_pipeline.rs).
-oxiframe-video = { path = "crates/oxiframe-video" }
 # Alte ffmpeg-Hashkette als Referenz (Dev-Crate, nie in der Release-Binärdatei; siehe README.md).
 oxiframe-ffmpeg-ref = { path = "crates/oxiframe-ffmpeg-ref" }
 # Referenz für PDQ: die CLI rechnet mit dem Port im Kern; `pdqhash` belegt in den Tests, dass er bitgleich ist.
