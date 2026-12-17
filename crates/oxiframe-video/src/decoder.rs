@@ -10,10 +10,11 @@ use std::collections::BTreeMap;
 
 use rust_h264::nal::{NalUnit, NalUnitType, parse_avcc, parse_avcc_config};
 use rust_h264::pps::{Pps, parse_pps};
+use rust_h264::slice::{SliceHeader, parse_slice_header};
 use rust_h264::sps::{Sps, parse_sps};
 
 use crate::VideoError;
-use crate::demux::{KEY, Sample};
+use crate::demux::{DISCARD, KEY, Sample};
 use crate::geometry::Transform;
 use crate::source::{ByteSource, read_exact_at};
 use crate::yuv::Subsampling;
@@ -65,6 +66,7 @@ pub trait PacketDecoder {
         &mut self,
         _src: &dyn ByteSource,
         _samples: &[Sample],
+        _range: (usize, usize, usize),
     ) -> Result<(), VideoError> {
         Ok(())
     }
@@ -259,53 +261,211 @@ fn feed_params(
     }
 }
 
-/// Bitleser für den Kopf eines Slices (nur `ue(v)` und wenige Bits; Lesefehler: `None`).
-struct HeadBits<'a> {
-    data: &'a [u8],
-    pos: usize,
-}
-
-impl HeadBits<'_> {
-    fn bit(&mut self) -> Option<u32> {
-        let b = *self.data.get(self.pos / 8)? >> (7 - self.pos % 8) & 1;
-        self.pos += 1;
-        Some(u32::from(b))
-    }
-
-    fn bits(&mut self, n: u32) -> Option<u32> {
-        (0..n).try_fold(0u32, |v, _| Some(v << 1 | self.bit()?))
-    }
-
-    fn ue(&mut self) -> Option<u32> {
-        let mut zeros = 0;
-        while self.bit()? == 0 {
+/// `pic_parameter_set_id` aus dem Anfang eines Slice-Kopfes (RBSP ohne NAL-Kopfbyte).
+fn peek_pps_id(rbsp: &[u8]) -> Option<u32> {
+    let mut pos = 0usize;
+    let mut ue = || -> Option<u32> {
+        let mut zeros = 0u32;
+        loop {
+            let b = *rbsp.get(pos / 8)? >> (7 - pos % 8) & 1;
+            pos += 1;
+            if b == 1 {
+                break;
+            }
             zeros += 1;
             if zeros > 31 {
                 return None;
             }
         }
-        Some(((1u64 << zeros) - 1 + u64::from(self.bits(zeros)?)) as u32)
+        let mut v = 0u64;
+        for _ in 0..zeros {
+            v = v << 1 | u64::from(*rbsp.get(pos / 8)? >> (7 - pos % 8) & 1);
+            pos += 1;
+        }
+        Some(((1u64 << zeros) - 1 + v) as u32)
+    };
+    ue()?; // first_mb_in_slice
+    ue()?; // slice_type
+    ue()
+}
+
+/// Zustand der Bildordnungszählung (H.264 8.2.1) über die Bilder des Stroms.
+#[derive(Default)]
+struct PocState {
+    prev_msb: i64,
+    prev_lsb: i64,
+    prev_frame_num_offset: i64,
+    prev_frame_num: i64,
+}
+
+/// Ergebnis für ein Bild: `poc` (Reihenfolge innerhalb der Epoche), `epoch_start` (IDR oder MMCO5).
+pub(crate) struct PicPoc {
+    pub(crate) poc: i64,
+    pub(crate) epoch_start: bool,
+}
+
+impl PocState {
+    /// Rechnet die POC des Bildes mit Kopf `h` und führt den Zustand nach (8.2.1.1 bis 8.2.1.3).
+    fn picture(&mut self, h: &SliceHeader, sps: &Sps, idr: bool, nal_ref_idc: u8) -> PicPoc {
+        let max_frame_num = 1i64 << (sps.log2_max_frame_num_minus4 + 4);
+        let frame_num = i64::from(h.frame_num);
+        let mmco5 = h.mmco_ops.iter().any(|&(op, _)| op == 5);
+        let is_ref = nal_ref_idc != 0;
+        let (field, bottom) = (h.field_pic_flag, h.bottom_field_flag);
+        let (top, bot, msb, lsb);
+        if sps.pic_order_cnt_type == 0 {
+            let max_lsb = 1i64 << (sps.log2_max_pic_order_cnt_lsb_minus4 + 4);
+            if idr {
+                self.prev_msb = 0;
+                self.prev_lsb = 0;
+            }
+            lsb = i64::from(h.pic_order_cnt_lsb);
+            msb = if lsb < self.prev_lsb && self.prev_lsb - lsb >= max_lsb / 2 {
+                self.prev_msb + max_lsb
+            } else if lsb > self.prev_lsb && lsb - self.prev_lsb > max_lsb / 2 {
+                self.prev_msb - max_lsb
+            } else {
+                self.prev_msb
+            };
+            top = msb + lsb;
+            bot = if field {
+                top
+            } else {
+                top + i64::from(h.delta_pic_order_cnt_bottom)
+            };
+        } else {
+            msb = 0;
+            lsb = 0;
+            if idr {
+                self.prev_frame_num_offset = 0;
+            }
+            let offset = if idr {
+                0
+            } else if self.prev_frame_num > frame_num {
+                self.prev_frame_num_offset + max_frame_num
+            } else {
+                self.prev_frame_num_offset
+            };
+            let (t, b) = if sps.pic_order_cnt_type == 1 {
+                let n = i64::from(sps.num_ref_frames_in_pic_order_cnt_cycle);
+                let mut abs = if n != 0 { offset + frame_num } else { 0 };
+                if !is_ref && abs > 0 {
+                    abs -= 1;
+                }
+                let mut expected = 0i64;
+                if abs > 0 {
+                    let per_cycle: i64 =
+                        sps.offset_for_ref_frame.iter().map(|&v| i64::from(v)).sum();
+                    let in_cycle = ((abs - 1) % n) as usize;
+                    expected = (abs - 1) / n * per_cycle
+                        + sps.offset_for_ref_frame[..=in_cycle]
+                            .iter()
+                            .map(|&v| i64::from(v))
+                            .sum::<i64>();
+                }
+                if !is_ref {
+                    expected += i64::from(sps.offset_for_non_ref_pic);
+                }
+                let d = h.delta_pic_order_cnt.map(i64::from);
+                let t2b = i64::from(sps.offset_for_top_to_bottom_field);
+                if !field {
+                    (expected + d[0], expected + d[0] + t2b + d[1])
+                } else if bottom {
+                    (expected + t2b + d[0], expected + t2b + d[0])
+                } else {
+                    (expected + d[0], expected + d[0])
+                }
+            } else {
+                let t = if is_ref {
+                    2 * (offset + frame_num)
+                } else {
+                    2 * (offset + frame_num) - 1
+                };
+                (t, t)
+            };
+            top = t;
+            bot = b;
+            self.prev_frame_num_offset = offset;
+            self.prev_frame_num = frame_num;
+        }
+        let own = if !field {
+            top.min(bot)
+        } else if bottom {
+            bot
+        } else {
+            top
+        };
+        if mmco5 {
+            // Nach MMCO5 zählt das Bild als frame_num 0 und POC relativ zu sich selbst (8.2.1).
+            self.prev_frame_num_offset = 0;
+            self.prev_frame_num = 0;
+            self.prev_msb = 0;
+            self.prev_lsb = if field { 0 } else { top - top.min(bot) };
+        } else if is_ref && sps.pic_order_cnt_type == 0 {
+            self.prev_msb = msb;
+            self.prev_lsb = lsb;
+        }
+        PicPoc {
+            poc: if mmco5 { 0 } else { own },
+            epoch_start: idr || mmco5,
+        }
     }
 }
 
-/// Aus dem Anfang eines Slice-Kopfes (RBSP ohne NAL-Kopfbyte): `(field_pic_flag, bottom_field_flag)`.
-/// `None`: Kopf nicht lesbar oder Parametersatz unbekannt (dann entscheidet der Dekoder).
-fn slice_field(
-    rbsp: &[u8],
-    sps: &BTreeMap<u32, Sps>,
-    pps: &BTreeMap<u32, Pps>,
-) -> Option<(bool, bool)> {
-    let mut r = HeadBits { data: rbsp, pos: 0 };
-    r.ue()?; // first_mb_in_slice
-    r.ue()?; // slice_type
-    let pps = pps.get(&r.ue()?)?;
-    let sps = sps.get(&pps.seq_parameter_set_id)?;
-    if sps.frame_mbs_only_flag {
-        return Some((false, false));
+/// Prüft die Anzeigereihenfolge nach POC gegen die Zeitstempel (`entries[i]`: POC und Epochenanfang je
+/// Paket, `None`: unbekannt). In jeder Epoche (ab IDR/MMCO5) muss die Reihenfolge nach POC der nach PTS
+/// gleichen; die Epochen müssen in PTS aufeinander folgen. Pakete mit `DISCARD` zählen nicht.
+pub(crate) fn check_pts_against_poc(
+    entries: &[Option<PicPoc>],
+    samples: &[Sample],
+) -> Result<(), VideoError> {
+    let mismatch = |i: usize, what: &str| {
+        VideoError::unsupported(
+            "pts_poc_mismatch",
+            &format!(
+                "Paket {i}: {what}; Bildnummern aus der Pakettabelle (Rang nach PTS) wären falsch"
+            ),
+        )
+    };
+    let mut epoch: Vec<(i64, i64, usize)> = Vec::new(); // (poc, pts, Paket)
+    let mut prev_max_pts: Option<i64> = None;
+    let mut flush = |epoch: &mut Vec<(i64, i64, usize)>| -> Result<(), VideoError> {
+        epoch.sort_by_key(|&(poc, _, i)| (poc, i));
+        for w in epoch.windows(2) {
+            if w[0].0 == w[1].0 {
+                return Err(mismatch(w[1].2, "gleiche POC innerhalb einer Epoche"));
+            }
+            if w[0].1 >= w[1].1 {
+                return Err(mismatch(
+                    w[1].2,
+                    "PTS-Reihenfolge weicht von der POC-Reihenfolge ab",
+                ));
+            }
+        }
+        if let (Some(first), Some(prev)) = (epoch.first(), prev_max_pts)
+            && first.1 <= prev
+        {
+            return Err(mismatch(
+                first.2,
+                "PTS einer neuen Epoche (IDR/MMCO5) nicht größer als die der vorigen",
+            ));
+        }
+        if let Some(last) = epoch.last() {
+            prev_max_pts = Some(last.1);
+        }
+        epoch.clear();
+        Ok(())
+    };
+    for (i, (e, s)) in entries.iter().zip(samples).enumerate() {
+        let Some(e) = e else { continue };
+        if e.epoch_start {
+            flush(&mut epoch)?;
+        }
+        if s.flags & DISCARD == 0 {
+            epoch.push((e.poc, s.pts, i));
+        }
     }
-    r.bits(sps.log2_max_frame_num_minus4 + 4)?; // frame_num
-    let field = r.bit()? == 1;
-    Some((field, field && r.bit()? == 1))
+    flush(&mut epoch)
 }
 
 /// Entfernt die Emulation-Prevention-Bytes (`00 00 03`).
@@ -385,25 +545,36 @@ impl PacketDecoder for H264Decoder {
         &mut self,
         src: &dyn ByteSource,
         samples: &[Sample],
+        range: (usize, usize, usize),
     ) -> Result<(), VideoError> {
-        // Feldbilder (`field_pic_flag`) kommen in MP4/Matroska meist als ein Paket je Halbbild; zwei Pakete
-        // ergeben dann ein Ausgabebild, und der Rang aus der Pakettabelle (Paket = Bild) stimmt nicht mehr.
+        // Die Kette leitet Bildnummern aus der Pakettabelle ab (Paket = Bild, Rang nach PTS = Anzeigeposition).
+        // Das stimmt nur, wenn (1) ein Paket ein ganzes Bild trägt (keine Halbbild-Pakete) und (2) die PTS die
+        // Anzeigereihenfolge (POC) abbilden. Gelesen werden nur Köpfe (Länge, Typ, Anfang des Slice-Kopfes);
+        // Parametersätze ganz. Kein Dekodieren.
         let mut sps = BTreeMap::new();
         let mut pps = BTreeMap::new();
-        let mut interlaced = self.config_nals.is_empty();
         for (kind, rbsp) in &self.config_nals {
             feed_params(*kind, rbsp, &mut sps, &mut pps);
         }
-        interlaced |= sps.values().any(|s| !s.frame_mbs_only_flag);
-        if !interlaced {
-            return Ok(());
-        }
-        // Nur Köpfe lesen (Länge, Typ, Anfang des Slice-Kopfes), wie `part_range`; Parametersätze ganz.
+        // Mit Feldbildern (SPS mit `frame_mbs_only_flag = 0`, oder noch unbekannt) hängt der Rang eines Teils von
+        // allen Paketen davor ab: dann wird die ganze Tabelle gelesen. Sonst genügt der Bereich des Laufs
+        // (Teile beginnen an IDR, der Zustand der POC ist dort frisch).
+        let interlaced =
+            self.config_nals.is_empty() || sps.values().any(|s| !s.frame_mbs_only_flag);
+        let (_, start, end) = range;
         let (length_size, prefix) = (self.length_size, &self.prefix);
+        let mut poc_state = PocState::default();
+        let mut entries: Vec<Option<PicPoc>> = Vec::with_capacity(samples.len());
         for (i, sample) in samples.iter().enumerate() {
+            if !interlaced && !(start..end).contains(&i) {
+                entries.push(None);
+                continue;
+            }
             let total = (prefix.len() + sample.size as usize) as u64;
             let mut pos = 0u64;
             let mut parities = 0u8;
+            let mut entry: Option<PicPoc> = None;
+            let mut last_pic = None;
             while pos + (length_size as u64) < total {
                 let mut head = [0u8; 5];
                 read_virtual(src, prefix, sample, pos, &mut head[..=length_size])?;
@@ -412,23 +583,56 @@ impl PacketDecoder for H264Decoder {
                     .fold(0u64, |acc, &b| acc << 8 | u64::from(b));
                 let body = pos + length_size as u64;
                 let avail = len.min(total - body);
+                let nal_ref_idc = head[length_size] >> 5 & 3;
                 let kind = match head[length_size] & 0x1f {
                     7 => Some((NalUnitType::Sps, 4096)),
                     8 => Some((NalUnitType::Pps, 4096)),
-                    1 | 5 => Some((NalUnitType::Slice, 32)),
+                    1 => Some((NalUnitType::Slice, 1024)),
+                    5 => Some((NalUnitType::SliceIdr, 1024)),
                     _ => None,
                 };
                 // Slices: nur der Anfang; Parametersätze ganz (zu große werden ignoriert).
                 if let Some((kind, max)) = kind
                     && avail >= 1
-                    && (kind == NalUnitType::Slice || avail <= max)
+                    && (matches!(kind, NalUnitType::Slice | NalUnitType::SliceIdr) || avail <= max)
                 {
                     let mut nal = vec![0u8; avail.min(max) as usize];
                     read_virtual(src, prefix, sample, body, &mut nal)?;
                     let rbsp = unescape(&nal[1..]);
-                    if kind == NalUnitType::Slice {
-                        if let Some((true, bottom)) = slice_field(&rbsp, &sps, &pps) {
-                            parities |= 1 << u8::from(bottom);
+                    if matches!(kind, NalUnitType::Slice | NalUnitType::SliceIdr) {
+                        let parsed = peek_pps_id(&rbsp)
+                            .and_then(|id| pps.get(&id))
+                            .and_then(|p: &Pps| sps.get(&p.seq_parameter_set_id).map(|s| (s, p)))
+                            .and_then(|(s, p)| {
+                                parse_slice_header(&rbsp, s, p, kind, nal_ref_idc)
+                                    .ok()
+                                    .map(|(h, _)| (h, s))
+                            });
+                        if let Some((h, s)) = parsed
+                            && h.redundant_pic_cnt == 0
+                        {
+                            if h.field_pic_flag {
+                                parities |= 1 << u8::from(h.bottom_field_flag);
+                            }
+                            // Neues Bild in diesem Paket (zweites Halbbild: eigener Zustandsschritt).
+                            let key = (
+                                h.frame_num,
+                                h.field_pic_flag,
+                                h.bottom_field_flag,
+                                h.pic_order_cnt_lsb,
+                                nal_ref_idc == 0,
+                                kind,
+                            );
+                            if last_pic != Some(key) {
+                                last_pic = Some(key);
+                                let idr = kind == NalUnitType::SliceIdr;
+                                let p = poc_state.picture(&h, s, idr, nal_ref_idc);
+                                entry.get_or_insert(p);
+                            }
+                            // Ein Paket ohne Halbbilder trägt genau ein Bild: Rest des Pakets überspringen.
+                            if s.frame_mbs_only_flag {
+                                break;
+                            }
                         }
                     } else {
                         feed_params(kind, &rbsp, &mut sps, &mut pps);
@@ -444,8 +648,10 @@ impl PacketDecoder for H264Decoder {
                     ),
                 ));
             }
+            // Außerhalb des Laufs zählt die POC nicht (nur das Feldbild-Ergebnis oben).
+            entries.push(entry.filter(|_| (start..end).contains(&i)));
         }
-        Ok(())
+        check_pts_against_poc(&entries, samples)
     }
 
     fn flush(&mut self, out: &mut Output) -> Result<(), VideoError> {
@@ -607,6 +813,38 @@ fn packet_transform(nals: &[NalUnit]) -> Result<Transform, VideoError> {
     Ok(current)
 }
 
+/// Teile: Der Rang eines Bildes im Teil zählt alle Pakete davor. Das stimmt nur, wenn die PTS aller Pakete vor
+/// `start` kleiner sind als die ab `start` und die ab `start` kleiner als die ab `end` (Teilgrenzen an IDR/IRAP:
+/// alles davor wird vorher angezeigt). Nur die Tabelle, kein Dateizugriff; `DISCARD`-Pakete zählen nicht.
+pub(crate) fn check_part_bounds(
+    samples: &[Sample],
+    start: usize,
+    end: usize,
+) -> Result<(), VideoError> {
+    let live = |r: std::ops::Range<usize>| {
+        samples[r.clone()]
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.flags & DISCARD == 0)
+            .map(move |(k, s)| (r.start + k, s.pts))
+    };
+    let (start, end) = (start.min(samples.len()), end.min(samples.len()));
+    for (lo, hi) in [(0..start, start..end), (start..end, end..samples.len())] {
+        let before = live(lo).max_by_key(|&(_, p)| p);
+        let after = live(hi).min_by_key(|&(_, p)| p);
+        if let (Some((_, max)), Some((i, min))) = (before, after)
+            && min <= max
+        {
+            return Err(VideoError::unsupported(
+                "pts_poc_mismatch",
+                &format!(
+                    "Paket {i}: PTS nicht größer als die früherer Pakete an der Teilgrenze; Bildnummern aus der Pakettabelle wären falsch"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::{round_chroma_10bit, round_luma_10bit, sei_orientation};

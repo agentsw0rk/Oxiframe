@@ -31,7 +31,12 @@ ByteSource (read_at/len) ─► Demux MP4/MOV | Matroska | MXF ─► Paketliste
 - **Decoder**: `rust_h264` (Fork unter `third_party/rust_h264`, 0.6.1 plus SIMD-Patch, siehe Abschnitt 5a) mit Feature `std`. Ohne `std` gibt 0.6.1 keinen Speicher frei (siehe Grenzen).
 - **Überspring-Modus** (`mode: "skip"`): Pakete, deren Slices alle `nal_ref_idc = 0` haben und deren
   Bild nicht gewählt ist, gehen nicht an den Decoder. Die Nummer `n` eines Bilds ist dann sein Rang
-  nach Container-PTS. Das ist dasselbe wie im Voll-Modus, weil streng steigende PTS geprüft werden.
+  nach Container-PTS. Im Voll-Modus fällt eine falsche PTS-Reihenfolge auf (`pts_not_monotonic`), im Überspring-Modus
+  nicht, weil übersprungene B-Bilder nie ausgegeben werden. Deshalb prüft `check_rank_based` vorab (nur Slice-Kopf-Anfänge,
+  kein Dekodieren), dass die PTS die Anzeigereihenfolge abbilden: H.264 und HEVC über die POC (je Epoche ab IDR/MMCO5 bzw.
+  IDR/BLA gleiche Reihenfolge nach POC und PTS, Epochen in PTS aufeinanderfolgend), MPEG-2 über die Ausgabereihenfolge des
+  Dekoders (Anker beim nächsten Anker, B sofort); sonst `unsupported:pts_poc_mismatch`. Nur Überspringen und Teile; der
+  Voll-Modus bleibt unverändert.
 - **Teile** (`part`/`parts`): Der Strom wird an IDR-Paketen in K etwa gleich große Teile geteilt.
   Jeder Aufruf dekodiert nur seinen Teil. Die Antworten hintereinander ergeben die ganze Liste,
   Zeichen für Zeichen. Damit bleibt der Fuel-Bedarf je Aufruf beschränkt (Päckchen).
@@ -101,7 +106,8 @@ Abgelehnt wird mit `unsupported:`, jeweils mit Grund:
   (Matroska: alles außer genau einem Eintrag mit Header-Stripping über die Paketdaten; also zlib, bzlib, lzo,
   Verschlüsselung, mehrere Einträge, Header über 4096 Bytes), `projection`
 - Zeitstempel: `pts_not_monotonic` (gleiche oder fallende PTS; ffmpeg wechselt dann auf DTS-Zeiten, das ist
-  nicht nachgebaut), `no_leading_idr`, `format_change`
+  nicht nachgebaut), `pts_poc_mismatch` (nur Überspringen und Teile: PTS weichen von der Anzeigereihenfolge ab, z. B. B-Bilder
+  mit `PTS = DTS` nach `ffmpeg -c copy`; sonst stumm falsche Bildnummern), `no_leading_idr`, `format_change`
 
 ## 3b. Etappe 2: Geometrie, Pixelformate, Matroska-Sonderfälle (Stand 2026-12-15)
 

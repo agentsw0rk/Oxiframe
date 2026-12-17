@@ -706,7 +706,10 @@ fn hash_track_inner(
     };
     let rank_based = options.mode == Mode::SkipNonRef || options.part.is_some();
     if rank_based {
-        decoder.check_rank_based(src, samples)?;
+        decoder.check_rank_based(src, samples, (warmup, start, end))?;
+        if options.part.is_some() {
+            crate::decoder::check_part_bounds(samples, start, end)?;
+        }
     }
 
     let mut stats = Stats {

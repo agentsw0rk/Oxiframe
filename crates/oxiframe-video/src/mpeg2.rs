@@ -20,7 +20,7 @@ use filmcraft_mpeg2v::{ChromaFormat, Decoder, PictureType, headers, probe, scan_
 
 use crate::VideoError;
 use crate::decoder::{Decoded, Output, PacketDecoder, check_part};
-use crate::demux::{Codec, KEY, PROBED, START, Sample};
+use crate::demux::{Codec, DISCARD, KEY, PROBED, START, Sample};
 use crate::source::{ByteSource, read_exact_at};
 use crate::yuv::{ColorMatrix, Subsampling};
 
@@ -249,6 +249,69 @@ impl PacketDecoder for Mpeg2Decoder {
     fn flush(&mut self, out: &mut Output) -> Result<(), VideoError> {
         let pictures = self.decoder.flush();
         self.collect(pictures, out);
+        Ok(())
+    }
+
+    /// Der Dekoder gibt Anker (I/P) erst beim nächsten Anker aus, B-Bilder sofort (`Order::push_segment`),
+    /// ganz unabhängig von `temporal_reference` und den Zeitstempeln. Die Kette ordnet die Bilder im
+    /// Überspring-Modus und bei Teilen aber nach PTS (Rang aus der Pakettabelle). Das stimmt nur, wenn
+    /// beide Reihenfolgen gleich sind; hier wird die Ausgabereihenfolge allein aus den Bildköpfen
+    /// nachgerechnet (nur Paketanfänge gelesen) und gegen die PTS geprüft.
+    fn check_rank_based(
+        &mut self,
+        src: &dyn ByteSource,
+        samples: &[Sample],
+        range: (usize, usize, usize),
+    ) -> Result<(), VideoError> {
+        let (warmup, start, end) = range;
+        let (mut have_fwd, mut have_bwd, mut closed) = (false, false, false);
+        let mut display: Vec<usize> = Vec::with_capacity(samples.len());
+        let mut held: Option<usize> = None;
+        let mut buf = Vec::new();
+        for (i, s) in samples.iter().enumerate().take(end).skip(warmup) {
+            check_size(s)?;
+            let want = (s.size as usize).min(DROP_PROBE);
+            buf.resize(want, 0);
+            read_exact_at(src, s.offset, &mut buf)?;
+            let head = &buf[..first_slice(&buf).unwrap_or(want)];
+            let au = scan_access_unit(head);
+            if let Some(g) = au.gop {
+                closed = g.closed_gop || g.broken_link;
+            }
+            match au.pictures.first().map(|p| p.0.coding_type) {
+                Some(PictureType::B) => {
+                    if have_bwd && (have_fwd || closed) {
+                        display.push(i);
+                    }
+                }
+                Some(_) => {
+                    if let Some(prev) = held.take() {
+                        display.push(prev);
+                        have_fwd = true;
+                    }
+                    held = Some(i);
+                    have_bwd = true;
+                }
+                None => {}
+            }
+        }
+        display.extend(held);
+        let mut last: Option<i64> = None;
+        for &i in &display {
+            if i < start || samples[i].flags & DISCARD != 0 {
+                continue;
+            }
+            let pts = samples[i].pts;
+            if last.is_some_and(|l| pts <= l) {
+                return Err(VideoError::unsupported(
+                    "pts_poc_mismatch",
+                    &format!(
+                        "Paket {i}: PTS-Reihenfolge weicht von der Ausgabereihenfolge des Dekoders ab; Bildnummern aus der Pakettabelle (Rang nach PTS) wären falsch"
+                    ),
+                ));
+            }
+            last = Some(pts);
+        }
         Ok(())
     }
 

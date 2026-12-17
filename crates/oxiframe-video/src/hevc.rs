@@ -19,7 +19,9 @@ use std::sync::Arc;
 use rust_h265::{DecodeLimits, Decoder, NalUnit, PixelData, parse_nal};
 
 use crate::VideoError;
-use crate::decoder::{Decoded, Output, PacketDecoder, check_part, read_virtual};
+use crate::decoder::{
+    Decoded, Output, PacketDecoder, PicPoc, check_part, check_pts_against_poc, read_virtual,
+};
 use crate::demux::{Sample, Track};
 use crate::source::ByteSource;
 use crate::yuv::Subsampling;
@@ -1426,6 +1428,31 @@ fn split_nals(buf: &[u8], ls: usize) -> Vec<&[u8]> {
 }
 
 impl PacketDecoder for HevcDecoder {
+    /// Der Dekoder gibt die Bilder nach POC aus; die Kette ordnet im Überspring-Modus und bei Teilen nach PTS.
+    /// Der Scan kennt die POC je Paket (ohne Dekodieren): gleiche Prüfung wie bei H.264
+    /// (`check_pts_against_poc`, Epoche = neue CVS bei IDR/BLA). Verworfene Bilder (`DISCARD`) zählen nicht.
+    fn check_rank_based(
+        &mut self,
+        _src: &dyn ByteSource,
+        samples: &[Sample],
+        range: (usize, usize, usize),
+    ) -> Result<(), VideoError> {
+        let (_, start, end) = range;
+        let entries: Vec<Option<PicPoc>> = self
+            .scan
+            .pics
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                (start..end).contains(&i).then_some(PicPoc {
+                    poc: i64::from(p.poc),
+                    epoch_start: p.new_cvs,
+                })
+            })
+            .collect();
+        check_pts_against_poc(&entries, samples)
+    }
+
     fn decode(
         &mut self,
         src: &dyn ByteSource,
