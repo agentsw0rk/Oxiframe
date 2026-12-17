@@ -89,6 +89,9 @@ pub struct YuvToRgb {
     pub(crate) bu: Vec<i32>,
     /// Festkomma-Koeffizienten des Wandlers `yuv2rgb24_full_X_c` (ungerade Breite, `swscale.rs`).
     pub(crate) full: FullCoeffs,
+    /// Matrix und Bereich, bei denen ffmpegs Zweischritt-Skalierer (`scale.rs`) ohne Zwischen-RGB läuft
+    /// (BT.601, begrenzter Bereich); sonst wandelt `swscale` den ersten Schritt über RGB.
+    pub(crate) cascade_ok: bool,
 }
 
 /// `c->yuv2rgb_*_coeff` aus `ff_yuv2rgb_c_init_tables` (`yuv2rgb.c`): 13 Bit Nachkomma, Offset 9 Bit.
@@ -158,6 +161,7 @@ impl YuvToRgb {
             gv: table(cgv, -(cgv >> 9)),
             clip,
             full,
+            cascade_ok: matrix == ColorMatrix::Bt601 && !full_range,
         }
     }
 

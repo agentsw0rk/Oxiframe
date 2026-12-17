@@ -81,6 +81,12 @@ Was dafür nötig war (alles in `src/ingest.rs`):
 - Die Referenz von `test-padded-dimensions` stimmt dagegen nur mit den SIMD-Pfaden bit-genau überein, vermutlich
   wurde sie auf anderer Hardware oder mit anderer `ffmpeg`-Version erzeugt. Mit dem C-Pfad bleibt sie 4 Bit entfernt.
 - Getestet mit `ffmpeg` 8.1.2 (`libswscale` 9.5). Andere Versionen können anders runden.
+- Die reine Rust-Kette (`crates/oxiframe-video`) baut den Skalierer bitgleich nach (`scale.rs`, `docs/wasm-video.md` 3d): `oxiframe-video
+  --downsample N` liefert dieselben Bilder und Hashes wie `oxiframe --downsample N hash`, auch bei Beschnitt und Drehung (die ffmpeg vor der
+  Skalierung auf den YUV-Ebenen anwendet), 4:2:2 und 10 Bit. Abgelehnt wird benannt (`unsupported:scale_*`) bei Zweischritt-Skalierung
+  (Faktor ab etwa 42) mit anderer Farbe als BT.601 begrenzt, bei Zielgrößen außerhalb 5 bis 16384 und in wenigen Kleinstfällen. Die
+  128×128-Referenzprüfung (`tests/reference.rs`) gilt damit auch für die Kette, soweit die CLI sie besteht; `THREATEXCHANGE_DIR` war bei der
+  Umsetzung nicht gesetzt.
 
 **PDQ-Port in der CLI.** `oxiframe hash` (und alle Befehle, die Frames hashen) rechnet seit der Umstellung mit dem
 schnelleren, bitgleichen Port aus `crates/oxiframe-core` (`pdq_fast.rs`, `pdq_dct.rs`, `strip.rs`; `hash_image` in

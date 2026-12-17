@@ -139,23 +139,41 @@ impl Transform {
     /// vertauscht bei [`swaps_dims`](Self::swaps_dims)).
     pub fn apply(self, rgb: &[u8], w: usize, h: usize, out: &mut [u8]) {
         debug_assert!(rgb.len() == w * h * 3 && out.len() == rgb.len());
-        let (ow, oh) = if self.swaps_dims() { (h, w) } else { (w, h) };
-        for y in 0..oh {
+        let ow = if self.swaps_dims() { h } else { w };
+        for y in 0..(if self.swaps_dims() { w } else { h }) {
             for x in 0..ow {
-                // Quellpixel (sx, sy) für Ausgabepixel (x, y).
-                let (sx, sy) = match self {
-                    Self::None => (x, y),
-                    Self::HFlip => (w - 1 - x, y),
-                    Self::VFlip => (x, h - 1 - y),
-                    Self::Rot180 => (w - 1 - x, h - 1 - y),
-                    Self::Clock => (y, h - 1 - x),
-                    Self::CClock => (w - 1 - y, x),
-                    Self::CClockFlip => (y, x),
-                    Self::ClockFlip => (w - 1 - y, h - 1 - x),
-                };
+                let (sx, sy) = self.source(x, y, w, h);
                 let (s, d) = (3 * (sy * w + sx), 3 * (y * ow + x));
                 out[d..d + 3].copy_from_slice(&rgb[s..s + 3]);
             }
+        }
+    }
+
+    /// Wie [`apply`](Self::apply) für eine Ebene mit einer Probe je Punkt (Beschnitt und Drehung auf den
+    /// YUV-Ebenen vor dem Skalieren, `scale.rs`). Bei 4:2:0 und geraden Maßen dreht ffmpeg die Chroma-Ebenen
+    /// je für sich, genau so.
+    pub fn apply_plane<T: Copy>(self, plane: &[T], w: usize, h: usize, out: &mut [T]) {
+        debug_assert!(plane.len() == w * h && out.len() == plane.len());
+        let ow = if self.swaps_dims() { h } else { w };
+        for y in 0..(if self.swaps_dims() { w } else { h }) {
+            for x in 0..ow {
+                let (sx, sy) = self.source(x, y, w, h);
+                out[y * ow + x] = plane[sy * w + sx];
+            }
+        }
+    }
+
+    /// Quellpunkt `(sx, sy)` für den Ausgabepunkt `(x, y)` eines Bildes `w`×`h`.
+    fn source(self, x: usize, y: usize, w: usize, h: usize) -> (usize, usize) {
+        match self {
+            Self::None => (x, y),
+            Self::HFlip => (w - 1 - x, y),
+            Self::VFlip => (x, h - 1 - y),
+            Self::Rot180 => (w - 1 - x, h - 1 - y),
+            Self::Clock => (y, h - 1 - x),
+            Self::CClock => (w - 1 - y, x),
+            Self::CClockFlip => (y, x),
+            Self::ClockFlip => (w - 1 - y, h - 1 - x),
         }
     }
 }

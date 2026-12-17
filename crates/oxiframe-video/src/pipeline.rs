@@ -19,6 +19,7 @@ use crate::demux::{self, Codec, DISCARD, Track};
 use crate::geometry::{Crop, Transform};
 use crate::hevc::{self, HevcDecoder};
 use crate::mpeg2::{self, Mpeg2Decoder};
+use crate::scale::{ScaleError, ScalePlan};
 use crate::source::ByteSource;
 use crate::swscale::{self, GeneralPlan, PlanError};
 use crate::yuv::{ColorMatrix, Subsampling, YuvToRgb};
@@ -268,6 +269,7 @@ fn plan_geometry(
     f: &mut StreamFormat,
     crop: Option<Crop>,
     transform: Transform,
+    scaled: bool,
 ) -> Result<(), VideoError> {
     let odd =
         |w: u32, h: u32, what: &str| VideoError::unsupported("odd_size", &format!("{w}x{h}{what}"));
@@ -294,7 +296,11 @@ fn plan_geometry(
                 " mit Beschnitt (allgemeiner swscale-Pfad)",
             ));
         }
-        if transform != Transform::None {
+        // Mit Skalierung dreht die Kette die YUV-Ebenen vor dem Skalierer (`scale.rs`), auch bei 10 Bit; nur ungerade
+        // Maße bleiben abgelehnt. Bei gleicher Größe wie das Ziel gilt wieder der allgemeine Pfad ohne Drehung
+        // ([`make_scale_plan`] lehnt das dann ab).
+        let rotate_in_scaler = scaled && !frame_odd && ch.is_multiple_of(2) && cw.is_multiple_of(2);
+        if transform != Transform::None && !rotate_in_scaler {
             let what = " mit Drehung (allgemeiner swscale-Pfad)";
             return Err(
                 if frame_odd || !ch.is_multiple_of(2) || !cw.is_multiple_of(2) {
@@ -515,7 +521,7 @@ pub fn hash_track(
     track: &Track,
     options: &Options,
 ) -> Result<Report, VideoError> {
-    hash_track_inner(src, track, options, None).map_err(index_error)
+    hash_track_inner(src, track, options, None, None).map_err(index_error)
 }
 
 /// Wie [`hash_track`], reicht aber zusätzlich jedes gewählte Bild als RGB24 (Nummer, Breite, Höhe, Bytes) an
@@ -523,14 +529,53 @@ pub fn hash_track(
 /// Empfänger der RGB-Bilder: Nummer, Breite, Höhe, Bytes.
 pub type FrameSink<'a> = dyn FnMut(u64, u32, u32, &[u8]) + 'a;
 
-#[doc(hidden)]
 pub fn hash_track_with_frames(
     src: &dyn ByteSource,
     track: &Track,
     options: &Options,
     sink: &mut FrameSink<'_>,
 ) -> Result<Report, VideoError> {
-    hash_track_inner(src, track, options, Some(sink)).map_err(index_error)
+    hash_track_inner(src, track, options, None, Some(sink)).map_err(index_error)
+}
+
+/// Wie [`hash_video`], aber mit Skalierung auf `scale = (Breite, Höhe)` wie `scale=W:H:flags=lanczos,format=rgb24`
+/// der CLI (`--downsample N`: `(N, N)`; Embeddings: `(224, 224)`). `None` oder die Größe des Bildes: unverändert.
+/// Beschnitt und Drehung wirken vor der Skalierung auf den YUV-Ebenen; PDQ rechnet auf dem skalierten Bild.
+/// Was ffmpegs Skalierer nicht bitgleich nachgebaut ist, lehnt `unsupported:scale_<grund>` ab (siehe `scale.rs`).
+pub fn hash_video_scaled(
+    src: &dyn ByteSource,
+    options: &Options,
+    scale: Option<(u32, u32)>,
+) -> Result<Report, VideoError> {
+    let sph = options.seconds_per_hash;
+    if !sph.is_finite() || sph < 0.0 {
+        return Err(VideoError::invalid("Sekunden pro Hash müssen >= 0 sein"));
+    }
+    let track = demux::open(src)?;
+    hash_track_scaled(src, &track, options, scale)
+}
+
+/// Wie [`hash_track`] mit Skalierung (siehe [`hash_video_scaled`]).
+pub fn hash_track_scaled(
+    src: &dyn ByteSource,
+    track: &Track,
+    options: &Options,
+    scale: Option<(u32, u32)>,
+) -> Result<Report, VideoError> {
+    hash_track_inner(src, track, options, scale, None).map_err(index_error)
+}
+
+/// Wie [`hash_track_with_frames`] mit Skalierung: `sink` bekommt je gewähltem Bild das auf `scale` skalierte
+/// RGB24-Bild (Nummer, Breite, Höhe, Bytes) und liefert so die Bilder, die die CLI an PDQ und an die
+/// Einbettung gibt.
+pub fn hash_track_with_frames_scaled(
+    src: &dyn ByteSource,
+    track: &Track,
+    options: &Options,
+    scale: Option<(u32, u32)>,
+    sink: &mut FrameSink<'_>,
+) -> Result<Report, VideoError> {
+    hash_track_inner(src, track, options, scale, Some(sink)).map_err(index_error)
 }
 
 /// Hasht mit gespeichertem Index ([`crate::index`]) statt des Durchlaufs über die Datei: keine
@@ -541,12 +586,22 @@ pub fn hash_video_indexed(
     index: &[u8],
     options: &Options,
 ) -> Result<Report, VideoError> {
+    hash_video_indexed_scaled(src, index, options, None)
+}
+
+/// Wie [`hash_video_indexed`] mit Skalierung (siehe [`hash_video_scaled`]).
+pub fn hash_video_indexed_scaled(
+    src: &dyn ByteSource,
+    index: &[u8],
+    options: &Options,
+    scale: Option<(u32, u32)>,
+) -> Result<Report, VideoError> {
     let sph = options.seconds_per_hash;
     if !sph.is_finite() || sph < 0.0 {
         return Err(VideoError::invalid("Sekunden pro Hash müssen >= 0 sein"));
     }
     let track = crate::index::open(src, index)?;
-    hash_track(src, &track, options)
+    hash_track_scaled(src, &track, options, scale)
 }
 
 /// Fehler der Quelle, die von einem nicht passenden Index kommen, werden `invalid:index_mismatch`.
@@ -560,10 +615,84 @@ fn index_error(e: VideoError) -> VideoError {
     }
 }
 
+/// Plan der Skalierung auf `scale`; `None`, wenn nicht skaliert wird (keine Angabe oder Bild schon so groß).
+fn make_scale_plan(
+    format: &StreamFormat,
+    scale: Option<(u32, u32)>,
+    converter: &YuvToRgb,
+) -> Result<Option<ScalePlan>, VideoError> {
+    let Some((dw, dh)) = scale else {
+        return Ok(None);
+    };
+    let size = |what: &str| VideoError::unsupported("scale_size", &format!("{dw}x{dh} {what}"));
+    if dw == 0 || dh == 0 || dw > 16384 || dh > 16384 {
+        return Err(size("(Ziel 1 bis 16384)"));
+    }
+    if dw < oxiframe_core::pdq::MIN_DIM || dh < oxiframe_core::pdq::MIN_DIM {
+        return Err(size("(Ziel für PDQ zu klein)"));
+    }
+    if (dw, dh) == (format.out_width, format.out_height) {
+        if format.general.is_some() && format.transform != Transform::None {
+            return Err(VideoError::unsupported(
+                "rotation",
+                &format!(
+                    "{dw}x{dh}, {} Bit: Drehung im allgemeinen swscale-Pfad",
+                    format.bit_depth
+                ),
+            ));
+        }
+        return Ok(None);
+    }
+    let vsub = match format.subsampling {
+        Subsampling::Yuv420 => 1,
+        Subsampling::Yuv422 => 0,
+    };
+    let src = (format.out_width as usize, format.out_height as usize);
+    ScalePlan::new(src, vsub, (dw as usize, dh as usize), converter)
+        .map(Some)
+        .map_err(|e| {
+            let (reason, what) = match e {
+                ScaleError::Size => ("scale_size", "Quellgröße außerhalb der Grenzen"),
+                ScaleError::Path => ("scale_path", "Filter von ffmpeg nicht nachgebaut"),
+                ScaleError::Colorspace => (
+                    "scale_colorspace",
+                    "Zweischritt-Skalierung nur mit BT.601 und begrenztem Bereich",
+                ),
+            };
+            VideoError::unsupported(reason, &format!("{}x{} -> {dw}x{dh}: {what}", src.0, src.1))
+        })
+}
+
+/// Dreht die Ebenen (`transform`) und skaliert sie: `dims = (Breite, Höhe, Chroma-Breite, Chroma-Höhe)` vor der Drehung.
+#[allow(clippy::too_many_arguments)]
+fn scale_planes<T: Copy + Default + Into<i32>>(
+    converter: &YuvToRgb,
+    plan: &ScalePlan,
+    depth: u8,
+    transform: Transform,
+    (w, h, cw, ch): (usize, usize, usize, usize),
+    y: &[T],
+    u: &[T],
+    v: &[T],
+    rgb: &mut [u8],
+) -> Result<(), &'static str> {
+    if transform == Transform::None {
+        return converter.convert_scaled(plan, depth, y, u, v, rgb);
+    }
+    let turn = |p: &[T], pw: usize, ph: usize| {
+        let mut out = vec![T::default(); p.len()];
+        transform.apply_plane(p, pw, ph, &mut out);
+        out
+    };
+    let (y, u, v) = (turn(y, w, h), turn(u, cw, ch), turn(v, cw, ch));
+    converter.convert_scaled(plan, depth, &y, &u, &v, rgb)
+}
+
 fn hash_track_inner(
     src: &dyn ByteSource,
     track: &Track,
     options: &Options,
+    scale: Option<(u32, u32)>,
     mut sink: Option<&mut FrameSink<'_>>,
 ) -> Result<Report, VideoError> {
     // MPEG-PS/TS: die Pakete liegen im Elementarstrom, nicht in der Datei.
@@ -623,7 +752,7 @@ fn hash_track_inner(
             } else {
                 track.transform
             };
-            plan_geometry(&mut format, track.crop, transform)?;
+            plan_geometry(&mut format, track.crop, transform, scale.is_some())?;
             (format, Box::new(decoder))
         }
         Codec::Mpeg2 => (
@@ -644,12 +773,19 @@ fn hash_track_inner(
                 ));
             }
             let mut format = check_hevc(&scan_result)?;
-            plan_geometry(&mut format, track.crop, track.transform)?;
+            plan_geometry(&mut format, track.crop, track.transform, scale.is_some())?;
             hevc_scan = Some(scan_result.clone());
             (format, Box::new(HevcDecoder::new(track, scan_result)?))
         }
     };
     let converter = YuvToRgb::new(format.matrix, format.full_range);
+    let scale_plan = make_scale_plan(&format, scale, &converter)?;
+    let (hash_w, hash_h) = scale_plan
+        .as_ref()
+        .map_or((format.out_width, format.out_height), |p| {
+            let (w, h) = p.dst();
+            (w as u32, h as u32)
+        });
 
     // MPEG-2: Bilder, die der Dekoder am Stromanfang verwirft (führende B-Bilder einer offenen GOP),
     // zählen nicht zur Ausgabe; wie bei MP4-Edit-Lists kennzeichnet `DISCARD` sie.
@@ -723,8 +859,8 @@ fn hash_track_inner(
 
     let mut stats = Stats {
         container: track.container,
-        width: format.out_width,
-        height: format.out_height,
+        width: hash_w,
+        height: hash_h,
         packets: samples.len(),
         every,
         frame_rate: rate,
@@ -754,6 +890,8 @@ fn hash_track_inner(
             0
         }
     ];
+    // Skaliertes Ergebnis (nur mit Skalierung).
+    let mut scaled_rgb = vec![0u8; hash_w as usize * hash_h as usize * 3];
     let mut out_count: u64 = 0;
     let mut last_pts: Option<i64> = None;
     let mut emit = |frame: Decoded, idx: u32, stats: &mut Stats| -> Result<(), VideoError> {
@@ -803,7 +941,49 @@ fn hash_track_inner(
         let (fw, fh) = (frame.width as usize, frame.height as usize);
         let (rx, ry, rw, rh) = format.rect;
         let mut image: &[u8];
-        if let Some(plan) = &format.general {
+        if let Some(plan) = &scale_plan {
+            // Skalierung: Beschnitt und Drehung auf den YUV-Ebenen, dann ein Schritt YUV -> RGB24 wie ffmpegs `scale`.
+            let (rx, ry, rw, rh) = (rx as usize, ry as usize, rw as usize, rh as usize);
+            let vsub = match format.subsampling {
+                Subsampling::Yuv420 => 1,
+                Subsampling::Yuv422 => 0,
+            };
+            let dims = (rw, rh, rw.div_ceil(2), rh.div_ceil(1 << vsub));
+            let origin = (rx, ry, rx / 2, ry >> vsub);
+            let result = if frame.bit_depth == 8 {
+                let y = region(&frame.y, fw, origin.0, origin.1, dims.0, dims.1);
+                let u = region(&frame.u, fw / 2, origin.2, origin.3, dims.2, dims.3);
+                let v = region(&frame.v, fw / 2, origin.2, origin.3, dims.2, dims.3);
+                scale_planes(
+                    &converter,
+                    plan,
+                    8,
+                    format.transform,
+                    dims,
+                    &y,
+                    &u,
+                    &v,
+                    &mut scaled_rgb,
+                )
+            } else {
+                let y = region(&frame.y_wide, fw, origin.0, origin.1, dims.0, dims.1);
+                let u = region(&frame.u_wide, fw / 2, origin.2, origin.3, dims.2, dims.3);
+                let v = region(&frame.v_wide, fw / 2, origin.2, origin.3, dims.2, dims.3);
+                scale_planes(
+                    &converter,
+                    plan,
+                    10,
+                    format.transform,
+                    dims,
+                    &y,
+                    &u,
+                    &v,
+                    &mut scaled_rgb,
+                )
+            };
+            result.map_err(|e| VideoError::Decode(e.into()))?;
+            image = &scaled_rgb;
+        } else if let Some(plan) = &format.general {
             // Allgemeiner swscale-Pfad: erst die YUV-Ebenen beschneiden (Container-Beschnitt rechts/unten der
             // SPS-Größe und `crop`-Filter), dann der Skalierer; Drehung gibt es hier nicht (`plan_geometry`).
             let (rx, ry, rw, rh) = (rx as usize, ry as usize, rw as usize, rh as usize);
@@ -859,11 +1039,10 @@ fn hash_track_inner(
             }
         }
         if let Some(sink) = sink.as_mut() {
-            sink(n, format.out_width, format.out_height, image);
+            sink(n, hash_w, hash_h, image);
         }
-        let (hash, quality) =
-            oxiframe_core::pdq::hash_rgb24(format.out_width, format.out_height, image)
-                .ok_or_else(|| VideoError::Decode("PDQ: Größe".into()))?;
+        let (hash, quality) = oxiframe_core::pdq::hash_rgb24(hash_w, hash_h, image)
+            .ok_or_else(|| VideoError::Decode("PDQ: Größe".into()))?;
         hashed.push((n, sample.pts, hash, quality));
         Ok(())
     };

@@ -1,6 +1,11 @@
 # Plan: `oxiframe` ohne ffmpeg/ffprobe zur Laufzeit (Weg B)
 
-Stand: Konzept zu `main` @ bd6ee62, nur gelesen, kein Code geändert. Umsetzung später in kleinen Schritten (Abschnitt 6).
+Stand: Konzept zu `main` @ bd6ee62. Umsetzung in kleinen Schritten (Abschnitt 6).
+
+**Stand 2026-12-17: Entscheidung 1 (Abschnitt 8) ist getroffen: Variante B.** Der ffmpeg-Skalierer ist in `crates/oxiframe-video/src/scale.rs` bitgleich
+nachgebaut (Schritt 3, umgesetzt; Einzelheiten in `docs/wasm-video.md` 3d). `--downsample N` und die Embedding-Skalierung (224×224)
+liefern damit dieselben Bilder und Hashes wie die heutige CLI, wo die Kette das Video annimmt; wo nicht, lehnt sie benannt ab
+(`unsupported:scale_<grund>`). Die Abschnitte 0, 1.2, 1.3, 2.1, 4, 5, 6 und 7 sind angepasst; Variante A bleibt als Vergleich stehen.
 
 **Entscheidung (vorgegeben):** Die CLI `oxiframe` startet nie mehr `ffmpeg` oder `ffprobe`, auch nicht als Rückfall.
 Frames, Zeiten und Bildrate kommen nur noch aus `crates/oxiframe-video`. Was die Kette mit `unsupported:<grund>` ablehnt,
@@ -22,11 +27,11 @@ Kennzeichnung: **[gelesen]** = aus Code oder Doku belegt, **[Annahme]** = nicht 
    - die Aufhebung der **256-MiB-Grenze für PS/TS**. Nativ reicht `demux::open_with(src, u64::MAX)`.
 2. Für `hash` ohne `--downsample` bleiben die Hashes und Zeiten **bitgleich**. Das ist gemessen: die Kette ist
    Zeichen für Zeichen gleich der heutigen CLI. Vorhandene PDQ-Indizes bleiben deshalb gültig.
-3. Embeddings und `--downsample` ändern sich leicht, weil der Skalierer nicht mehr ffmpegs Lanczos auf YUV ist.
-   Empfohlen ist ein eigener, deterministischer Lanczos auf RGB, in Ganzzahlen und ohne libm. Dazu kommt eine Versionierung:
-   - Cache-Schlüssel ändern sich, alte Caches werden nicht mehr benutzt;
-   - der Embedding-Index bekommt ein Flag, alte Indizes lösen eine Warnung aus;
-   - der Hash-Cache von `eval` bekommt ein Versionsfeld.
+3. Embeddings und `--downsample` bleiben **bitgleich** (Variante B, umgesetzt): `scale.rs` baut ffmpegs Lanczos-Skalierer auf YUV
+   (ein Schritt nach RGB24, in Ganzzahlen, ohne libm) nach. Alte PDQ-Indizes mit `--downsample`, Embedding-Caches und
+   Embedding-Indizes bleiben gültig, soweit die Kette das Video annimmt. Eine Versionierung ist deshalb nicht nötig
+   (Abschnitt 1.3). Benannt abgelehnt wird nur: der Zweischritt-Pfad von ffmpeg (Faktor ab etwa 42) bei anderer Farbe als BT.601
+   mit begrenztem Bereich, Zielgrößen außerhalb 5…16384 und wenige Kleinstfälle (`docs/wasm-video.md` 3d).
 4. Parallelität: Die CLI teilt die Datei intern in `--part`-Teile auf mehrere Threads. Die Teilergebnisse werden nach
    `frame` sortiert. Lehnt ein Teil ab, werden alle Teilergebnisse verworfen und es folgt ein **einkerniger Voll-Lauf**
    (Rust, nicht ffmpeg); dessen Ergebnis oder Fehler gilt. Die Teile sind seit Etappe 5c bitgleich gemessen.
@@ -74,7 +79,7 @@ niemand sie auf. Es gibt **keinen** Grund, sie öffentlich zu behalten.
 | Audio, Untertitel, Anhänge | `-map 0:v:0` | erster Videostrom, Rest ignoriert (Abschnitt 9 in `plan-weitere-formate.md`) | gleich. Offen: MP4 mit Cover-`trak` vor dem Video (nicht getestet) |
 | Mehrere Videoströme | erster Videostrom | erster Videostrom; ist er nicht unterstützt, folgt eine Ablehnung (kein Wechsel auf Strom 2) | gleich gewählt, nur strenger |
 | Drehung (Display Matrix, SEI) und Beschnitt (`clap`, `PixelCrop`, SPS, Containergröße) | ffmpeg wendet automatisch an, **vor** `scale` | angewendet nach der RGB-Wandlung (Pixelumordnung), bitgleich; abgelehnt: ungerade Größen mit Drehung, 90 Grad bei 4:2:2, Drehung im allgemeinen swscale-Pfad (10 Bit 4:2:0, also **HEVC Main10 hochkant**), nicht rechtwinklige Matrizen | Skalierung (1.3) muss **nach** Beschnitt und Drehung kommen, wie bei ffmpeg |
-| Skalierung `Sampling.downsample` | `scale=W:H:flags=lanczos` auf YUV, ein swscale-Schritt nach RGB24 | **fehlt**. `swscale.rs` baut nur den allgemeinen Pfad **ohne** Größenänderung nach (Chroma-Interpolation bei gleicher Ausgabegröße); `init_filter` kann Lanczos-Filter für beliebige Größen rechnen (auch Verkleinerung, deterministisches `sin_det`) | neues Modul, Abschnitt 1.3 |
+| Skalierung `Sampling.downsample` | `scale=W:H:flags=lanczos` auf YUV, ein swscale-Schritt nach RGB24 | **umgesetzt (Variante B)**: `scale.rs` (`ScalePlan`, `YuvToRgb::convert_scaled`) rechnet beliebige Zielgrößen bitgleich, Beschnitt und Drehung vorher auf den YUV-Ebenen; Optionen über `hash_video_scaled` u. a. (Abschnitt 2.1), `oxiframe-video --downsample N` | Abschnitt 1.3 |
 | RGB-Bild je gewähltem Frame | PPM-Strom | `hash_track_with_frames(src, &track, &options, sink)` mit `FrameSink = dyn FnMut(n, w, h, &[u8])`, aber `#[doc(hidden)]`, nur mit Track | öffentlich machen, Abschnitt 2.1 |
 | Dateigröße PS/TS | beliebig | `demux::open` begrenzt auf 256 MiB (`pes::MAX_SCAN`, wegen des WASM-Fuels) | nativ `demux::open_with(src, u64::MAX)`; Index nicht nötig |
 | Fehlerhafte Ströme | ffmpeg verdeckt Fehler und liefert weiter Bilder | jeder Decoderfehler bricht ab (`decode:`), TS-CC-Sprung `invalid:` | **Verhaltensänderung**: beschädigte Dateien (häufig bei Mitschnitten) sind nicht mehr hashbar |
@@ -85,6 +90,9 @@ niemand sie auf. Es gibt **keinen** Grund, sie öffentlich zu behalten.
 | PDQ | `oxiframe_core::pdq::hash_rgb24` | dieselbe Funktion | bitgleich |
 
 ### 1.3 Skalierung: `--downsample` und Embeddings
+
+**Entscheidung: Variante B, umgesetzt (2026-12-17).** Die Tabelle der Varianten und die Begründung für A darunter sind der Stand vor der
+Entscheidung. Ergebnis von B: die Gültigkeitstabelle am Ende dieses Abschnitts (jetzt mit Spalte „nach B“).
 
 **Heute:** Ein einziger swscale-Schritt YUV → RGB24 mit Lanczos skaliert. Das ist bitgleich zu Metas skalierten
 Referenzen, bis auf vereinzelte Frames mit 2 Bit Abweichung (`docs/technik.md` 2). Embeddings nehmen denselben Weg
@@ -108,10 +116,10 @@ Skalierung gebraucht wird.
 | Datenbestand | gültig? | Maßnahme [Empfehlung] |
 |---|---|---|
 | PDQ-Index (`index build`), ohne `--downsample` | ja, bitgleich für alle Dateien, die die Kette annimmt | keine. Dateien, die die Kette jetzt ablehnt, bleiben als Einträge im alten Index; ein Neuaufbau überspringt sie (`übersprungen: …`) |
-| PDQ-Index mit `--downsample` | Hashes um wenige Bit verschoben | Doku-Hinweis „neu bauen“; der Index speichert die Abtastung nicht, eine automatische Erkennung ist nicht möglich |
-| Embedding-Cache (`*.emb`, Schlüssel: Pfad, Größe, mtime, Modell, Schritt) | Werte leicht anders | Konstante `FRONTEND = b"rust-resize-v1"` in den FNV-Schlüssel (`cache_file`) aufnehmen: alte Einträge werden nie mehr gelesen. Optional Magic `OXIEMBC2` |
-| Embedding-Index (`OXIEMB01`, Kopf mit Flags u64, Bit 0 = PTS-Zeit) | vergleichbar, leicht verschoben | neues **Flag Bit 1 = „Bilder aus der Rust-Kette (Skalierer v1)“**. `embed-index query` warnt, wenn es fehlt (wie heute bei PTS). `merge` übernimmt das Flag nur, wenn alle Eingaben es haben (sonst Warnung, Flag 0). Format bleibt `OXIEMB01` (Kopf hat das Feld schon) |
-| `eval`-Hash-Cache (`pdq/<clip>.json`) | Werte gleich, aber ein Cache aus der ffmpeg-Zeit verdeckt Ablehnungen | Feld `frontend: u32` (serde `default` = 0); nur `frontend == 1` gilt als Treffer |
+| PDQ-Index mit `--downsample` | **nach B gültig**, bitgleich für alle Dateien, die die Kette annimmt (Skalierer gemessen, `docs/wasm-video.md` 3d). Dateien mit abgelehntem Skalierer (`scale_*`) bleiben als Einträge im alten Index; ein Neuaufbau überspringt sie | keine (bei Variante A wäre „neu bauen“ nötig gewesen) |
+| Embedding-Cache (`*.emb`, Schlüssel: Pfad, Größe, mtime, Modell, Schritt) | **nach B gültig** (224×224 läuft immer im direkten Pfad, nie im Zweischritt: die Quelle müsste über 9400 Pixel breit sein) | keine; kein `FRONTEND` im Schlüssel nötig |
+| Embedding-Index (`OXIEMB01`, Kopf mit Flags u64, Bit 0 = PTS-Zeit) | **nach B gültig**, die Bilder sind bitgleich | kein neues Flag, keine Warnung (bei Variante A wäre Bit 1 „Bilder aus der Rust-Kette“ nötig gewesen) |
+| `eval`-Hash-Cache (`pdq/<clip>.json`) | Werte gleich, aber ein Cache aus der ffmpeg-Zeit verdeckt Ablehnungen (auch die der Skalierung) | Feld `frontend: u32` (serde `default` = 0); nur `frontend == 1` gilt als Treffer (unverändert nötig, wegen der Ablehnungen) |
 | Embedding-Cache im `eval` | wie oben | wie oben |
 
 ---
@@ -127,7 +135,12 @@ Skalierung gebraucht wird.
 - `demux::open_with` ist schon `pub`; die CLI ruft es mit `u64::MAX`.
 - `source::FileSource` portabel machen: `cfg(unix)` mit `FileExt::read_at`, `cfg(windows)` mit `FileExt::seek_read`. Das
   Programm `oxiframe-video` bleibt `cfg(unix)` oder wird mit portabel.
-- neues Modul `resize` (Abschnitt 1.3 A): `pub fn resize_rgb24(src: &[u8], w, h, dw, dh, out: &mut [u8]) -> Result<(), &'static str>`.
+- **Umgesetzt (Variante B):** Modul `scale` (statt `resize`): `ScalePlan::new(src, vsub, dst, &YuvToRgb)` (Filter einmal je Größenpaar) und
+  `YuvToRgb::convert_scaled(&plan, depth, y, u, v, rgb)`. Die Skalierung steckt **nicht** in `Options` (sonst bräche jede Struktur
+  `Options { .. }` in Tests und WASM), sondern in ergänzenden Funktionen mit Parameter `scale: Option<(u32, u32)>`:
+  `hash_video_scaled`, `hash_track_scaled`, `hash_track_with_frames_scaled` (der `FrameSink` bekommt das skalierte RGB24-Bild),
+  `hash_video_indexed_scaled`. `None` oder die Größe des Bildes nach Beschnitt und Drehung: unverändert. Die Programmoption heißt
+  `oxiframe-video --downsample N`. Beschnitt und Drehung wirken vorher auf den YUV-Ebenen (`Transform::apply_plane`).
 - `Track`, `EsMap` und `hevc::Scan` müssen `Send + Sync` sein. Laut Felddefinition sind sie reine Daten
   (`Vec`, `Arc`, `&'static str`). Das wird mit einer Zusicherung zur Übersetzungszeit belegt:
   `const _: fn() = || { fn f<T: Send + Sync>() {} f::<Track>(); };`.
@@ -328,9 +341,9 @@ Skript dokumentiert nur ihre Herkunft; bei abweichender SHA-256 meldet es das un
 | 23 | `reject_444.mp4` | x264 4:4:4 | Ablehnung `pix_fmt` |
 | 24 | `reject_mpeg4.avi` | MPEG-4 ASP in AVI | Ablehnung `container` |
 
-Optional zusätzlich ein `--downsample 64`-Golden aus der alten CLI. Es dient nur zur Information und zur Messung des
-Abstands in Variante A; nach der Umstellung kommt ein eigener Selbst-Golden für den neuen Skalierer dazu (schützt den
-Determinismus).
+Zusätzlich ein `--downsample 64`-Golden aus der alten CLI. Nach Variante B gilt es als **hartes** Golden (bitgleich, nicht nur
+Information); ein eigener Selbst-Golden für den Skalierer ist nicht nötig, weil `crates/oxiframe-video/tests/scale_bitexact.rs` und
+`tests/video_scale.rs` gegen ffmpeg messen.
 
 **Test `tests/golden.rs`** (läuft in `cargo test`, ohne ffmpeg): je Clip und `sph` gilt
 `serde_json::to_string(hash_video_with(clip, sph, threads ∈ {1, 4}))` == Golden (Text, Byte für Byte). Für
@@ -351,7 +364,7 @@ es per `cmp` mit der neuen `oxiframe hash --threads 1` und `--threads N`. Kandid
   `tests/golden/README.md` festhalten.
 - Danach: Originalgröße weiter bitgleich, außer `test-padded-dimensions` mit höchstens 4 Bit. Abgelehnte Videos
   werden mit Grund ausgegeben; der Test schlägt nicht fehl, wenn die Liste der Ablehnungen der dokumentierten
-  entspricht. 128×128 mit Variante A: Toleranz aus der Messung (erwartet einstellig, **messen**).
+  entspricht. 128×128 mit Variante B: derselbe Abstand wie die alte CLI (bis auf vereinzelte Frames mit 2 Bit), Toleranz unverändert.
 
 ---
 
@@ -399,8 +412,8 @@ NTSC-DVDs, VC-1-Remuxe und alte AVI/XviD-Rips sein. Wie häufig sie wirklich sin
 
 ## 5. Folgen für die CLI-Bedienung
 
-- `--downsample N` bleibt (Variante A) und ist im Hilfetext gekennzeichnet: „eigener Skalierer, Hashes nicht
-  identisch zu Versionen bis bd6ee62“.
+- `--downsample N` bleibt (Variante B): gleiche Hashes wie bisher, wo die Kette das Video annimmt. Abgelehnt wird
+  mit `unsupported:scale_<grund>` (Zweischritt bei Farbe ungleich BT.601 begrenzt, Größen außerhalb 5…16384, Kleinstfälle).
 - Neue Option `--threads N`.
 - README: ffmpeg/ffprobe sind nicht mehr Voraussetzung. Eine unterstützte Formatliste und der Verweis auf die
   Ablehnungsgründe kommen dazu.
@@ -424,7 +437,7 @@ unverändert, und `cargo build --release -p oxiframe-video-wasm --target wasm32-
 | **0b Bestandsscan** (optional, empfohlen) | `scripts/scan-formats.sh <ordner>`: ruft `oxiframe-video --stats` je Datei und zählt Gründe (Histogramm, Shell/awk) | – | Liste „Grund → Anzahl, Beispiel“; keine Dateinamen ins Repo |
 | **1 Dev-Crate ffmpeg-Referenz** | `crates/oxiframe-ffmpeg-ref` (lib + bin, `publish = false`) mit dem heutigen `ingest.rs` + `hash_video`; Wurzel-`[dev-dependencies]`; `cli()` in den 8 `tests/video_*.rs` darauf umstellen | 0a | `oxiframe-ffmpeg-ref hash` == Goldens (Bytes); alle Tests grün mit derselben Zahl Vergleiche; `src/` unverändert |
 | **2 Bild-Schnittstelle der Kette** | `hash_track_with_frames` öffentlich und dokumentiert; `pipeline::frame_rate` `pub`; `FileSource` portabel; `Send + Sync`-Zusicherung für `Track` | – | oxiframe-video-Tests grün; WASM baut; Ausgabe des WASM-Moduls auf einem Clip unverändert (`scripts/wasmrun --ref`) |
-| **3 Skalierer** | `oxiframe-video/src/resize.rs` (Variante A) + Einheitentests (gleiche Größe = Identität, konstantes Bild bleibt konstant, Symmetrie, FNV-Selbst-Golden eines Musters, keine libm-Aufrufe) | – | Tests grün; keine neue externe Abhängigkeit |
+| **3 Skalierer** (umgesetzt, Variante B) | `oxiframe-video/src/scale.rs` (ffmpegs Lanczos auf YUV bitgleich, Zweischritt, 8/10 Bit, 4:2:0/4:2:2) + `hash_*_scaled` + `oxiframe-video --downsample N`; Einheitentests (gleiche Größe = allgemeiner Pfad, konstantes Bild bleibt konstant, 1×1 ohne Panik, zu große Ziele abgelehnt, Filter gleich glibc-`sin`); `crates/oxiframe-video/tests/scale_bitexact.rs` (Rohebenen gegen ffmpeg), `tests/video_scale.rs` (Clips gegen die CLI) | – | Tests grün; keine neue externe Abhängigkeit; Ergebnis: `docs/wasm-video.md` 3d |
 | **4 Umstellung `ingest.rs` (einkernig)** | `ingest.rs` auf die Kette (`open_with(u64::MAX)`, `hash_track_with_frames`, Skalierung, `VideoRejected`, Zeit-Warnung, `catch_unwind`); `hash.rs`/`embed.rs` anpassen; `oxiframe-video` wird normale Abhängigkeit; `normalize_times`-Tests ziehen in die Kette | 1, 2, 3 | Golden-Test byte-gleich (threads 1); `tests/video_*` grün gegen die ffmpeg-Referenz; `grep -rn 'Command::new' src/` ohne ffmpeg/ffprobe; `Cargo.toml` ohne neue externe Crates; Exit-Code 3 für einen Ablehnungsclip (Integrationstest über `CARGO_BIN_EXE_oxiframe`) |
 | **5 Parallele Teile** | `Decode{threads}`, `--threads`, Arbeiter mit eigener `FileSource`, Kanal, Rückfall auf den Voll-Lauf; `eval` mit `threads: 1` | 4 | Goldens byte-gleich mit threads 1, 2, 4, 8; Test mit einem `pts_poc_mismatch`-Clip (B-Frames, `PTS = DTS` nach `-c copy`, vgl. `crates/oxiframe-video/tests/pts_poc.rs`): Ergebnis gleich dem einkernigen; Messung Wanduhr/CPU/RSS auf tears60.mov und bbb (threads 1/4) in `docs/technik.md` |
 | **6 Embeddings und Versionierung** | `embed.rs` auf den neuen Skalierer; Cache-Schlüssel mit `FRONTEND`; `embindex` Flag Bit 1 und Warnung, `merge`-Regel; `eval`-`HashCache.frontend` | 4 | Einheitentests für Flag, Cache-Schlüssel und eval-Cache; mit Modell: `tests/embed*.rs` und Stufe `model` grün mit unveränderten Schwellen; Messung Kosinus alt (ffmpeg-ref + gleiches Modell) gegen neu auf `orig.mp4` dokumentiert; `--downsample 128`-Abstand alt/neu auf den Goldens dokumentiert |
@@ -449,8 +462,8 @@ unverändert, und `cargo build --release -p oxiframe-video-wasm --target wasm32-
 1. **Formatverlust im echten Bestand** (Abschnitt 4), vor allem H.264-TS/M2TS und Mitschnitte. Gegenmittel: Bestandsscan (0b) vor der Umstellung, Ablehnungen nach Grund zählen.
 2. **Tempo**: Einkernig etwa 4-mal langsamer. Mit Teilen und Überspringen ist etwa Gleichstand erwartet (Rechnung). Bei HEVC und 4K bleibt die Kette langsamer (HEVC-Decoder 2,3- bis 2,9-mal langsamer als ffmpeg C, gemessen einkernig). Der Speicher wächst je Thread (etwa 120 MiB bei 1080p).
 3. **Strenge**: Decoderfehler brechen ab, wo ffmpeg weiterlief. Für Mitschnitte mit Übertragungsfehlern ist das ein spürbarer Unterschied.
-4. **Embeddings**: Die Werte verschieben sich leicht. Kalibrierte Schwellen (Embedding 0,90 ist ohnehin unkalibriert) und gemischte Indizes sind davon betroffen. Das wird gemessen (Schritt 6) und über das Flag sichtbar gemacht.
-5. **Meta-Kompatibilität mit Skalierung** geht von „bis auf 2 Bit“ auf einen erst zu messenden Wert.
+4. **Embeddings**: bleiben mit Variante B bitgleich, keine Verschiebung der Schwellen, keine Indexflags (Schritt 6 entfällt bis auf die Umstellung `embed.rs` auf die Kette).
+5. **Meta-Kompatibilität mit Skalierung** bleibt wie heute („bis auf 2 Bit“); `tests/reference.rs` braucht `THREATEXCHANGE_DIR` und wurde hier nicht ausgeführt (Variable nicht gesetzt).
 6. **Tautologische Tests**, wenn Schritt 1 vergessen wird. Deshalb muss die Reihenfolge 0a → 1 → 4 eingehalten werden.
 7. **Goldens und ffmpeg-Version**: Die eingecheckten Clips sind maßgeblich. Ein Neuerzeugen mit anderer ffmpeg-Version erzeugt andere Clips und verlangt neue Goldens; das geht nur über `oxiframe-ffmpeg-ref`, also mit ffmpeg.
 8. **HEVC-Teile** lesen den Strom je Teil neu (`hevc::scan`). Das ist eventuell spürbar; Messung in Schritt 5.
@@ -462,7 +475,7 @@ unverändert, und `cargo build --release -p oxiframe-video-wasm --target wasm32-
    - B: ffmpeg-Skalierer bitgleich nachbauen, 1–2 Wochen;
    - C: `--downsample` streichen.
 
-   **Empfehlung A**, B bei Bedarf später.
+   **Entschieden: B** (2026-12-17), umgesetzt in Schritt 3.
 2. **Alte Embedding-Indizes:** nur warnen (Flag fehlt) oder Abfragen verweigern, bis neu gebaut ist. **Empfehlung: warnen.** Caches werden automatisch ungültig.
 3. **Standard-Threads:** `min(Kerne, 8)`, bei über 1080p höchstens 4, mit Überspringen und Rückfall. Oder vorsichtiger einkernig als Standard. **Empfehlung: parallel als Standard.**
 4. **Zeitpunkt der Umstellung:** sofort (H.264-TS/M2TS ist dann nicht hashbar) oder erst nach dem Bestandsscan (0b) und gegebenenfalls nach der Etappe „H.264 in TS“. **Empfehlung:** 0a, 0b und 1 sofort; die Umstellung (4) erst, wenn der Scan keine große Lücke zeigt oder die Lücke ausdrücklich akzeptiert ist.
@@ -474,5 +487,5 @@ unverändert, und `cargo build --release -p oxiframe-video-wasm --target wasm32-
 - Native Wanduhr, CPU und RSS der Kette mit Teilen (nur WASM gemessen); HEVC-`scan` je Teil.
 - `Send + Sync` von `Track` und `hevc::Scan` (nur aus den Felddefinitionen geschlossen).
 - Größe der Golden-Clips (geschätzt); Reproduzierbarkeit der Clip-Bytes mit `+bitexact`.
-- Abstand der Hashes mit `--downsample` und der Embeddings alt/neu (Variante A).
+- `tests/reference.rs` (128×128 gegen Metas Referenzen) mit der Kette: `THREATEXCHANGE_DIR` war nicht gesetzt. Kette gegen CLI ist mit `--downsample` bitgleich gemessen, also gilt dort dasselbe wie bei der CLI.
 - Codec-Häufigkeiten im echten Bestand.

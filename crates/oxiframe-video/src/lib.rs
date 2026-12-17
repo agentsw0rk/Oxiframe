@@ -26,6 +26,7 @@ pub mod mxf;
 
 pub mod pes;
 pub mod pipeline;
+pub mod scale;
 pub mod source;
 pub mod swscale;
 pub mod yuv;
@@ -34,8 +35,9 @@ mod bytes;
 
 pub use oxiframe_core::hash::FrameHash;
 pub use pipeline::{
-    FrameSink, Mode, Options, Report, Stats, hash_track, hash_track_with_frames, hash_video,
-    hash_video_indexed,
+    FrameSink, Mode, Options, Report, Stats, hash_track, hash_track_scaled, hash_track_with_frames,
+    hash_track_with_frames_scaled, hash_video, hash_video_indexed, hash_video_indexed_scaled,
+    hash_video_scaled,
 };
 pub use source::{ByteSource, SliceSource};
 

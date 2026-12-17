@@ -1,4 +1,4 @@
-//! `oxiframe-video [--seconds-per-hash S] [--skip] [--part k/K] [--index datei.idx] [--stats] <video>`: hasht ein Video mit der
+//! `oxiframe-video [--seconds-per-hash S] [--skip] [--downsample N] [--part k/K] [--index datei.idx] [--stats] <video>`: hasht ein Video mit der
 //! reinen Rust-Kette und gibt die Frame-Liste wie `oxiframe hash` aus (eine Zeile JSON). Fehler:
 //! `{"err":"<art>:<grund>"}` auf stdout und Exit-Code 2. `--stats` schreibt Zähler und Zeit nach
 //! stderr.
@@ -9,9 +9,12 @@
 
 #[cfg(unix)]
 fn main() {
-    use oxiframe_video::{FileSource, Mode, Options, hash_video, to_json};
+    use oxiframe_video::{
+        FileSource, Mode, Options, hash_video_indexed_scaled, hash_video_scaled, to_json,
+    };
     let mut options = Options::default();
     let mut stats = false;
+    let mut downsample: Option<u32> = None;
     let mut path = None;
     let mut index_path: Option<String> = None;
     let mut make_index = false;
@@ -38,13 +41,20 @@ fn main() {
                 }
             }
             "--stats" => stats = true,
+            "--downsample" => {
+                downsample = args.next().and_then(|v| v.parse().ok());
+                if downsample.is_none() {
+                    eprintln!("--downsample erwartet eine Zahl N (Skalierung auf N x N)");
+                    std::process::exit(64);
+                }
+            }
             "--index" => index_path = args.next(),
             _ => path = Some(arg),
         }
     }
     let Some(path) = path else {
         eprintln!(
-            "Aufruf: oxiframe-video [--seconds-per-hash S] [--skip] [--part k/K] [--index datei.idx] [--stats] <video> | index <video>"
+            "Aufruf: oxiframe-video [--seconds-per-hash S] [--skip] [--downsample N] [--part k/K] [--index datei.idx] [--stats] <video> | index <video>"
         );
         std::process::exit(64);
     };
@@ -88,11 +98,12 @@ fn main() {
                 std::process::exit(2);
             }
         };
+    let scale = downsample.map(|n| (n, n));
     let result = std::panic::catch_unwind(|| {
         let src = FileSource::open(std::path::Path::new(&path))?;
         match &index {
-            Some(index) => oxiframe_video::hash_video_indexed(&src, index, &options),
-            None => hash_video(&src, &options),
+            Some(index) => hash_video_indexed_scaled(&src, index, &options, scale),
+            None => hash_video_scaled(&src, &options, scale),
         }
     })
     .unwrap_or_else(|_| Err(oxiframe_video::VideoError::Decode("panic".into())));

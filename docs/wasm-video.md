@@ -230,6 +230,75 @@ MP4 mit `avc3` und leerer `avcC` (nur Matroska nachgestellt), echte PAFF-Ströme
 Matroska mit Drehung (dort `unsupported:projection`).
 
 
+### 3d. Skalierer (`scale.rs`, Plan-Variante B, Stand 2026-12-17)
+
+`oxiframe-video --downsample N` und die Bibliotheksfunktionen `hash_video_scaled`, `hash_track_scaled`, `hash_track_with_frames_scaled`,
+`hash_video_indexed_scaled` (Parameter `scale: Option<(u32, u32)>`) liefern dieselben Bilder und Hashes wie
+`oxiframe --downsample N hash` (`scale=W:H:flags=lanczos,format=rgb24`, ffmpeg 8.1.2, `-cpuflags 0`). Das Embedding-Bild (224×224) ist
+derselbe Fall. Ohne Angabe oder bei einem Ziel gleich der Bildgröße (nach Beschnitt und Drehung) ändert sich nichts: alle bisherigen Ausgaben
+bleiben bytegleich, das WASM-Modul (`oxiframe-video-wasm`, `api.rs`) ist **unverändert** (kein neuer Export, kein neuer Import; der Fuel-Bedarf
+der Skalierung ist dort nicht gemessen).
+
+**Was ffmpeg tut und was nachgebaut ist** (alles gegen die Ausgabe von ffmpeg gemessen, Rohebenen und echte Clips):
+
+1. Ein einziger swscale-Schritt YUV → RGB24; `flags=lanczos`, keine weiteren Flags (`accurate_rnd`, `full_chroma_int`, `bitexact` aus; `-v verbose`
+   zeigt `flags:0x00000200`). Filter je Richtung und Ebene mit `initFilter` (Lanczos, Parameter 3, Filtergröße `1 + 6·src/dst` beim Verkleinern,
+   sonst 7; Reduktion mit 0,002; Normierung mit Fehlerverteilung; Koeffizienten 14 Bit horizontal, 12 Bit vertikal): Luma horizontal `src_w → dst_w`,
+   Chroma horizontal `ceil(src_w/2) → dst_w/2` (bei **ungerader Zielbreite** `→ dst_w`, `SWS_FULL_CHR_H_INT`, dann `yuv2rgb24_full_X_c`),
+   Luma vertikal `src_h → dst_h`, Chroma vertikal `ceil(src_h/2) → dst_h` (4:2:0) bzw. `src_h → dst_h` (4:2:2). Alle Lagen 128 (Mitte).
+   Die Chroma-Lage im Strom (VUI `chroma_sample_loc_type`, x264 `chromaloc=0/1`) ändert nichts (gemessen, gleiche Bytes).
+2. Horizontal `hScale8To15_c`/`hScale16To15_c` (15 Bit), vertikal und Ausgabe in einem Schritt `yuv2rgb24_X_c` (Tabellen,
+   `(1<<18 + Σ)>>19`, kein Dither bei RGB). Haben beide Vertikalfilter eine Stufe, ist `yuv2rgb24_1_c` dasselbe; haben beide genau zwei Stufen,
+   nähme ffmpeg `yuv2rgb24_2_c`: nicht nachgebaut, `unsupported:scale_path`.
+3. **Zweischritt (ffmpeg `RETCODE_USE_CASCADE`)** ab einer Filtergröße von **256 nach dem Kürzen** in einem der vier Filter (255 geht direkt;
+   gemessen an den Breiten 1316 und 1317 → 30; das entspricht etwa einem Faktor von 42,5 bei kleinen Zielen). Dann skaliert ffmpeg erst nach
+   `yuv420p` 8 Bit auf `(⌊√(src_w·dst_w)⌋, ⌊√(src_h·dst_h)⌋)` (`yuv2planeX_8_c`; bei Quellen über 8 Bit mit dem Dither `ff_dither_8x8_128`, V mit
+   Versatz 3), dann von dort nach RGB24. Betroffen: 1920×1080 → 16 und 32, 1280×720 → 16, 720×576 → 16, 3840×2160 → 16, 32 und 64 usw.
+   (`--downsample 16/32` auf HD, `--downsample 64` auf 4K). **Nachgebaut nur für BT.601 (`unknown`, `bt470bg`, `smpte170m`) mit begrenztem
+   Bereich:** bei anderer Matrix oder vollem Bereich wandelt ffmpegs erster Schritt über einen RGB-Zwischenschritt
+   (`YUV color matrix differs for YUV->YUV, using intermediate RGB to convert`); das ist nicht nachgebaut und wird als
+   `unsupported:scale_colorspace` abgelehnt (typisch: HD mit BT.709-Marke und `--downsample 16/32`).
+4. Gleiche Größe wie das Ziel: kein Skalierer; ffmpeg nimmt den Sonderkonverter (Tabellenpfad, `yuv.rs`) bzw. den allgemeinen Pfad ohne
+   Größenänderung (`swscale.rs`), die Kette ebenso (gemessen: `ScalePlan` bei gleicher Größe wäre für gerade Höhe 8 Bit **nicht** gleich).
+5. Beschnitt (`clap`, `PixelCrop*`, SPS/Container) und Drehung/Spiegelung wirken **vor** der Skalierung auf den YUV-Ebenen
+   (`Transform::apply_plane`; Chroma-Ebenen werden je für sich gedreht). Die RGB-Variante (wie ohne Skalierung)
+   ist hier nicht verwendbar und nicht gemessen. Mit Skalierung geht deshalb auch die Drehung bei 4:2:0 mit 10 Bit (ohne Skalierung `unsupported:rotation`);
+   weiter abgelehnt: ungerade Maße mit Drehung, 90 Grad bei 4:2:2, Beschnitt bei ungeradem Bild im allgemeinen Pfad (wie bisher).
+6. Der Plan (Filter) hängt nur von Quell- und Zielgröße ab und wird je Lauf einmal berechnet; die Umrechnung hat keinen Zustand zwischen
+   Bildern. `sin_det` ersetzt `sin` (kein libm, auf jedem Ziel gleich); der Test `filters_equal_glibc_sin` belegt dieselben Filter wie mit
+   `f64::sin` (glibc) für alle Paare aus den Größenlisten und Zufallspaare mit Quellen bis 8192.
+
+**Ergebnis der Messung** (alles gegen ffmpeg, 0 stumme Abweichungen). `crates/oxiframe-video/tests/scale_bitexact.rs` (Zufallsebenen und
+Verläufe, Rohdaten, BT.709 begrenzt; bei Zweischritt BT.601) und `tests/video_scale.rs` (H.264-Clips gegen die CLI: jedes Bild, Hash-Listen
+voll/skip/in Teilen, MP4 und MKV):
+
+| Quellformat | Quellgrößen | Zielgrößen | Ergebnis |
+|---|---|---|---|
+| yuv420p 8 Bit | 1920×1080, 1280×720, 1280×534, 720×576, 720×480, 640×360, 320×240, 176×144, 853×480, 1279×719, 175×143 | 224², 64², 128², 256², 512² (auch Vergrößern), 100×300, 640×360, 51×37, 101×55 | bitgleich |
+| yuv420p 8 Bit | dieselben | 16², 32² bei Faktor unter 42,5 (z. B. 640×360 → 16²) | bitgleich |
+| yuv420p 8 Bit, BT.601 begrenzt (auch ungetaggt) | HD, SD, 4K | 16², 32² (HD), 64² (4K), 24×40, 17×15: Zweischritt | bitgleich |
+| yuv420p 8 Bit, BT.709/2020, voller Bereich | 1920×1080, 3840×2160 | Ziele mit Zweischritt (16², 32²; 4K: 16², 32², 64²) | **abgelehnt** `unsupported:scale_colorspace` |
+| dieselben mit BT.709/2020/voller Bereich | | Ziele ohne Zweischritt | bitgleich (alle fünf Matrizen, beide Bereiche geprüft) |
+| yuv422p 8 Bit | 9 Größen wie oben (Rohebenen), 320×240, 175×143 (Clip) | wie 4:2:0 | bitgleich; Zweischritt nur BT.601 |
+| yuv420p10le, yuv422p10le | 1280×720 bis 176×144 (Rohebenen), 320×240 (Clip), 175×143 | 224², 64², 100×300, 33×17, 512² | bitgleich (Dither im Zweischritt belegt) |
+| alle | 3840×2160 | 224², 128², 64² | bitgleich |
+| alle | 1×1, 2×2, 3×3, 5×3, 7×2, 9×9, 4×4 | 1², 2², 5², 16², 33×17, 224² | bitgleich bis auf **4×4 bei 4:2:2** (`scale_path`, abgelehnt) |
+| mit Drehung (90/180/270, `hflip`, `vflip`, Kombinationen), 4:2:0 8 und 10 Bit, 4:2:2 (Spiegelung, 180°) | 640×360, 320×240 | 16², 64², 224², 100×300 | bitgleich |
+| mit Beschnitt (`clap`, auch mit Drehung), SPS-1088 auf 1080 | 640×360, 1920×1088 | 32², 64², 224², 100×300 | bitgleich |
+| gleiche Größe wie das Ziel | 176×144 | 176×144 | bitgleich zur CLI (ohne Skalierer) |
+| Ziel 0, über 16384, unter 5 (PDQ) | | | abgelehnt `unsupported:scale_size` |
+| Quelle über 8192 Kanten, Zweischritt mit weiterem Zweischritt, Faktor ohne Verkleinerung bei `area ≤ 4·Ziel` im Zweischritt | | | abgelehnt `unsupported:scale_path` / `scale_size` |
+
+**Laufzeit** (nativ, ein Kern, Skalierer allein je Bild; `cargo test --release -p oxiframe-video --test scale_bitexact -- --ignored --nocapture bench`):
+3840×2160 → 224²: 17 ms (ffmpeg C-Pfad einschließlich Programmstart: 71 ms); → 64²: 22 ms; 1920×1080 → 224²: 5,4 ms (ffmpeg 21 ms);
+1920×1080 → 16² (Zweischritt): 4,5 ms; 1280×720 → 224²: 3,0 ms (ffmpeg 12 ms). Das ist unter dem Zielwert (höchstens das Doppelte von ffmpeg).
+
+**Nicht geprüft:** `tests/reference.rs` (128×128 gegen Metas Referenzen; `THREATEXCHANGE_DIR` nicht gesetzt); SEI-Drehung zusammen mit Skalierung (dieselbe
+`Transform` wie bei der Container-Matrix, aber kein eigener Bildvergleich); HEVC und MPEG-2 mit Skalierung (nur H.264-Clips; die Skalierung selbst
+ist codec-unabhängig, der Rohebenen-Test deckt Format und Größe ab); Gray (die Kette hat es nicht); Skalierung im WASM-Modul (nicht angebunden);
+andere ffmpeg-Versionen als 8.1.2; Quellen über 8192 Pixel; andere Zweischritt-Fälle als die gemessenen (Schwelle 256 nach dem Kürzen ist an drei
+Zielbreiten und zwei Quellformaten gemessen).
+
 ## 3a. Unterstützte Container: MXF OP1a (`mxf.rs`)
 
 Stand: Demuxer fertig und gegen `ffprobe` geprüft. Die MPEG-2-Dekodierung (Abschnitt 9) ist

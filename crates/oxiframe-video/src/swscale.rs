@@ -189,7 +189,7 @@ pub fn init_filter(
     dst_pos: i64,
     sin: fn(f64) -> f64,
 ) -> Option<Filter> {
-    if src_w < 3 || dst_w < 1 {
+    if src_w < 1 || dst_w < 1 {
         return None;
     }
     let q = src_w / dst_w;
@@ -560,7 +560,7 @@ impl YuvToRgb {
     }
 
     /// `yuv2rgb_write_full` für RGB24 (`output.c`).
-    fn write_full(&self, y: i32, u: i32, v: i32, o: &mut [u8]) {
+    pub(crate) fn write_full(&self, y: i32, u: i32, v: i32, o: &mut [u8]) {
         let yy = (y - self.full.y_offset)
             .wrapping_mul(self.full.y_coeff)
             .wrapping_add(1 << 21);
