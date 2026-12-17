@@ -7,7 +7,7 @@
 //! stdout (MPEG-PS/TS; `... > film.idx`); `--index film.idx` hasht damit ohne Durchlauf über die Datei und ohne
 //! Größengrenze (`docs/wasm-video.md`).
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn main() {
     use oxiframe_video::{
         FileSource, Mode, Options, hash_video_indexed_scaled, hash_video_scaled, to_json,
@@ -120,5 +120,5 @@ fn main() {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn main() {}

@@ -41,7 +41,7 @@ pub use pipeline::{
 };
 pub use source::{ByteSource, SliceSource};
 
-#[cfg(all(feature = "std-fs", unix))]
+#[cfg(all(feature = "std-fs", any(unix, windows)))]
 pub use source::FileSource;
 
 /// Fehler der Kette. Als Text immer `<art>:<grund>`; `unsupported:` heißt „gültige Datei, aber
@@ -93,3 +93,31 @@ pub fn to_json(result: &Result<Vec<FrameHash>, VideoError>) -> String {
         Err(e) => serde_json::json!({ "err": e.to_string() }).to_string(),
     }
 }
+
+// Zusicherung zur Übersetzungszeit: Diese Typen sind reine Daten und dürfen zwischen Threads geteilt werden
+// (`&Track` für alle Teile eines Laufs, jeder Teil mit eigener `ByteSource`; siehe `pipeline::hash_track_with_frames`
+// und `tests/parallel_parts.rs`). Nicht `Sync` und absichtlich je Lauf/Thread lokal sind `CountingSource` (`Cell`)
+// und `pes::MappedSource` (`RefCell`); `dyn ByteSource` trägt weder `Send` noch `Sync`.
+const _: fn() = || {
+    fn send_sync<T: Send + Sync>() {}
+    send_sync::<demux::Track>();
+    send_sync::<demux::Sample>();
+    send_sync::<demux::Codec>();
+    send_sync::<pes::EsMap>();
+    send_sync::<pes::Scan>();
+    send_sync::<hevc::Scan>();
+    send_sync::<pipeline::Options>();
+    send_sync::<pipeline::Mode>();
+    send_sync::<pipeline::Stats>();
+    send_sync::<pipeline::Report>();
+    send_sync::<FrameHash>();
+    send_sync::<VideoError>();
+    send_sync::<scale::ScalePlan>();
+    send_sync::<yuv::YuvToRgb>();
+    send_sync::<swscale::GeneralPlan>();
+    send_sync::<geometry::Crop>();
+    send_sync::<geometry::Transform>();
+    send_sync::<SliceSource<'static>>();
+    #[cfg(all(feature = "std-fs", any(unix, windows)))]
+    send_sync::<FileSource>();
+};

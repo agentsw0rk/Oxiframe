@@ -111,8 +111,13 @@ pub fn normalize_times(raw: &[f64], nominal_step: f64) -> (Vec<f64>, usize) {
     (out, repairs)
 }
 
-/// Bildrate wie `ingest::parse_frame_rate` auf ffprobes `r_frame_rate,avg_frame_rate`.
-fn frame_rate(track: &Track) -> Option<f64> {
+/// Bildrate des Stroms, wie `ingest::parse_frame_rate` auf ffprobes `r_frame_rate,avg_frame_rate`: `avg_frame_rate`,
+/// außer sie ist mehr als doppelt so groß wie `r_frame_rate` (dann `r_frame_rate`); fehlt `avg_frame_rate` oder ist
+/// sie ungültig, gilt `r_frame_rate`. `None`, wenn keine von beiden brauchbar ist (Zähler und Nenner > 0).
+///
+/// Das ist dieselbe Rate, mit der die Kette den Abstand `Stats::every = max(1, trunc(seconds_per_hash · rate))`
+/// rechnet; ohne Rate lehnt sie mit `unsupported:no_frame_rate` ab.
+pub fn frame_rate(track: &Track) -> Option<f64> {
     let as_f64 = |r: Option<(i64, i64)>| {
         r.and_then(|(n, d)| {
             let (n, d) = (n as f64, d as f64);
@@ -524,11 +529,64 @@ pub fn hash_track(
     hash_track_inner(src, track, options, None, None).map_err(index_error)
 }
 
-/// Wie [`hash_track`], reicht aber zusätzlich jedes gewählte Bild als RGB24 (Nummer, Breite, Höhe, Bytes) an
-/// `sink` weiter, bevor es gehasht wird. Für Tests, die ganze Bilder gegen ffmpeg vergleichen.
-/// Empfänger der RGB-Bilder: Nummer, Breite, Höhe, Bytes.
+/// Empfänger der RGB-Bilder: `(Nummer, Breite, Höhe, rgb)`; `rgb` ist `Breite · Höhe · 3` Bytes RGB24, zeilenweise.
+///
+/// Siehe [`hash_track_with_frames`] für den Vertrag. Der Empfänger ist ein `FnMut` ohne Rückgabewert: Er kann den
+/// Lauf nicht abbrechen (ein laufender Teil läuft zu Ende; Abbruch geht über `Options::part`).
 pub type FrameSink<'a> = dyn FnMut(u64, u32, u32, &[u8]) + 'a;
 
+/// Wie [`hash_track`], reicht aber zusätzlich jedes gewählte Bild als RGB24 an `sink` weiter. Das ist die stabile
+/// Bild-Schnittstelle der Kette (für die CLI, Einbettungen und Tests); die Hashes bleiben dieselben wie bei
+/// [`hash_track`].
+///
+/// # Vertrag
+///
+/// - **Wann:** `sink` wird je gewähltem Bild genau einmal aufgerufen, in **aufsteigender** Bildnummer, mit
+///   `(number, width, height, rgb)` und zwar **nach** Beschnitt (Container- und SPS-Beschnitt) und Drehung/Spiegelung
+///   und **vor** PDQ. `number` ist dieselbe Nummer wie `FrameHash::frame` des zugehörigen Eintrags in
+///   [`Report::frames`] (`every`-Raster der Bilder: `0, N, 2N, …`; bei `part` nur die Nummern des Teils).
+///   `width`/`height` sind die Größe des übergebenen Bildes; sie gleichen `Stats::width`/`Stats::height`.
+///   `rgb` gilt nur für die Dauer des Aufrufs; wer das Bild behalten will, kopiert es.
+/// - **Skalierung:** diese Funktion skaliert nicht; für `--downsample` und Einbettungen gibt es
+///   [`hash_track_with_frames_scaled`].
+/// - **Fehler:** Bricht der Lauf mit einem [`VideoError`] ab (Ablehnung `unsupported:…`, kaputter Strom, Lesefehler,
+///   `decode:`-Fehler), kann `sink` schon für **früher gewählte** Bilder aufgerufen worden sein. Ein Aufrufer, der
+///   nur ganze Läufe annimmt (wie der Rückfall auf den einkernigen Lauf), muss diese Bilder bei `Err` verwerfen.
+///   Nach einem `Err` wird `sink` nicht mehr aufgerufen.
+/// - **Panic-Freiheit:** Die Kette paniert auf keiner Eingabe (die Fuzz-Tests in `tests/*fuzz*.rs` und `robust.rs`
+///   sichern das); Fehler kommen als `Err`. Eine Panik in `sink` selbst läuft durch den Lauf nach außen.
+/// - **Modus und Teile:** Mit `Options::mode == Mode::SkipNonRef` werden nicht gewählte Nicht-Referenzbilder gar
+///   nicht dekodiert; `sink` sieht trotzdem dieselben Bilder mit denselben Bytes wie im Modus `Full`. Mit
+///   `part: Some((k, K))` sieht `sink` nur die Bilder des Teils `k`; die Teile hintereinander (nach `k` geordnet)
+///   ergeben genau die Aufrufe des Laufs ohne `part`. Mehrere Teile können nebenläufig laufen, jeder mit **eigener**
+///   [`ByteSource`] (z. B. je Thread eine `FileSource`) und gemeinsamem `&Track` (`Track` ist `Send + Sync`; siehe
+///   `tests/parallel_parts.rs`). Der Aufrufer muss `sink` je Thread getrennt halten.
+/// - **Zeit und Zähler:** Zeit in Sekunden, PDQ-Hash und Qualität stehen je Bild in [`Report::frames`]
+///   (`FrameHash::seconds`, `hash`, `quality`); `every`, `frame_rate`, `packets`, `output_frames` und
+///   `time_warning` in [`Report::stats`]. Mehr braucht der Aufrufer nicht.
+///
+/// # Beispiel
+///
+/// ```
+/// use oxiframe_video::{FileSource, Mode, Options, demux, hash_track_with_frames};
+///
+/// let clip = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+///     .join("../../tests/golden/clips/h264_b3.mp4");
+/// let src = FileSource::open(&clip).unwrap();
+/// let track = demux::open(&src).unwrap();
+/// let options = Options { seconds_per_hash: 1.0, mode: Mode::SkipNonRef, part: None };
+/// let mut images = 0;
+/// let mut last = None;
+/// let report = hash_track_with_frames(&src, &track, &options, &mut |n, w, h, rgb| {
+///     assert_eq!(rgb.len(), (w * h * 3) as usize);
+///     assert!(last.is_none_or(|l| n > l), "aufsteigend");
+///     last = Some(n);
+///     images += 1;
+/// })
+/// .unwrap();
+/// assert_eq!(images, report.frames.len());
+/// assert!(report.frames.iter().all(|f| f.quality <= 100));
+/// ```
 pub fn hash_track_with_frames(
     src: &dyn ByteSource,
     track: &Track,
@@ -567,7 +625,9 @@ pub fn hash_track_scaled(
 
 /// Wie [`hash_track_with_frames`] mit Skalierung: `sink` bekommt je gewähltem Bild das auf `scale` skalierte
 /// RGB24-Bild (Nummer, Breite, Höhe, Bytes) und liefert so die Bilder, die die CLI an PDQ und an die
-/// Einbettung gibt.
+/// Einbettung gibt. Vertrag (Aufrufzeitpunkt, Reihenfolge, Fehler, Modus, Teile) wie bei
+/// [`hash_track_with_frames`]; `width`/`height` sind die Zielgröße `scale` (bei `None` die Bildgröße), der Beschnitt
+/// und die Drehung wirken vorher.
 pub fn hash_track_with_frames_scaled(
     src: &dyn ByteSource,
     track: &Track,

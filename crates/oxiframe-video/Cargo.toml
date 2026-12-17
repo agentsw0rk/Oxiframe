@@ -6,7 +6,7 @@ description = "Reine Rust-Videokette für oxiframe: MP4/MOV- und Matroska-Demux,
 
 [features]
 default = ["std-fs"]
-# Datei als Lesequelle (`FileSource`, nur Unix) und das Programm `oxiframe-video`.
+# Datei als Lesequelle (`FileSource`, Unix und Windows) und das Programm `oxiframe-video`.
 std-fs = []
 
 [dependencies]

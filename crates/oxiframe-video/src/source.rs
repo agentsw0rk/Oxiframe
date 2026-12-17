@@ -61,14 +61,15 @@ impl ByteSource for SliceSource<'_> {
     }
 }
 
-/// Datei auf der Platte (nur nativ, Feature `std-fs`).
-#[cfg(all(feature = "std-fs", unix))]
+/// Datei auf der Platte (nur nativ auf Unix und Windows, Feature `std-fs`). Lesen ohne gemeinsame Dateiposition
+/// (`pread` bzw. `seek_read`): Jeder Thread öffnet am besten seine eigene `FileSource`.
+#[cfg(all(feature = "std-fs", any(unix, windows)))]
 pub struct FileSource {
     file: std::fs::File,
     len: u64,
 }
 
-#[cfg(all(feature = "std-fs", unix))]
+#[cfg(all(feature = "std-fs", any(unix, windows)))]
 impl FileSource {
     pub fn open(path: &std::path::Path) -> Result<Self, VideoError> {
         let file = std::fs::File::open(path)
@@ -81,14 +82,17 @@ impl FileSource {
     }
 }
 
-#[cfg(all(feature = "std-fs", unix))]
+#[cfg(all(feature = "std-fs", any(unix, windows)))]
 impl ByteSource for FileSource {
     fn len(&self) -> u64 {
         self.len
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, String> {
+        #[cfg(unix)]
         use std::os::unix::fs::FileExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::FileExt;
         if offset >= self.len {
             return Ok(0);
         }
@@ -97,10 +101,15 @@ impl ByteSource for FileSource {
             .min((self.len - offset).min(usize::MAX as u64) as usize);
         let mut done = 0;
         while done < want {
-            match self
+            #[cfg(unix)]
+            let r = self
                 .file
-                .read_at(&mut buf[done..want], offset + done as u64)
-            {
+                .read_at(&mut buf[done..want], offset + done as u64);
+            #[cfg(windows)]
+            let r = self
+                .file
+                .seek_read(&mut buf[done..want], offset + done as u64);
+            match r {
                 Ok(0) => break,
                 Ok(n) => done += n,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
