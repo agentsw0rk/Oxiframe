@@ -383,15 +383,15 @@ fn rejected_cases_are_named() {
         e.contains("Index"),
         "Ablehnung weist nicht auf den Index hin: {e}"
     );
-    // Transportstrom mit H.264: erster Videostrom ist nicht MPEG-2.
-    let ts = d.join("h264.ts");
+    // Transportstrom mit HEVC: erster Videostrom ist nicht MPEG-2 (H.264 ist seit Etappe 6 freigegeben, `video_h264_ts.rs`).
+    let ts = d.join("hevc.ts");
     ffmpeg(&[
         "-f",
         "lavfi",
         "-i",
         "testsrc2=s=320x240:r=25:d=2",
         "-c:v",
-        "libx264",
+        "libx265",
         "-f",
         "mpegts",
         ts.to_str().unwrap(),

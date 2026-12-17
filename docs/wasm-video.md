@@ -827,6 +827,37 @@ proportional zur Zahl der Pakete, nicht zur Dateigröße, und gemessen klein (MX
 Bei PS/TS dagegen liegen Bilder quer zu den Paketen (Startcodes im Elementarstrom, Zeiten in PES-Köpfen), deshalb hier der Index. `{"op":"index"}` ist für diese Container `unsupported:index_not_needed`.
 Nicht gemessen: ein Matroska-Film über 2 h am Stück in WASM (Zahl der Blockkopf-Zugriffe und ihr Fuel je Aufruf); falls dort ein Aufruf zu teuer wird, wäre derselbe Index auch für Matroska denkbar (nicht gebaut).
 
+### 10.5 Etappe 6: H.264 im Transportstrom (TS, M2TS; Stand 2026-12-17)
+
+Modul `crates/oxiframe-video/src/h264es.rs` (Annex-B-Zugriffseinheiten, Zeiten, Bildrate), Anbindung in `mpegts.rs`, `pes.rs`, `decoder.rs` (`Codec::H264AnnexB`, Dekoder ohne `avcC`),
+`index.rs` (Version 2). HEVC im TS bleibt `unsupported:codec`. Das WASM-Modul importiert weiter nur `host.len` und `host.read_at`.
+
+**Regeln (bitgleich zu `oxiframe --seconds-per-hash N hash`):**
+- Zugriffseinheiten werden wie ffmpegs `h264_parser` geschnitten (AUD, SEI, SPS, PPS beginnen eine Einheit, sonst Slice mit `first_mb_in_slice == 0`; zusätzlich Prüfung nach H.264 7.4.1.2.4). SPS und PPS stehen im Strom; ein geänderter Parametersatz mit gleicher Id ist `h264_param_change`.
+- Zeiten: ffmpeg gibt die PES-Zeit der Einheit, in der die PES beginnt. Erlaubt ist nur: in jeder Einheit beginnt genau eine PES, und sie hat eine PTS (PES ohne Zeit, die nur fortsetzen, sind erlaubt). Sonst `pes_timestamps`. DTS <= PTS und streng steigend, PTS eindeutig (`pts_not_monotonic`).
+- Bildrate: Die CLI nutzt bei TS nur `r_frame_rate` (ffprobe druckt den Strom zweimal, das Feld `avg_frame_rate` ist dann nicht lesbar), und die kommt aus den Zeiten, nicht aus der VUI (Clip mit VUI 30 und tatsächlich 25 Bildern: 25). Die Kette nimmt die eine Rate aus {24, 25, 30, 50, 60, 24000/1001, 30000/1001, 60000/1001}, auf deren Raster alle PTS liegen (DTS im Abstand der Bilddauer). Sonst `irregular_timestamps`. Unter 5 Bildern `no_frame_rate` (ffprobe liefert bei 2 Bildern das Doppelte).
+- Startzeit wie bei MPEG-2 (`pes::start_shift`); die erste Einheit muss die kleinste PTS haben (`start_time`), sie muss ein IDR sein (`no_leading_idr`).
+- Überspringen und Teile: Teilgrenzen an IDR-Einheiten (kein Dateizugriff für die Grenzen), Rangprüfung PTS gegen POC wie bei MP4 (`pts_poc_mismatch`), Teil liest nur seine Bytes (Test `a_part_reads_only_its_own_bytes`: etwa 17 % der Datei je Achtel).
+- Halbbilder (PAFF, `field_pic_flag`): `h264_field_pictures`. MBAFF und `frame_mbs_only_flag = 0` mit Vollbildern laufen (bitgleich gemessen, 6 Clips, 144 Läufe).
+- Index Version 2 (gleiches Layout, Byte 7 = 1, je Bild Typ 1 = IDR, 2 = sonst). Alte Version-1-Indizes (MPEG-2) bleiben gültig und werden unverändert geschrieben. Ohne Index gilt weiter die Grenze 256 MiB (`scan_size`).
+
+**Abgelehnt, mit festem Namen (neu):** `h264_field_pictures`, `h264_param_change`, `h264_params` (SPS/PPS fehlerhaft, Slice vor dem Parametersatz), `h264_nal_type` (alles außer 1, 5, 6, 7, 8, 9, 12), `svc_mvc` (NAL 14, 15, 20), `h264_fmo`, `h264_redundant`, `h264_au_structure`, `es_start`,
+`ts_video_streams` (mehr als ein Videostrom). Weiter wie bisher: `pes_timestamps`, `pts_not_monotonic`, `irregular_timestamps`, `no_frame_rate`, `start_time`, `no_leading_idr`, `pts_poc_mismatch`, `skip_field_pictures`, `pix_fmt` (4:4:4), `invalid:` bei Fehlern im Continuity Counter.
+Gemessene Folge: Dateien, deren SEI vor dem AUD in der vorigen PES steht (z. B. mit `h264_metadata=display_orientation=insert` erzeugt), werden als `pes_timestamps` abgelehnt, ebenso Ströme mit mehreren Bildern in einer PES.
+
+**Messung (ffmpeg 8.1.2 `-cpuflags 0`, je Clip S = 1, 0,5, 5, 0 und je sechs Läufe voll, skip, 4 Teile, 4 Teile skip, Index, Index mit 3 Teilen skip):**
+
+| Menge | Läufe | bitgleich | abgelehnt | stumm abweichend |
+|---|---|---|---|---|
+| 90 Clips (TS und M2TS; 24, 25, 29,97, 30, 50, 60; 1080p/720p/576p/480p; B-Pyramide, offene GOP, bf0, mehrere Slices, CABAC/CAVLC, zerolatency, Audio, mehrere Tonspuren, andere PIDs, Startversatz, SPS/PPS-Wiederholung, AUD an/aus, 4:2:2, Hi10, Grau, ungerade Maße, Beschnitt) | 2 160 | 2 136 | 24 (`pix_fmt`, 4:4:4, wie bei MP4) | 0 |
+| 6 Clips mit `frame_mbs_only = 0` (MBAFF, TFF/BFF, 480/576/720/1080) | 144 | 144 | 0 | 0 |
+| 137 H.264-Vektoren aus `/work/study/decoders/vectors` (je zu TS umgepackt, direkt oder über MP4; 4 nicht umpackbar) | je Vektor 8 Läufe (S = 1 und 0; voll, skip, Teile skip, Index) | 25 Vektoren voll bitgleich (200 Läufe) | 112 Vektoren: 32 `h264_field_pictures`, 29 `h264_param_change`, 28 `irregular_timestamps`, 13 `pts_not_monotonic`, 4 `h264_params`, 4 `h264_nal_type`, 2 `no_frame_rate` | 0 |
+
+Vorher lehnte die Kette alle 96 Clips und alle Vektoren mit `unsupported:codec` ab. Die Vektoren sind Konformanzströme mit SPS-Wechseln, Halbbildern und unregelmäßigen Zeiten; die hohe Ablehnungsquote ist gewollt.
+WASM (`scripts/wasmrun`, wasmtime): 720p-Clip voll 9,1e9 Fuel, 0,9 s; skip mit 4 Teilen und Index bitgleich zur CLI; Index erzeugt und benutzt (2,9 KB für 2,2 MB Datei).
+**Tests:** `tests/video_h264_ts.rs` (Matrix gegen die CLI, eigener TS-Muxer für Strukturvarianten, Ablehnungen, Halbbilder, SEI), `crates/oxiframe-video/tests/h264_ts_fuzz.rs` (`VIDEO_FUZZ=<n>`), `crates/oxiframe-video/tests/h264_ts_index.rs`.
+**Nicht geprüft:** echte Mitschnitte (DVB, Blu-ray, AVCHD), Zeitsprünge und PTS-Überlauf mitten im Strom, PAFF und 1080i in getrennten PES (abgelehnt), Programme mit mehreren Videoströmen (abgelehnt), HEVC im TS, Ströme ohne gültiges Zeitraster.
+
 ## 11. Etappe 5 Stufe B: HEVC (Stand 2026-12-16)
 
 Modul `crates/oxiframe-video/src/hevc.rs`, Dekoder `third_party/rust_h265` (reine Rust-Abhängigkeit, nie `with_threads`, `with_limits` 4096x2304 / 512 MB). Das WASM-Modul

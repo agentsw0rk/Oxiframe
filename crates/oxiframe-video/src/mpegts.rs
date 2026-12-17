@@ -1,17 +1,18 @@
-//! MPEG-2-Transportstrom (`.ts`, `.m2ts`) mit MPEG-2-Video: ein Durchlauf über die Datei (nur über
+//! MPEG-Transportstrom (`.ts`, `.m2ts`) mit MPEG-2-Video (Stream-Typ 0x02) oder H.264 (0x1b, Annex-B, [`crate::h264es`]): ein Durchlauf über die Datei (nur über
 //! `read_at`) liest PAT, PMT und die Transportpakete der Video-PID; daraus entstehen PES-Zeiten und die
 //! Startcodes des Elementarstroms ([`crate::pes`]). Videostrom ist der erste Videostrom der PMT des
 //! einzigen Programms (`-map 0:v:0`). Pakete 188 Bytes, bei M2TS 192 (4 Bytes Zeitstempel davor).
 //!
 //! Abgelehnt (`unsupported:`): Dateien über [`crate::pes::MAX_SCAN`] ohne gespeicherten Index ([`crate::index`]), mehr als ein Programm, PMT-Wechsel
-//! im Strom, erster Videostrom nicht MPEG-2 (`codec`), verschlüsselte Pakete, Adaptation-Field mit
+//! im Strom, erster Videostrom weder MPEG-2 noch H.264 (`codec`, auch HEVC), mehr als ein Videostrom (`ts_video_streams`), verschlüsselte Pakete, Adaptation-Field mit
 //! Discontinuity-Indicator, PES mit Längenangabe, die nicht zur Nutzlast passt; dazu alles aus `pes.rs`
 //! (Bilder ohne gerasterte Zeit, Halbbilder). Ein Fehler im Continuity Counter, ein Fehlerbit im Paket
 //! oder verlorene Synchronisation ist `invalid:` (ffmpeg würde Pakete verwerfen; nicht nachgebaut).
 //! PTS-Überlauf (2^33) mitten im Strom bricht das Zeitraster und wird als `irregular_timestamps` abgelehnt.
 
 use crate::VideoError;
-use crate::demux::Track;
+use crate::demux::{Codec, Track};
+use crate::h264es::H264Scanner;
 use crate::mpegps::pes_times;
 use crate::pes::{
     EsMap, Extent, MAX_PES, MAX_SCAN, MapKind, NO_TS, Scan, StartScanner, scan as pes_scan,
@@ -60,7 +61,7 @@ fn payload(p: &[u8]) -> Result<Option<&[u8]>, VideoError> {
 
 /// PMT: erster Videostrom (PID, `stream_type`), und die Rohdaten des Abschnitts zum Vergleich.
 /// (PID, `stream_type`) des ersten Videostroms.
-type FirstVideo = Option<(u16, u8)>;
+type FirstVideo = Option<(u16, u8, usize)>;
 
 fn parse_pmt(sec: &[u8]) -> Result<(FirstVideo, Vec<u8>), VideoError> {
     // `sec` beginnt nach dem Pointer-Field.
@@ -75,6 +76,7 @@ fn parse_pmt(sec: &[u8]) -> Result<(FirstVideo, Vec<u8>), VideoError> {
     let info_len = usize::from(sec[10] & 0x0f) << 8 | usize::from(sec[11]);
     let mut at = 12 + info_len;
     let mut first = None;
+    let mut videos = 0usize;
     while at + 5 <= body.len() {
         let stream_type = body[at];
         let pid = u16::from(body[at + 1] & 0x1f) << 8 | u16::from(body[at + 2]);
@@ -83,12 +85,15 @@ fn parse_pmt(sec: &[u8]) -> Result<(FirstVideo, Vec<u8>), VideoError> {
             stream_type,
             0x01 | 0x02 | 0x10 | 0x1b | 0x20 | 0x24 | 0x27 | 0x32 | 0x33 | 0x42 | 0xd1 | 0xea
         );
+        if is_video {
+            videos += 1;
+        }
         if is_video && first.is_none() {
             first = Some((pid, stream_type));
         }
         at += 5 + es_info;
     }
-    Ok((first, body.to_vec()))
+    Ok((first.map(|(pid, ty)| (pid, ty, videos)), body.to_vec()))
 }
 
 /// Spur der Datei; Dateien über [`MAX_SCAN`] werden abgelehnt (siehe [`open_with`]).
@@ -114,7 +119,9 @@ pub fn scan(src: &dyn ByteSource, limit: u64) -> Result<Scan, VideoError> {
     }
     let (stride, lead) =
         detect(src)?.ok_or_else(|| VideoError::unsupported("container", "kein Transportstrom"))?;
-    let mut scanner = StartScanner::default();
+    let mut mpeg2 = StartScanner::default();
+    let mut h264_scanner = H264Scanner::default();
+    let mut h264 = false;
     let mut extents: Vec<Extent> = Vec::new();
     let mut pmt_pid: Option<u16> = None;
     let mut pmt_raw: Option<Vec<u8>> = None;
@@ -188,10 +195,18 @@ pub fn scan(src: &dyn ByteSource, limit: u64) -> Result<Scan, VideoError> {
                 let (first, raw) = parse_pmt(sec)?;
                 match &pmt_raw {
                     None => {
-                        let Some((vpid, stream_type)) = first else {
+                        let Some((vpid, stream_type, videos)) = first else {
                             return Err(VideoError::unsupported("no_video", "kein Videostrom"));
                         };
-                        if stream_type != 0x02 {
+                        if stream_type == 0x1b {
+                            if videos > 1 {
+                                return Err(VideoError::unsupported(
+                                    "ts_video_streams",
+                                    &format!("{videos} Videostreams in der PMT"),
+                                ));
+                            }
+                            h264 = true;
+                        } else if stream_type != 0x02 {
                             return Err(VideoError::unsupported(
                                 "codec",
                                 &format!("Transportstrom stream_type {stream_type:#x}"),
@@ -259,7 +274,11 @@ pub fn scan(src: &dyn ByteSource, limit: u64) -> Result<Scan, VideoError> {
                 if extents.len() >= MAX_PES {
                     return Err(VideoError::unsupported("too_many_packets", ""));
                 }
-                let virt = scanner.position();
+                let virt = if h264 {
+                    h264_scanner.position()
+                } else {
+                    mpeg2.position()
+                };
                 extents.push(Extent {
                     virt,
                     file: pkt_start,
@@ -281,7 +300,11 @@ pub fn scan(src: &dyn ByteSource, limit: u64) -> Result<Scan, VideoError> {
                 continue;
             }
             pes_got += pl.len() as u64;
-            scanner.feed(pl)?;
+            if h264 {
+                h264_scanner.feed(pl)?;
+            } else {
+                mpeg2.feed(pl)?;
+            }
         }
         pos += (whole * stride) as u64;
     }
@@ -294,15 +317,32 @@ pub fn scan(src: &dyn ByteSource, limit: u64) -> Result<Scan, VideoError> {
     let Some(video_pid) = video_pid else {
         return Err(VideoError::unsupported("no_video", "kein Videostrom"));
     };
+    let kind = MapKind::Ts {
+        pid: video_pid,
+        stride: stride as u32,
+        lead: lead as u32,
+    };
+    if h264 {
+        let es = h264_scanner.finish()?;
+        let map = EsMap {
+            kind,
+            extents,
+            total: es.total,
+            verify: false,
+        };
+        return Ok(Scan {
+            container: "mpegts",
+            map,
+            aus: es.aus,
+            rate: (0, 0),
+            codec: Codec::H264AnnexB,
+        });
+    }
     let map = EsMap {
-        kind: MapKind::Ts {
-            pid: video_pid,
-            stride: stride as u32,
-            lead: lead as u32,
-        },
+        kind,
         extents,
-        total: scanner.position(),
+        total: mpeg2.position(),
         verify: false,
     };
-    pes_scan(src, "mpegts", map, &scanner.events)
+    pes_scan(src, "mpegts", map, &mpeg2.events)
 }

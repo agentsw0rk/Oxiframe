@@ -1,11 +1,11 @@
-//! Gespeicherter Index für MPEG-Programm- und Transportströme (`oxiframe-video index`).
+//! Gespeicherter Index für MPEG-Programm- und Transportströme (`oxiframe-video index`), MPEG-2 und H.264 in TS.
 //!
 //! Der Zeitindex von PS/TS braucht einen Durchlauf über die ganze Datei ([`crate::pes`]). Der Index
 //! hält genau das Ergebnis dieses Durchlaufs fest (Rohdaten, [`Scan`]); mit ihm entsteht die Pakettabelle
 //! ohne Dateizugriff (`pes::track_from_scan`, dieselbe Rechnung wie ohne Index), und ein Aufruf liest nur
 //! noch die Bytes seiner Teile. Es gibt keine Größengrenze mehr.
 //!
-//! **Inhalt** (Version 1, Little Endian, `varint` = LEB128, `zz` = Zickzack):
+//! **Inhalt** (Version 1 für MPEG-2, Version 2 für H.264 in TS mit gleichem Aufbau, Byte 7 = Codec; je Bild Typ 1 = IDR, 2 = sonst, ohne GOP-Zustand; Little Endian, `varint` = LEB128, `zz` = Zickzack):
 //!
 //! ```text
 //! "OXVI" | version u16 | container u8 (1 PS, 2 TS) | 0 u8
@@ -39,13 +39,15 @@
 //! Teile sind dann trotzdem richtig, solange die Struktur stimmt, die sie lesen.
 
 use crate::VideoError;
-use crate::demux::{self, DISCARD};
+use crate::demux::{self, Codec, DISCARD};
 use crate::mpeg2;
 use crate::pes::{Au, EsMap, Extent, MAX_PES, MapKind, MappedSource, NO_TS, Scan, track_from_scan};
 use crate::source::{ByteSource, read_exact_at};
 
-/// Aktuelle Version des Formats.
+/// Version 1: MPEG-2 (Byte 7 = 0); wird unverändert gelesen und genau so geschrieben.
 pub const VERSION: u16 = 1;
+/// Version 2: dasselbe Format mit H.264 im Transportstrom (Byte 7 = 1; je Bild Typ 1 = IDR, 2 = sonst).
+pub const VERSION_H264: u16 = 2;
 const MAGIC: &[u8; 4] = b"OXVI";
 /// Größter akzeptierter Index (binär); ein 2-h-Film hat wenige MB.
 pub const MAX_INDEX_BYTES: usize = 64 << 20;
@@ -204,12 +206,13 @@ fn encode(scan: &Scan, file_len: u64, fingerprint: u64, starts: &[bool]) -> Vec<
     let map = &scan.map;
     let mut out = Vec::with_capacity(HEADER + map.extents.len() * 6 + scan.aus.len() * 6 + 64);
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&VERSION.to_le_bytes());
+    let h264 = scan.codec == Codec::H264AnnexB;
+    out.extend_from_slice(&(if h264 { VERSION_H264 } else { VERSION }).to_le_bytes());
     out.push(match map.kind {
         MapKind::Contiguous => CONTAINER_PS,
         MapKind::Ts { .. } => CONTAINER_TS,
     });
-    out.push(0);
+    out.push(u8::from(h264));
     out.extend_from_slice(&file_len.to_le_bytes());
     out.extend_from_slice(&fingerprint.to_le_bytes());
     out.extend_from_slice(&(scan.rate.0 as u32).to_le_bytes());
@@ -276,15 +279,20 @@ pub fn create(src: &dyn ByteSource) -> Result<Vec<u8>, VideoError> {
         .clone()
         .ok_or_else(|| VideoError::Decode("Index: keine Elementarstrom-Abbildung".into()))?;
     // Je Bild: Startpunkt für Teile, wie `Mpeg2Decoder::part_range` es sonst aus dem Paketkopf liest.
-    let mapped = MappedSource::new(src, &map);
+    // H.264: Startpunkt = IDR, schon im Durchlauf bestimmt; keine verworfenen Bilder.
     let mut starts = Vec::with_capacity(aus.len());
-    for (au, sample) in aus.iter().zip(&track.samples) {
-        starts.push(au.intra && mpeg2::is_start_point(&mapped, sample)?);
-    }
-    // Die am Anfang verworfenen B-Bilder liest ein Aufruf ohne Index aus den Paketköpfen
-    // (`leading_drops`); aus dem Index rechnet sie `track_from_scan`. Beides muss dasselbe sein.
-    let drops = mpeg2::leading_drops(&mapped, &track.samples)?;
-    drop(mapped);
+    let drops = if track.codec == Codec::H264AnnexB {
+        starts.extend(aus.iter().map(|au| au.intra));
+        Vec::new()
+    } else {
+        let mapped = MappedSource::new(src, &map);
+        for (au, sample) in aus.iter().zip(&track.samples) {
+            starts.push(au.intra && mpeg2::is_start_point(&mapped, sample)?);
+        }
+        // Die am Anfang verworfenen B-Bilder liest ein Aufruf ohne Index aus den Paketköpfen
+        // (`leading_drops`); aus dem Index rechnet sie `track_from_scan`. Beides muss dasselbe sein.
+        mpeg2::leading_drops(&mapped, &track.samples)?
+    };
     let scan = Scan {
         container: track.container,
         map: (*map).clone(),
@@ -292,6 +300,7 @@ pub fn create(src: &dyn ByteSource) -> Result<Vec<u8>, VideoError> {
         rate: track
             .avg_frame_rate
             .ok_or_else(|| VideoError::Decode("Index: keine Bildrate".into()))?,
+        codec: track.codec,
     };
     let bytes = encode(&scan, len, print, &starts);
     // Selbstprüfung: der Index muss dieselbe Pakettabelle ergeben wie der Durchlauf.
@@ -342,12 +351,13 @@ pub fn open(src: &dyn ByteSource, bytes: &[u8]) -> Result<demux::Track, VideoErr
         return Err(corrupt("kein Index"));
     }
     let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-    if version != VERSION {
+    if version != VERSION && version != VERSION_H264 {
         return Err(VideoError::unsupported(
             "index_version",
-            &format!("Version {version}, bekannt ist {VERSION}"),
+            &format!("Version {version}, bekannt sind {VERSION} und {VERSION_H264}"),
         ));
     }
+    let h264 = version == VERSION_H264;
     let (body, tail) = bytes.split_at(bytes.len() - 8);
     let mut h = Fnv::new();
     h.feed(body);
@@ -356,7 +366,11 @@ pub fn open(src: &dyn ByteSource, bytes: &[u8]) -> Result<demux::Track, VideoErr
     }
     let mut r = Reader { data: body, at: 6 };
     let container = r.byte()?;
-    if r.byte()? != 0 || !matches!(container, CONTAINER_PS | CONTAINER_TS) {
+    let codec_byte = r.byte()?;
+    if codec_byte != u8::from(h264)
+        || !matches!(container, CONTAINER_PS | CONTAINER_TS)
+        || (h264 && container != CONTAINER_TS)
+    {
         return Err(corrupt("Kopf"));
     }
     let file_len = r.u64()?;
@@ -477,7 +491,12 @@ pub fn open(src: &dyn ByteSource, bytes: &[u8]) -> Result<demux::Track, VideoErr
             2 => Some(true),
             _ => return Err(corrupt("GOP")),
         };
-        if !(1..=4).contains(&coding_type) || b >> 6 != 0 {
+        let valid = if h264 {
+            matches!(coding_type, 1 | 2) && gop_closed.is_none()
+        } else {
+            (1..=4).contains(&coding_type)
+        };
+        if !valid || b >> 6 != 0 {
             return Err(corrupt("Bildtyp"));
         }
         if let Some(prev) = aus.last()
@@ -489,7 +508,11 @@ pub fn open(src: &dyn ByteSource, bytes: &[u8]) -> Result<demux::Track, VideoErr
         aus.push(Au {
             start,
             picture,
-            intra: matches!(coding_type, 1 | 4),
+            intra: if h264 {
+                coding_type == 1
+            } else {
+                matches!(coding_type, 1 | 4)
+            },
             coding_type,
             gop_closed,
         });
@@ -514,6 +537,11 @@ pub fn open(src: &dyn ByteSource, bytes: &[u8]) -> Result<demux::Track, VideoErr
         map,
         aus,
         rate: (num, den),
+        codec: if h264 {
+            Codec::H264AnnexB
+        } else {
+            Codec::Mpeg2
+        },
     };
     Ok(track_from_scan(scan, Some(&starts))?.0)
 }

@@ -585,17 +585,26 @@ fn hash_track_inner(
 
     let mut hevc_scan: Option<std::sync::Arc<hevc::Scan>> = None;
     let (format, mut decoder): (StreamFormat, Box<dyn PacketDecoder>) = match track.codec {
-        Codec::H264 => {
-            let config = parse_avcc_config(&track.avcc)
-                .map_err(|e| VideoError::Invalid(format!("avcC: {e}")))?;
-            let mut decoder = H264Decoder::new(&track.avcc, &track.packet_prefix)?;
+        Codec::H264 | Codec::H264AnnexB => {
+            // Annex-B (MPEG-TS): keine `avcC`, die Parametersätze stehen im Strom.
+            let (config, mut decoder) = if track.codec == Codec::H264AnnexB {
+                (None, H264Decoder::new_annexb())
+            } else {
+                (
+                    Some(
+                        parse_avcc_config(&track.avcc)
+                            .map_err(|e| VideoError::Invalid(format!("avcC: {e}")))?,
+                    ),
+                    H264Decoder::new(&track.avcc, &track.packet_prefix)?,
+                )
+            };
             let first = track
                 .samples
                 .first()
                 .ok_or_else(|| VideoError::invalid("keine Pakete"))?;
             let probe = decoder.probe_first(src, first)?;
             // Die SPS der `avcC` gilt; fehlt sie (`avc3`, Parametersätze im Strom), die erste im Strom.
-            let sps_rbsp = match config.sps_nals.first() {
+            let sps_rbsp = match config.as_ref().and_then(|c| c.sps_nals.first()) {
                 Some(nal) => nal.rbsp.to_vec(),
                 None => probe.sps_rbsp.ok_or_else(|| {
                     VideoError::invalid("keine SPS (weder avcC noch erstes Paket)")
@@ -660,7 +669,7 @@ fn hash_track_inner(
                 &patched
             }
         }
-        Codec::H264 => &track.samples,
+        Codec::H264 | Codec::H264AnnexB => &track.samples,
         Codec::Hevc => {
             // Bilder, die ffmpeg nicht ausgibt (RASL nach CRA/BLA am Anfang, `pic_output_flag` 0), zählen nicht.
             let mut all = track.samples.clone();

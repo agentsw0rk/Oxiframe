@@ -215,7 +215,7 @@ fn damaged_and_foreign_indexes_are_named() {
         assert!(try_it(&longer, data).starts_with("invalid:index_corrupt"));
         // Unbekannte Version (mit gültiger Prüfsumme).
         let mut v = idx.clone();
-        v[4] = 2;
+        v[4] = 3; // (Version 2 ist das Format mit H.264, siehe `h264_ts_index.rs`)
         let e = try_it(&reseal(v), data);
         assert!(e.starts_with("unsupported:index_version"), "{name}: {e}");
         // Fremde Datei: anderer Clip, anderer Inhalt gleicher Größe, andere Größe.

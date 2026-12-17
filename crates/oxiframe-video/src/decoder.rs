@@ -8,7 +8,7 @@
 use rust_h264::decoder::{ChromaFormat, Frame, OrderedDecoder};
 use std::collections::BTreeMap;
 
-use rust_h264::nal::{NalUnit, NalUnitType, parse_avcc, parse_avcc_config};
+use rust_h264::nal::{NalUnit, NalUnitType, parse_annex_b, parse_avcc, parse_avcc_config};
 use rust_h264::pps::{Pps, parse_pps};
 use rust_h264::slice::{SliceHeader, parse_slice_header};
 use rust_h264::sps::{Sps, parse_sps};
@@ -97,6 +97,8 @@ pub(crate) fn check_part(k: u32, parts: u32) -> Result<(), VideoError> {
 pub struct H264Decoder {
     decoder: OrderedDecoder<u32>,
     length_size: usize,
+    /// Annex-B-Pakete (Startcodes; MPEG-TS) statt längenpräfixierter NAL-Einheiten.
+    annexb: bool,
     first_slice: bool,
     /// Erwartete SEI-Drehung jedes Pakets (aus dem ersten Paket, siehe [`H264Decoder::probe_first`]).
     expected: Transform,
@@ -129,6 +131,7 @@ impl H264Decoder {
         Ok(Self {
             decoder,
             length_size: config.length_size,
+            annexb: false,
             first_slice: true,
             expected: Transform::None,
             prefix: prefix.to_vec(),
@@ -142,13 +145,38 @@ impl H264Decoder {
         })
     }
 
+    /// Dekoder für Annex-B-Pakete (eine Zugriffseinheit je Paket); die Parametersätze stehen im Strom.
+    pub fn new_annexb() -> Self {
+        Self {
+            decoder: OrderedDecoder::new(),
+            length_size: 4,
+            annexb: true,
+            first_slice: true,
+            expected: Transform::None,
+            prefix: Vec::new(),
+            buf: Vec::new(),
+            config_nals: Vec::new(),
+        }
+    }
+
     /// Liest Paket `sample` (mit vorangestelltem Header) in den Puffer.
     fn load(&mut self, src: &dyn ByteSource, sample: &Sample) -> Result<(), VideoError> {
         let head = self.prefix.len();
         self.buf.clear();
         self.buf.extend_from_slice(&self.prefix);
         self.buf.resize(head + sample.size as usize, 0);
-        read_exact_at(src, sample.offset, &mut self.buf[head..])
+        read_exact_at(src, sample.offset, &mut self.buf[head..])?;
+        if self.annexb {
+            // Eine Zugriffseinheit beginnt mit Nullbytes und einem Startcode (sonst passt ein gespeicherter Index nicht).
+            let zeros = self.buf.iter().take_while(|&&b| b == 0).count();
+            if zeros < 2 || self.buf.get(zeros) != Some(&1) {
+                return Err(VideoError::Io(format!(
+                    "{}: Paket beginnt nicht mit einem Startcode",
+                    crate::pes::INDEX_MISMATCH
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Liest das erste Paket: die Drehung, die die SEI für den ganzen Strom angibt, und die erste SPS im
@@ -160,7 +188,7 @@ impl H264Decoder {
         first: &Sample,
     ) -> Result<FirstPacket, VideoError> {
         self.load(src, first)?;
-        let nals = parse_avcc(&self.buf, self.length_size);
+        let nals = parse_packet(self.annexb, &self.buf, self.length_size);
         self.expected = packet_transform(&nals)?;
         let mut sps = None;
         for nal in &nals {
@@ -469,7 +497,7 @@ pub(crate) fn check_pts_against_poc(
 }
 
 /// Entfernt die Emulation-Prevention-Bytes (`00 00 03`).
-fn unescape(data: &[u8]) -> Vec<u8> {
+pub(crate) fn unescape(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
     let mut zeros = 0;
     for &b in data {
@@ -483,8 +511,127 @@ fn unescape(data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// NAL-Einheiten eines Pakets: Annex-B (Startcodes) oder längenpräfixiert.
+fn parse_packet(annexb: bool, buf: &[u8], length_size: usize) -> Vec<NalUnit<'_>> {
+    if annexb {
+        parse_annex_b(buf)
+    } else {
+        parse_avcc(buf, length_size)
+    }
+}
+
 fn is_slice(n: &NalUnit) -> bool {
     matches!(n.nal_unit_type, NalUnitType::Slice | NalUnitType::SliceIdr)
+}
+
+/// Bytes, die [`H264Decoder::check_rank_based_annexb`] je Zugriffseinheit zuerst liest (Köpfe der ersten NAL).
+const RANK_HEAD: usize = 2048;
+
+impl H264Decoder {
+    /// Liest den Anfang von Zugriffseinheit `sample` (höchstens `max` Bytes) und zerlegt ihn; `bool`: abgeschnitten.
+    fn annexb_head(
+        src: &dyn ByteSource,
+        sample: &Sample,
+        max: usize,
+    ) -> Result<(Vec<u8>, bool), VideoError> {
+        let n = (sample.size as usize).min(max);
+        let mut buf = vec![0u8; n];
+        read_exact_at(src, sample.offset, &mut buf)?;
+        Ok((buf, n < sample.size as usize))
+    }
+
+    /// `check_rank_based` für Annex-B: gleiche Prüfung wie bei längenpräfixierten Paketen; Parametersätze aus dem
+    /// ersten Paket, Köpfe der Slices im Bereich. Halbbilder gibt es hier nicht (der Durchlauf lehnt sie ab), und Teile
+    /// beginnen an IDR: der Zustand der POC ist dort frisch.
+    fn check_rank_based_annexb(
+        src: &dyn ByteSource,
+        samples: &[Sample],
+        range: (usize, usize, usize),
+    ) -> Result<(), VideoError> {
+        let mut sps = BTreeMap::new();
+        let mut pps = BTreeMap::new();
+        if let Some(first) = samples.first() {
+            let (buf, cut) = Self::annexb_head(src, first, RANK_HEAD)?;
+            let nals = parse_annex_b(&buf);
+            // Ein abgeschnittenes letztes NAL nicht auswerten.
+            let usable = nals.len().saturating_sub(usize::from(cut));
+            for nal in &nals[..usable] {
+                feed_params(nal.nal_unit_type, &nal.rbsp, &mut sps, &mut pps);
+            }
+        }
+        let (_, start, end) = range;
+        let mut poc_state = PocState::default();
+        let mut entries: Vec<Option<PicPoc>> = Vec::with_capacity(samples.len());
+        for (i, sample) in samples.iter().enumerate() {
+            if !(start..end).contains(&i) {
+                entries.push(None);
+                continue;
+            }
+            let mut max = RANK_HEAD;
+            let entry = loop {
+                let (buf, cut) = Self::annexb_head(src, sample, max)?;
+                let nals = parse_annex_b(&buf);
+                let mut entry: Option<PicPoc> = None;
+                let mut idr_slice = false;
+                for nal in &nals {
+                    let kind = nal.nal_unit_type;
+                    match kind {
+                        NalUnitType::Slice | NalUnitType::SliceIdr => {
+                            let parsed = peek_pps_id(&nal.rbsp)
+                                .and_then(|id| pps.get(&id))
+                                .and_then(|p: &Pps| {
+                                    sps.get(&p.seq_parameter_set_id).map(|s| (s, p))
+                                })
+                                .and_then(|(s, p)| {
+                                    parse_slice_header(&nal.rbsp, s, p, kind, nal.nal_ref_idc)
+                                        .ok()
+                                        .map(|(h, _)| (h, s))
+                                });
+                            if let Some((h, s)) = parsed
+                                && h.redundant_pic_cnt == 0
+                            {
+                                if h.field_pic_flag {
+                                    return Err(VideoError::unsupported(
+                                        "skip_field_pictures",
+                                        &format!("Paket {i} ist ein Feldbild"),
+                                    ));
+                                }
+                                let idr = kind == NalUnitType::SliceIdr;
+                                idr_slice = idr;
+                                entry = Some(poc_state.picture(&h, s, idr, nal.nal_ref_idc));
+                            }
+                            break;
+                        }
+                        NalUnitType::Sps | NalUnitType::Pps => {
+                            feed_params(kind, &nal.rbsp, &mut sps, &mut pps);
+                        }
+                        _ => {}
+                    }
+                }
+                // Kein Slice im gelesenen Anfang: mehr lesen (große SEI), bis das ganze Paket gelesen ist.
+                if entry.is_none() && cut {
+                    max = max.saturating_mul(4);
+                    continue;
+                }
+                // Ein Teil beginnt an einem IDR; der Index darf hier nichts anderes behaupten.
+                if i == start && start > 0 && !idr_slice {
+                    return Err(VideoError::Io(format!(
+                        "{}: Teilgrenze ist kein IDR",
+                        crate::pes::INDEX_MISMATCH
+                    )));
+                }
+                break entry;
+            };
+            if entry.is_none() {
+                return Err(VideoError::unsupported(
+                    "pts_poc_mismatch",
+                    &format!("Paket {i}: Slice-Kopf nicht auswertbar"),
+                ));
+            }
+            entries.push(entry);
+        }
+        check_pts_against_poc(&entries, samples)
+    }
 }
 
 impl PacketDecoder for H264Decoder {
@@ -497,7 +644,7 @@ impl PacketDecoder for H264Decoder {
         out: &mut Output,
     ) -> Result<bool, VideoError> {
         self.load(src, sample)?;
-        let nals = parse_avcc(&self.buf, self.length_size);
+        let nals = parse_packet(self.annexb, &self.buf, self.length_size);
         if packet_transform(&nals)? != self.expected {
             return Err(VideoError::unsupported(
                 "rotation",
@@ -547,6 +694,9 @@ impl PacketDecoder for H264Decoder {
         samples: &[Sample],
         range: (usize, usize, usize),
     ) -> Result<(), VideoError> {
+        if self.annexb {
+            return Self::check_rank_based_annexb(src, samples, range);
+        }
         // Die Kette leitet Bildnummern aus der Pakettabelle ab (Paket = Bild, Rang nach PTS = Anzeigeposition).
         // Das stimmt nur, wenn (1) ein Paket ein ganzes Bild trägt (keine Halbbild-Pakete) und (2) die PTS die
         // Anzeigereihenfolge (POC) abbilden. Gelesen werden nur Köpfe (Länge, Typ, Anfang des Slice-Kopfes);
@@ -672,6 +822,16 @@ impl PacketDecoder for H264Decoder {
         parts: u32,
     ) -> Result<(usize, usize, usize), VideoError> {
         check_part(k, parts)?;
+        if self.annexb {
+            // Der Durchlauf hat die IDR-Einheiten schon als `KEY` gekennzeichnet (nur diese).
+            let keys: Vec<usize> = std::iter::once(0)
+                .chain((1..samples.len()).filter(|&i| samples[i].flags & KEY != 0))
+                .collect();
+            let (n, k, parts) = (keys.len() as u64, u64::from(k), u64::from(parts));
+            let (a, b) = ((n * k / parts) as usize, (n * (k + 1) / parts) as usize);
+            let at = |j: usize| keys.get(j).copied().unwrap_or(samples.len());
+            return Ok((at(a), at(a), at(b)));
+        }
         // Nur IDR-Pakete taugen als Grenze (bei Open GOP sind Keyframes auch I-Bilder ohne IDR, deren
         // führende B-Bilder die vorige Gruppe brauchen). Gelesen werden nur die NAL-Köpfe der
         // Keyframe-Pakete (Länge + Typbyte), bis zum ersten Slice.

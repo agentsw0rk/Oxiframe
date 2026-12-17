@@ -382,7 +382,7 @@ pub fn open(src: &dyn ByteSource) -> Result<Track, VideoError> {
         Codec::Hevc => t
             .private
             .ok_or_else(|| VideoError::invalid("CodecPrivate (hvcC) fehlt"))?,
-        Codec::Mpeg2 => Vec::new(),
+        Codec::Mpeg2 | Codec::H264AnnexB => Vec::new(),
     };
     let default_duration = t
         .default_duration

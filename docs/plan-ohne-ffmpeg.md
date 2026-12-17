@@ -324,7 +324,7 @@ Skript dokumentiert nur ihre Herkunft; bei abweichender SHA-256 meldet es das un
 | 19 | `mpeg2.vob` | 352×288 25p, mehrere Bilder je PES | PS |
 | 20 | `mpeg2.ts` / `mpeg2.m2ts` | wie 19 | TS, M2TS |
 | 21 | `mpeg2.mkv` | wie 19 | MKV MPEG-2 |
-| 22 | `reject_h264.ts` | H.264 in TS | Ablehnung `codec` |
+| 22 | `reject_h264.ts` | H.264 in TS | läuft jetzt (Etappe 6); der Fall wird HEVC in TS, Ablehnung `codec` |
 | 23 | `reject_444.mp4` | x264 4:4:4 | Ablehnung `pix_fmt` |
 | 24 | `reject_mpeg4.avi` | MPEG-4 ASP in AVI | Ablehnung `container` |
 
@@ -362,7 +362,7 @@ Relevanz für typische Spielfilm-Bestände (MKV/MP4/MXF/TS/VOB mit H.264/HEVC/MP
 
 | Fall | Grund (`unsupported:`) | Relevanz Filme | Was nötig wäre | Aufwand |
 |---|---|---|---|---|
-| **H.264 (und HEVC) in MPEG-TS/M2TS**: DVB-HD-Mitschnitte, Blu-ray `.m2ts`, AVCHD `.mts` | `codec` | **hoch** | PES-Demux ist da; fehlen Zugriffseinheiten aus Annex-B (AUD/Startcodes), ffmpegs `h264_parser`-Zeitzuordnung (`ff_fetch_timestamp`), Felder in getrennten PES (PAFF, 1080i), Annex-B in den Decoder, Bildrate aus SPS-VUI bzw. Zeiten | M–L (2–4 Wochen) |
+| **H.264 (und HEVC) in MPEG-TS/M2TS**: DVB-HD-Mitschnitte, Blu-ray `.m2ts`, AVCHD `.mts` | **H.264: erledigt (Etappe 6, 2026-12-17)**, HEVC: `codec` | mittel (nur HEVC offen) | H.264: Annex-B-Einheiten, PES-Zeiten, Bildrate aus den Zeiten (`h264es.rs`, `docs/wasm-video.md` 10.5); offen: HEVC im TS, PAFF in getrennten PES | HEVC: M |
 | Echte DVB-Mitschnitte (MPEG-2 und später H.264) mit PTS-Sprüngen, PMT-Wechsel, CC-Fehlern, verschlüsselten Teilen | `irregular_timestamps`, `ts_pmt_change`, `ts_discontinuity`, `invalid:` (CC), `ts_scrambled`, `ts_programs` | **hoch** bei Mitschnitten | ffmpegs Verhalten bei Diskontinuitäten (`wrap_correction`, Verwerfen) nachbauen; schwer belegbar | M–L |
 | Beschädigte Ströme (Übertragungsfehler) | `decode:` | mittel | „verdecken wie ffmpeg“ ist nicht bitgleich machbar; höchstens eine gekennzeichnete Näherung | – |
 | NTSC-DVD mit Soft-Telecine (RFF, 24000/1001) | `irregular_timestamps` | mittel (US-DVDs) | Zeitlogik für `repeat_first_field` und 24000/1001-Raster | M |

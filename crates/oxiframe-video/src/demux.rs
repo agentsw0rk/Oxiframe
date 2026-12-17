@@ -37,6 +37,8 @@ pub struct ContainerColor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
     H264,
+    /// H.264 im Annex-B-Elementarstrom (MPEG-TS/M2TS): Startcodes, Parametersätze im Strom, keine `avcC`.
+    H264AnnexB,
     Mpeg2,
     /// HEVC (Main/Main 10, 4:2:0); `Track::avcc` trägt den `hvcC`.
     Hevc,

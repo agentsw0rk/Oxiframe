@@ -225,8 +225,9 @@ fn read_ts(
     let mut first = true;
     let mut buf = vec![0u8; stride * TS_BATCH];
     while filled < out.len() {
-        // Nur so viele Pakete holen, wie für den Rest gebraucht werden (Nutzlast höchstens 184 Bytes).
-        let need = (to_skip as usize).saturating_add(out.len() - filled) / 100 + 2;
+        // Nur so viele Pakete holen, wie für den Rest gebraucht werden (Nutzlast höchstens 184 Bytes, mit PCR 176; ein
+        // zu knapper Wert kostet nur einen weiteren Lesezugriff).
+        let need = (to_skip as usize).saturating_add(out.len() - filled) / 170 + 2;
         let batch = need.clamp(2, TS_BATCH);
         let n = src.read_at(pos, &mut buf[..stride * batch])?;
         let whole = n / stride;
@@ -509,8 +510,9 @@ pub struct Scan {
     pub map: EsMap,
     /// Bilder (Zugriffseinheiten) in Dekodierreihenfolge.
     pub aus: Vec<Au>,
-    /// Bildrate aus dem ersten Sequenzkopf.
+    /// Bildrate aus dem ersten Sequenzkopf (H.264: ohne Bedeutung, die Rate folgt aus den Zeitstempeln).
     pub rate: (i64, i64),
+    pub codec: Codec,
 }
 
 /// Aus den Rohdaten des Durchlaufs (Extents mit Zeiten, Startcodes) die Bilder und die Bildrate.
@@ -540,6 +542,7 @@ pub fn scan(
         map,
         aus,
         rate: (num, den),
+        codec: Codec::Mpeg2,
     })
 }
 
@@ -560,11 +563,15 @@ pub fn track_from_scan(
     scan: Scan,
     starts: Option<&[bool]>,
 ) -> Result<(Track, Vec<Au>), VideoError> {
+    if scan.codec == Codec::H264AnnexB {
+        return crate::h264es::track_from_scan(scan, starts);
+    }
     let Scan {
         container,
         map,
         aus,
         rate: (num, den),
+        codec: _,
     } = scan;
     let total = map.total;
     let pes = &map.extents;
@@ -713,11 +720,7 @@ pub fn track_from_scan(
     }
     // ffmpeg-CLI: `ts_offset` = -Startzeit des gewählten Stroms (MPEG-PS/TS gelten als unstetig, die Startzeit
     // der Datei zählt nur die gewählten Streams), über Mikrosekunden gerundet.
-    let start = samples[0].pts;
-    let micros = crate::demux::av_rescale(start, 1_000_000, TIME_BASE)
-        .ok_or_else(|| VideoError::invalid("Startzeit"))?;
-    let shift = -crate::demux::av_rescale(micros, TIME_BASE, 1_000_000)
-        .ok_or_else(|| VideoError::invalid("Startzeit"))?;
+    let shift = start_shift(samples[0].pts)?;
     let track = Track {
         container,
         codec: Codec::Mpeg2,
@@ -736,4 +739,13 @@ pub fn track_from_scan(
         resolved: starts.is_some(),
     };
     Ok((track, aus))
+}
+
+/// ffmpeg-CLI: `ts_offset` = -Startzeit des gewählten Stroms (MPEG-PS/TS gelten als unstetig, die Startzeit
+/// der Datei zählt nur die gewählten Streams), über Mikrosekunden gerundet; `start` in Ticks von 1/90000 s.
+pub fn start_shift(start: i64) -> Result<i64, VideoError> {
+    let micros = crate::demux::av_rescale(start, 1_000_000, TIME_BASE)
+        .ok_or_else(|| VideoError::invalid("Startzeit"))?;
+    Ok(-crate::demux::av_rescale(micros, TIME_BASE, 1_000_000)
+        .ok_or_else(|| VideoError::invalid("Startzeit"))?)
 }

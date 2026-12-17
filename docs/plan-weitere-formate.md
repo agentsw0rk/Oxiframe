@@ -930,6 +930,15 @@ Rips und Mitschnitte. Einzelheiten und Zahlen: `docs/wasm-video.md` (Ablehnungsl
 Nicht empfohlen (derzeit): 4:4:4, ProRes/DNxHD, VP8, MPEG-4 ASP/AVI, VP9/AV1. Neu prüfen, wenn eine
 Bestandszählung sie zeigt.
 
+### Etappe 6 — H.264 in TS/M2TS — ERLEDIGT (Stand 2026-12-17)
+
+- Ziel: H.264 in MPEG-TS/M2TS bitgleich zur CLI oder benannt abgelehnt; null stumme Abweichungen. HEVC im TS bleibt `codec`.
+- Umsetzung: `crates/oxiframe-video/src/h264es.rs` (Annex-B-Zugriffseinheiten wie ffmpegs `h264_parser`, PES-Zeit je Einheit, Bildrate), `Codec::H264AnnexB` im Dekoder, Index Version 2, Teile an IDR-Einheiten. Regeln und Ablehnungsliste: `docs/wasm-video.md`, Abschnitt 10.5.
+- Fund: ffprobe druckt bei TS den Strom zweimal; die CLI kann `avg_frame_rate` dann nicht lesen und nimmt nur `r_frame_rate` (aus den Zeiten, nicht aus der VUI). Die Kette rastert die PTS auf acht Raten und lehnt sonst ab; unter 5 Bildern ist `r_frame_rate` bei ffprobe falsch (`no_frame_rate`).
+- Zahlen: 90 Clips (TS und M2TS) in 2 160 Läufen: 2 136 bitgleich, 24 `pix_fmt` (4:4:4), 0 abweichend. 6 Clips mit `frame_mbs_only = 0` in 144 Läufen: alle bitgleich. 137 Vektoren (zu TS umgepackt): 25 voll bitgleich, 112 benannt abgelehnt (Halbbilder, SPS-Wechsel, unregelmäßige Zeiten u. a.), 0 abweichend. Vorher: alles `codec`.
+- Tests: `tests/video_h264_ts.rs`, `crates/oxiframe-video/tests/h264_ts_fuzz.rs`, `h264_ts_index.rs`. Der bisherige Test, der H.264 im TS als `codec` erwartete, prüft jetzt HEVC im TS.
+- Offen: echte Mitschnitte, PAFF/1080i in getrennten PES, Zeitsprünge, SEI vor dem AUD in der vorigen PES (heute `pes_timestamps`).
+
 ## 14. Nicht geklärt
 
 - Wie sich echte Sony-/Avid-XDCAM-MXF verhält. Gemessen wurde nur ffmpeg-MXF. Zu prüfen: System Item,
