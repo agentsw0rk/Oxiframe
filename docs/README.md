@@ -17,6 +17,7 @@ Die Dokumentation ist nach vier Fragen gegliedert. Den Einstieg gibt die [README
 | [wasm-video.md](wasm-video.md) | Videokette `oxiframe-video` (Demuxer, Decoder, Skalierer, Zeiten) und ihr WASM-Modul: Vertrag, Bitgleichheit, Ablehnungsgründe, Messwerte, MXF, MPEG-2, PS/TS-Index, H.264-TS, HEVC |
 | [wasm-kern.md](wasm-kern.md) | Der WASM-Kern `oxiframe-core`/`oxiframe-wasm` nach ahornblatt Tool-ABI v1: JSON-Format, Messwerte, nötige Limits, `hash_frames` |
 | [kalibrierung.md](kalibrierung.md) | Messung der Schwellen auf einem Korpus aus vier Blender-Filmen (PDQ und Embeddings) |
+| [ahornblatt-anpassungen.md](ahornblatt-anpassungen.md) | Liste der nötigen Änderungen in ahornblatt für ein Oxiframe-WASM-Tool (Grenzen, Dateizugriff, Auslieferung, Index) |
 | [plan-video-embeddings.md](plan-video-embeddings.md) | Plan einer Machbarkeitsstudie: Video-Embeddings je Segment (X-CLIP u. a.) gegen SigLIP je Frame; noch nicht begonnen |
 
 ## Hintergrund (historisch, bleibt unverändert)
