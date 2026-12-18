@@ -318,3 +318,33 @@ fn run_eval_embeddings() -> Result<()> {
     );
     Ok(())
 }
+
+/// Ein Clip, den die Kette ablehnt, wird mit seinem Grund vermerkt und übersprungen; der Lauf geht weiter.
+#[test]
+fn eval_pdq_skips_rejected_clip() -> Result<()> {
+    let Some(dir) = setup("rejected")? else {
+        return Ok(());
+    };
+    let reject = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/clips/reject_444.mp4");
+    std::fs::copy(&reject, dir.join("clips/reject_444.mp4"))?;
+    let manifest = format!("{MANIFEST}reject_444.mp4\tneg\t-\t-\t20\t-\tsynthetic\ts2\t0\n");
+    std::fs::write(dir.join("manifest.tsv"), manifest)?;
+    let corpus = Corpus::load(&dir)?;
+    let src = eval_pdq(&PdqEvalOptions {
+        corpus: &corpus,
+        index: &dir.join("films.idx"),
+        sampling: Sampling::default(),
+        merge_distance: None,
+        jobs: 2,
+        align_quality: 0,
+    })?;
+    assert_eq!(src.notes.len(), 1, "{:?}", src.notes);
+    assert!(
+        src.notes[0].contains("reject_444.mp4") && src.notes[0].contains("unsupported:pix_fmt"),
+        "{:?}",
+        src.notes
+    );
+    assert!(src.frames.iter().all(|o| o.clip != "reject_444.mp4"));
+    assert!(src.frames.iter().any(|o| o.clip == "clip.mp4"));
+    Ok(())
+}

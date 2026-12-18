@@ -9,6 +9,8 @@ Die Stabilitätsbedingungen dafür sind **nicht erfüllt** (Abschnitt 6).
 > Phasenfehler hat sie stark verfälscht (TPR, d <= 73-Empfehlung, 52-Prozent-Wert, Stabilitätsprüfung). Maßgeblich ist
 > **Abschnitt 9** (Index mit jedem Frame). Die Embedding-Abschnitte (3, 4) sind davon nicht berührt, nutzen aber den
 > PDQ-Index für die Qualitätsfilterung (Zuordnung bis 0,11 s).
+>
+> Die Embedding-Werte sind durch die ffmpeg-freie Videokette unverändert: Die Eingabebilder sind bitgleich zur alten Kette (siehe `docs/plan-ohne-ffmpeg.md`, Schritt 6).
 
 Rohdaten (CSV, Einzelberichte) liegen unter `testdata/corpus/eval/` und gehören nicht ins Git:
 `d-aus|4|8|16/` (PDQ, je Merge-Distanz), `emb/` (Embeddings mit PDQ-Qualität, Qualitätsstufe 50),

@@ -1287,9 +1287,16 @@ impl Corpus {
     }
 }
 
+/// Stand der Videokette für den Hash-Cache. Einträge mit anderem Stand (auch alte ohne das Feld, Wert 0, aus der
+/// Zeit der ffmpeg-Kette) gelten nicht als Treffer: Sie könnten Videos enthalten, die die neue Kette ablehnt.
+const FRONTEND: u32 = 1;
+
 /// Inhalt einer Cache-Datei `<corpus>/pdq/<clip>.json`.
 #[derive(Serialize, Deserialize)]
 struct HashCache {
+    /// Siehe [`FRONTEND`]; fehlt das Feld, ist es 0.
+    #[serde(default)]
+    frontend: u32,
     seconds_per_hash: f64,
     downsample: Option<(u32, u32)>,
     frames: Vec<FrameHash>,
@@ -1299,6 +1306,7 @@ struct HashCache {
 fn cached_hash(video: &Path, cache: &Path, sampling: Sampling) -> Result<Vec<FrameHash>> {
     if let Ok(text) = std::fs::read(cache)
         && let Ok(c) = serde_json::from_slice::<HashCache>(&text)
+        && c.frontend == FRONTEND
         && c.seconds_per_hash == sampling.seconds_per_hash
         && c.downsample == sampling.downsample
     {
@@ -1310,6 +1318,7 @@ fn cached_hash(video: &Path, cache: &Path, sampling: Sampling) -> Result<Vec<Fra
     }
     let tmp = cache.with_extension("json.tmp");
     let body = serde_json::to_vec(&HashCache {
+        frontend: FRONTEND,
         seconds_per_hash: sampling.seconds_per_hash,
         downsample: sampling.downsample,
         frames: frames.clone(),
@@ -1547,7 +1556,15 @@ pub fn pdq_quality(
     });
     let mut clips = HashMap::new();
     for (row, h) in rows.iter().zip(hashed) {
-        let mut v = h?;
+        // Lehnt die Kette einen Clip ab, fehlt nur seine Qualität (0); der Clip selbst wird beim Einbetten
+        // übersprungen und im Bericht vermerkt.
+        let mut v = match h {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("Warnung: Qualität für Clip {} fehlt: {e:#}", row.clip);
+                continue;
+            }
+        };
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         clips.insert(row.clip.clone(), v);
     }
@@ -2656,6 +2673,72 @@ pub fn run_eval(run: &EvalRun) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cache_dir(tag: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("oxiframe-eval-hash-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    const SAMPLING: Sampling = Sampling {
+        seconds_per_hash: 1.0,
+        downsample: None,
+    };
+
+    #[test]
+    fn old_hash_cache_without_frontend_is_not_used() {
+        let dir = cache_dir("old");
+        let cache = dir.join("x.json");
+        // Altes Format ohne `frontend`; das Video fehlt, ein Treffer wäre also der einzige Weg zu Ok.
+        std::fs::write(
+            &cache,
+            br#"{"seconds_per_hash":1.0,"downsample":null,"frames":[]}"#,
+        )
+        .unwrap();
+        assert!(cached_hash(&dir.join("fehlt.mp4"), &cache, SAMPLING).is_err());
+        // Anderer Stand der Kette zählt ebenso nicht.
+        std::fs::write(
+            &cache,
+            br#"{"frontend":0,"seconds_per_hash":1.0,"downsample":null,"frames":[]}"#,
+        )
+        .unwrap();
+        assert!(cached_hash(&dir.join("fehlt.mp4"), &cache, SAMPLING).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn current_hash_cache_is_used() {
+        let dir = cache_dir("new");
+        let cache = dir.join("x.json");
+        let body = format!(
+            r#"{{"frontend":{FRONTEND},"seconds_per_hash":1.0,"downsample":null,"frames":[]}}"#
+        );
+        std::fs::write(&cache, body).unwrap();
+        let frames = cached_hash(&dir.join("fehlt.mp4"), &cache, SAMPLING).unwrap();
+        assert!(frames.is_empty());
+        // Andere Abtastung ist weiterhin kein Treffer.
+        let other = Sampling {
+            seconds_per_hash: 2.0,
+            ..SAMPLING
+        };
+        assert!(cached_hash(&dir.join("fehlt.mp4"), &cache, other).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hash_cache_writes_frontend() {
+        let dir = cache_dir("write");
+        let cache = dir.join("sub/x.json");
+        let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/clips/h264_b3.mp4");
+        let frames = cached_hash(&video, &cache, SAMPLING).unwrap();
+        assert!(!frames.is_empty());
+        let c: HashCache = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+        assert_eq!(c.frontend, FRONTEND);
+        assert_eq!(FRONTEND, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     const MANIFEST: &str = "clip\tkind\tfilm\tstart\tlen\ttempo\ttransform\tgroup\temb\n\
         a/p1.mp4\tpos\tfa\t12.5\t15\t1\tcrf28\tg1\t1\n\
