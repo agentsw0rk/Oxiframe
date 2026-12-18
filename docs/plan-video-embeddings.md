@@ -1,0 +1,357 @@
+# Plan: Machbarkeitsstudie Video-Embeddings pro Segment
+
+Stand 2026-12-18, Branch `main` (@ 102c2d1). Das ist ein Konzept ohne Messungen. Im Repo wurde nur diese Datei angelegt (dazu je ein Verweis in
+[offen.md](offen.md) und [README.md](README.md)). Es wurde kein Modell heruntergeladen und nichts ausgeführt; die Angaben zu den Kandidaten
+stammen aus Seitentext und Metadaten (Hugging-Face-API, Modellkarten, GitHub-Seiten) und aus dem Lesen der lokal vorhandenen Crates.
+
+Kennzeichnung: **[gelesen]** = in Quelltext, Metadaten oder Modellkarte gelesen; **[gemessen]** = Zahl aus einem Dokument dieses Repos;
+**[geschätzt]** = Rechnung oder Einschätzung ohne Messung; **nicht geprüft** = unbekannt, keine Aussage in beide Richtungen.
+
+Bereich Technik, Karte: [README.md](README.md). Offene Punkte: [offen.md](offen.md) Abschnitt 5 (Zeile „Video-Embeddings“).
+
+## Inhalt
+
+1. [Ziel und Nicht-Ziele](#1-ziel-und-nicht-ziele)
+2. [Ausgangslage](#2-ausgangslage)
+3. [Kandidaten](#3-kandidaten)
+4. [Hypothesen, Messfragen, Metriken, Datenbasis](#4-hypothesen-messfragen-metriken-datenbasis)
+5. [Stufen und Abbruchkriterien](#5-stufen-und-abbruchkriterien)
+6. [Aufwand und Ressourcen](#6-aufwand-und-ressourcen)
+7. [Risiken und offene Fragen](#7-risiken-und-offene-fragen)
+8. [Entscheidungsvorlage](#8-entscheidungsvorlage)
+9. [Quellen](#9-quellen)
+10. [Ergebnis](#10-ergebnis)
+
+## 1. Ziel und Nicht-Ziele
+
+**Ziel.** Klären, ob ein Video-Embedding je Segment von wenigen Sekunden (Modelle wie X-CLIP, InternVideo2, VideoMAE; zum Vergleich
+ViSiL) gegenüber SigLIP je Frame einen messbaren Mehrwert für Oxiframe bringt, und ob ein solches Modell ohne Python in Rust läuft
+(candle wie heute oder ein ONNX-Weg). WASM-Fähigkeit ist ein Pluspunkt, kein Muss. Grundlage ist das Konzept in
+[Work.md](../Work.md) Abschnitt 5.2 (Tabellenzeile „Video: X-CLIP, InternVideo pro Segment, Bewegung / Handlung“), 5.3 (Segment-Vektoren
+einzeln indexieren, kein Mittelwert je Video) und 7 (Segment- statt Frame-Vektoren als Gegenmaßnahme gegen Speicherbedarf).
+
+**Ergebnis der Studie** ist eine Entscheidung mit Zahlen: weiterverfolgen (dann eigener Umsetzungsplan), zurückstellen oder verwerfen.
+
+**Nicht-Ziele.**
+
+- Kein Produktionseinbau: keine neue CLI-Option, kein neues Indexformat auf `main`, keine Änderung an Defaults, `OXIEMB01` oder den
+  `.emb`-Caches. Versuchscode liegt auf einem eigenen Branch oder als `examples/`-Programm und wird nach der Entscheidung bewertet.
+- Kein Ersatz von PDQ oder SigLIP. Ein Segmentvektor käme höchstens als drittes, getrennt gehaltenes Signal hinzu
+  ([Work.md](../Work.md) Abschnitt 6.1).
+- Kein Training und kein Feintuning. Gewichte werden so genutzt, wie sie veröffentlicht sind.
+- Kein Python, auch nicht zur Erzeugung von Referenzwerten (siehe Stufe B).
+- Keine Text-zu-Video-Suche. Der Textzweig von X-CLIP wird höchstens für den Referenzvergleich gebraucht (Stufe B).
+
+## 2. Ausgangslage
+
+**Was es heute gibt** [gelesen, `src/embed.rs`, `src/embindex.rs`, [technik.md](technik.md) Abschnitte 7 und 8]:
+
+- `Embedder` (`src/embed.rs`) lädt `model.safetensors` von `google/siglip-base-patch16-224` (Apache-2.0) mit candle 0.11.1
+  (`candle_transformers::models::siglip`), nur CPU. Eingabe: Bilder 224×224, die die Videokette `oxiframe-video` liefert (ffmpegs Lanczos
+  nachgebaut, Stauchen ohne Seitenverhältnis), Normierung `p / 127,5 - 1`. Ausgabe: L2-normierter Vektor, `DIMENSIONS = 768`.
+  `model_id` ist FNV-1a-128 über die Gewichtsdatei.
+- `FrameEmbedding { seconds, vector }` (`oxiframe_core::embed`) ist die Einheit für Vergleich, Cache und Index. `embed_video_with`
+  erzeugt ein Embedding je `seconds_per_frame` (Standard 1 s).
+- `OXIEMB01` (`src/embindex.rs`): Kopf 64 Byte mit `dim`, `dtype` (f32 oder int8) und `model_id`; Metadaten 16 Byte je Vektor
+  (Sekunden f64, Video u32, Skala f32); je Video ein Abtastabstand `step`. `EmbIndexWriter::add_video(name, step, &[FrameEmbedding])`,
+  `EmbIndex::check_model`, `query_video` und `query_video_aligned` (Alignment über `align_pairs` mit `AlignConfig`).
+  `MAX_DIM = 65 536`. Der Index prüft die Modellkennung, nicht die Bedeutung der Zeitstempel.
+- Folgerung für die Studie [geschätzt]: Ein Segmentvektor passt formal in dieselbe Struktur (`seconds` = Segmentanfang, `step` =
+  Segmentabstand, `dim` = 512 bei X-CLIP). Ob Alignment und `max_gap`/`offset_tolerance` bei einem Raster von 2 bis 4 s sinnvoll
+  arbeiten, ist nicht geprüft und gehört zu Stufe C.
+
+**Was SigLIP je Frame kann** [gemessen, [kalibrierung.md](kalibrierung.md) Abschnitte 3, 4 und 7, Blender-Korpus, Qualitätsstufe 50]:
+
+- Frame-Ebene bei Schwelle 0,90: TPR 0,789, FPR gegen fremde Filme 1,8e-3; 0,905 erfüllt das FPR-Ziel 1e-3 (TPR 0,766).
+- Je Kategorie bei 0,90: copy 0,933, eq 0,903, pal (Tempo 1,0427) 0,904, crop10 0,893, scale50 0,876, crop20 0,803, crf35 0,740,
+  hflip 0,737, logo 0,701, combo_b (hflip+eq+logo) 0,430. Crop und Spiegelung findet SigLIP zu einem großen Teil, PDQ nicht.
+- Clip-Ebene bei 0,90 / `min_share` 0,1: Recall 0,975, FPR fremd 0 von 744 Paaren (obere Wilson-Grenze 0,0051).
+- Alignment (1-s-Raster) bei 0,90: Recall 0,86 bis 0,87, Startfehler Median 0,24 bis 0,30 s, p95 1,1 bis 1,2 s.
+- Synthetische Testclips ([technik.md](technik.md) Abschnitt 7): Re-Encode 0,92 bis 0,97, Crop 0,94 bis 0,97, Spiegelung 0,98 bis
+  0,99, fremdes Video 0,65 bis 0,69.
+
+**Was SigLIP je Frame nicht kann oder schlecht kann** [gemessen, dieselben Abschnitte]:
+
+- **Gleicher Film, andere Szene:** FPR innerhalb des Films 0,203 auf Frame-Ebene bei 0,90; 15 % der `samefilm`-Paare melden auf
+  Clip-Ebene einen Treffer (0,063 bei `min_share` 0,3); im Alignment 15 falsche Segmente auf 192 `samefilm`-Paaren bei 0,90.
+  SigLIP erkennt „gleicher Film, ähnliche Szene“, nicht nur Kopien.
+- **Kombinationen und starke Kompression:** combo_b 0,430, crf35 0,740, logo 0,701.
+- **Schwarz- und Flächenbilder:** ohne PDQ-Qualitätsfilter erreicht keine Schwelle FPR 1e-3 (FPR fremd 1,1 % selbst bei 0,995).
+- **Kosten:** etwa 0,45 s CPU je Frame; der Filmindex der Kalibrierung (2923 Frames) brauchte etwa 45 min.
+- **Keine Bewegungsinformation:** Ein Frame-Vektor sieht keine Bewegung. Ob das für den Anwendungsfall eine Lücke ist, ist offen
+  (Abschnitt 7).
+
+**Vorbehalte der Datenbasis** ([kalibrierung.md](kalibrierung.md) Abschnitt 7): vier Filme, drei animiert, nur Kinomaterial; Embedding-
+Teilmenge mit 24 Clips je Kategorie; LOFO-Stabilität für Embeddings knapp nicht erfüllt (0,015).
+
+## 3. Kandidaten
+
+Alle Angaben [gelesen] aus Hugging-Face-Metadaten (`/api/models/<id>?blobs=true`, `config.json`, `preprocessor_config.json`) und
+Modellkarten vom 2026-12-18, sofern nicht anders markiert. „Größe“ ist die Größe der Gewichtsdatei im Repo (enthält bei X-CLIP auch den
+Textzweig).
+
+| Modell (Repo) | Lizenz | Größe | Eingabe | Ausgabe | Format | Weg nach Rust | Training (Daten) |
+|---|---|---|---|---|---|---|---|
+| X-CLIP B/32, 8 Frames (`microsoft/xclip-base-patch32`) | MIT (Modellkarte), nicht gated | 786 MB `model.safetensors` (f32) | 8 Frames 224×224, Patch 32, ImageNet-Mittelwert/Streuung, Resize kurze Seite + Center-Crop | 512 (`projection_dim`) | safetensors und `pytorch_model.bin` | candle: CLIP-ViT liegt vor (`models::clip`), X-CLIP-Teile (Message-Token je Frame, Multi-frame Integration Transformer mit 1 Schicht, Prompt-Generator) fehlen; Nachbau nötig. ONNX: kein offizieller Export gefunden | Kinetics-400, „fully-supervised“ |
+| X-CLIP B/16, 8 Frames (`microsoft/xclip-base-patch16`) | MIT, nicht gated | 780 MB safetensors | wie oben, Patch 16 | 512 | safetensors, bin | wie oben | Kinetics-400 (laut Repo-Name/Karte, Karte nicht einzeln geprüft) |
+| X-CLIP B/16, 32 Frames (`microsoft/xclip-base-patch16-zero-shot`) | MIT, nicht gated | 780 MB safetensors | 32 Frames, Patch 16 | 512 | safetensors, bin | wie oben | nicht geprüft |
+| InternVideo2 Stage2 1B, f4 (`OpenGVLab/InternVideo2-Stage2_1B-224p-f4`) | Apache-2.0 (Metadaten), **gated**: Zustimmung „not use the model to conduct experiments that cause harm to human subjects“ | 2,82 GB `.pt` | laut Name 224p, 4 Frames (Bedeutung des Namens auf der Karte nicht erklärt) | nicht geprüft | PyTorch-Pickle (`.pt`) | candle: kein Modell vorhanden; `candle_core::pickle` liest `.pth` ohne Python; Nachbau eines 1B-ViT mit eigener Architektur nötig | nicht geprüft |
+| InternVideo2 S14/B14/L14 destilliert (`OpenGVLab/InternVideo2_distillation_models`) | **keine Lizenzangabe, keine Modellkarte** | B14 etwa 180 bis 205 MB, S14 etwa 47 bis 58 MB, L14 etwa 620 bis 655 MB je Variante | laut Dateinamen 8 Frames (`_f8`) | nicht geprüft | `pytorch_model.bin` (Pickle) | wie oben | nicht geprüft |
+| ViCLIP (`OpenGVLab/ViCLIP`, `ViCLIP-B-16-hf`) | MIT (ViCLIP, gated mit derselben Zustimmung); `-hf`-Variante ohne Lizenzangabe | B/16-hf 598 MB safetensors; L 4,1 GB `.pth` | nicht geprüft | nicht geprüft | safetensors (`-hf`) bzw. `.pth`; Repo enthält eigenen Python-Modellcode | Nachbau nötig | InternVid-10M-FLT |
+| VideoMAE Base (`MCG-NJU/videomae-base`) | **CC-BY-NC-4.0** (nicht kommerziell) | 377 MB safetensors | 16 Frames 224×224, Patch 16, Tubelet 2 | 768 Token-Merkmale, kein trainierter Ähnlichkeitsvektor (selbstüberwacht) | safetensors | candle: kein `conv3d`; Tubelet 2 lässt sich wie in `qwen3_vl/conv3d_temporal_2.rs` mit zwei `conv2d` nachbilden [gelesen] | nicht geprüft |
+| ViSiL (`MKLab-ITI/visil`) | Apache-2.0 (Repo) | nicht geprüft | ResNet- oder I3D-Merkmale je Frame | **kein Vektor**: Ähnlichkeitswert je Videopaar | TensorFlow-1-Checkpoint (`ckpt.zip`), PyTorch-Version separat | Nachbau nötig; als Index-Signal ungeeignet (paarweise) | nicht geprüft (Lizenz der Gewichte nicht geprüft) |
+
+**Laufzeitwege** [gelesen]:
+
+- **candle 0.11.1** (im Projekt): Modelle `siglip`, `clip`, `vit`, `dinov2`, `qwen3_vl` u. a.; **kein** Videomodell (kein X-CLIP, VideoMAE,
+  InternVideo). `candle_core` hat `conv1d`/`conv2d`, kein `conv3d`, dazu `npy.rs` (liest `.npy`) und `pickle.rs` (liest PyTorch-`.pth`).
+  Laut README „WASM support, run your models in a browser“ (Demos: Whisper, LLaMA2, T5, SAM, BLIP u. a.).
+- **tract** (sonos, Apache-2.0/MIT): lädt ONNX und NNEF, läuft laut README „in the browser via WebAssembly“. Abdeckung der für X-CLIP
+  nötigen Operatoren: nicht geprüft. Ohne ONNX-Datei nutzlos, und ein Export bräuchte PyTorch (Python), ist also ausgeschlossen, solange
+  niemand eine ONNX-Datei veröffentlicht.
+- **ort** (Bindings an Microsofts ONNX Runtime, C++): Version 2.0.0-rc.15; WASM-Unterstützung auf der Repo-Seite nicht beschrieben.
+  Bringt eine native C++-Bibliothek in die Kette, was dem Ziel „reines Rust“ widerspricht. Nicht empfohlen.
+
+**Empfehlung.**
+
+1. **X-CLIP B/32, 8 Frames** als Hauptkandidat: MIT, nicht gated, safetensors vorhanden, CLIP-ViT-Basis in candle vorhanden, kleinster
+   Rechenaufwand je Segment (49 Patches je Frame statt 196 bei SigLIP B/16), und es gibt einen veröffentlichten Referenzwert ohne Python
+   (Stufe B). Schwäche: trainiert auf Handlungsklassen (Kinetics-400), also auf Invarianz innerhalb einer Klasse, nicht auf Kopienerkennung.
+2. **X-CLIP B/16, 8 Frames** als zweiter Lauf mit demselben Code (nur andere Konfiguration), um zu sehen, ob die feinere Auflösung bei Crop,
+   Logo und crf35 hilft.
+
+Nicht empfohlen für diese Studie: InternVideo2 und ViCLIP (gated, Pickle-Formate, eigene Architektur, Lizenz der destillierten Modelle
+unklar), VideoMAE (nicht kommerziell, kein Ähnlichkeitsvektor), ViSiL (paarweiser Score, kein Index-Vektor, TF1). Diese können nach einem
+positiven Ergebnis neu bewertet werden.
+
+**Pflicht-Vergleichsbasis ohne neues Modell (B0):** Mittelwert der SigLIP-Vektoren über dasselbe Segment (L2-normiert). Erst wenn X-CLIP
+diese Basis schlägt, ist ein eigenes Videomodell begründet; sonst genügt ein Segmentvektor aus vorhandenen Embeddings.
+
+## 4. Hypothesen, Messfragen, Metriken, Datenbasis
+
+### 4.1 Hypothesen
+
+| # | Hypothese | Wie geprüft |
+|---|---|---|
+| H1 | Ein Segmentvektor senkt die Treffer „gleicher Film, andere Szene“ (`samefilm`) gegenüber SigLIP je Frame, bei gleichem Recall auf Kopien. | FPR same und falsche Segmente auf `samefilm` bei gleicher TPR wie SigLIP 0,90 |
+| H2 | Er erkennt Kopien mit anderem Bildausschnitt (crop10/20, pad43, scale50) mindestens so gut wie SigLIP. | TPR je Kategorie |
+| H3 | Er ist robust gegen Tempoänderung (pal 1,0427; fps15), obwohl das Segment dann andere Bildzeitpunkte enthält. | TPR pal, fps15 |
+| H4 | Er hilft bei Kombinationen und Kompression (combo_b, crf35, logo), wo SigLIP am schwächsten ist. | TPR je Kategorie |
+| H5 | Spiegelung (hflip) bleibt erkannt. | TPR hflip |
+| H6 | Fehlalarme gegen fremde Filme bleiben bei FPR <= 1e-3 mit vertretbarer Schwelle. | FPR cross, Wilson-Grenze |
+| H7 | Schwarz-, Fade- und Flächensegmente sind einander nicht ähnlich (oder lassen sich ohne PDQ-Filter erkennen). | FPR auf `synthetic` und Anfang/Abspann, mit und ohne PDQ-Qualitätsfilter |
+| H8 | Bei gleichem Speicher (Bytes je Sekunde Video) liefert der Segmentindex mindestens den Clip-Recall von SigLIP mit 1-s-Raster. | Clip-Recall bei gleichem Indexbudget |
+
+H1 ist die Kernfrage; scheitert sie und H4, gibt es keinen Grund für ein Videomodell (Abschnitt 8).
+
+### 4.2 Metriken
+
+Wie in [kalibrierung.md](kalibrierung.md) Abschnitt 1, damit die Zahlen direkt neben SigLIP stehen:
+
+- **Segment-Ebene** (statt Frame-Ebene): TPR = bester Treffer überlappt die Wahrheit um mindestens die halbe Segmentlänge; FPR cross =
+  bester Treffer in fremdem Film; FPR same = im eigenen Film außerhalb Wahrheit ±10 s. Schwellenraster 0,800 bis 0,995 in 0,005.
+- **Clip-Ebene:** positiv, wenn max(Query-in-Target, Target-in-Query) >= `min_share` (0,05 bis 0,5).
+- **Alignment:** Recall, Startfehler (Median, p95), falsche Segmente auf Negativen und auf `samefilm`.
+- **Ziel A** (kleinste Schwelle mit FPR cross <= 1e-3, obere Wilson-Grenze <= 3e-3) und **max F1**, je Kategorie; **LOFO** mit
+  Verschiebung <= 0,01.
+- **Kosten:** CPU-Sekunden je Sekunde Video, Spitzen-RAM, Indexbytes je Sekunde Video; f32 und int8.
+- **Determinismus:** größte Abweichung je Vektorkomponente und der Kosinus-Ähnlichkeit zwischen Läufen mit 1 und n Threads.
+
+Vergleich immer dreifach: SigLIP je Frame (vorhandene Zahlen, neu gerechnet auf derselben Teilmenge), B0 (SigLIP-Mittelwert je Segment),
+X-CLIP je Segment.
+
+### 4.3 Datenbasis
+
+- **Kalibrierkorpus** (`scripts/make-corpus.sh`, Seed 1, Teilmenge `emb=1`): 240 Positive (6 Basis-Clips je Film zu 6, 15 oder 30 s, 10
+  Varianten: copy, eq, pal, crop10, scale50, crop20, crf35, hflip, logo, combo_b), 48 `samefilm`, 6 `synthetic`, Filmindex aus vier
+  Blender-Filmen (Tears of Steel, Elephants Dream, Big Buck Bunny, Sintel). Liegt lokal unter `testdata/corpus/`, nicht im Git.
+- **Testclips im Repo** (`testdata/`): `orig.mp4`, `clip.mp4`, `crop.mp4`, `flip.mp4`, `reenc.mkv`, `other.mp4` für schnelle
+  Rauchtests der Kategorien Crop, Reenc, Flip und fremd.
+
+**Grenzen der Datenbasis.**
+
+- 6-s-Clips enthalten bei 4-s-Segmenten mit 2-s-Abstand nur 2 Segmente; die effektive Stichprobe je Kategorie bleibt 24 Clips.
+- Es gibt **keine Variante „Schnitt“** (umgestellte, gekürzte oder eingefügte Szenen), keine Zeitlupe, keine Rückwärtswiedergabe und
+  kein Tempo außer 1,0427 und fps15. Für diese Fälle müsste `scripts/make-corpus.sh` erweitert werden (eigene Entscheidung; das Skript
+  nutzt ffmpeg zur Korpuserzeugung, nicht zur Laufzeit).
+- Drei von vier Filmen sind animiert, kein Handy-, Stream- oder Screenrecording-Material ([kalibrierung.md](kalibrierung.md) Abschnitt 7).
+  Bewegungsmerkmale aus Kinetics-400 (Menschen, Handlungen) passen schlecht zu Blender-Animation; ein negatives Ergebnis wäre daher nur
+  für diese Datenbasis belastbar.
+- Die Zahl der Negative (744 Clip/Film-Paare ohne `samefilm`) reicht für die Clip-Ebene nicht, um FPR 1e-3 mit Wilson-Grenze 3e-3 zu
+  belegen.
+
+## 5. Stufen und Abbruchkriterien
+
+Jede Stufe endet mit einem kurzen Eintrag im Abschnitt [Ergebnis](#10-ergebnis). Ein erfülltes Abbruchkriterium beendet die Studie mit
+Begründung; die folgenden Stufen entfallen.
+
+### Stufe A: Recherche und Lizenz (S, 0,5 bis 1 Tag)
+
+- Lizenz von Modell **und** Trainingsdaten (Kinetics-400; Herkunft der Videos und Nutzungsbedingungen der Daten für ein abgeleitetes
+  Modell: nicht geprüft) gegen den Hauptanwendungsfall abgleichen ([Work.md](../Work.md) Abschnitt 11, noch offen).
+- Architektur von X-CLIP aus dem Quelltext von `modeling_x_clip.py` (Transformers, nur lesen) und dem Original
+  (`microsoft/VideoX`, `X-CLIP`) auflisten: welche Schichten über CLIP hinausgehen, welche Gewichtsnamen, welche Vorverarbeitung.
+- `model.safetensors`-Kopf (nur die JSON-Kopfzeile, wenige KB über HTTP-Range) lesen und Tensor-Namen und Formen festhalten.
+- SHA-256 der Gewichte festhalten. Laut Hugging-Face-Metadaten (Revision `a2e27a78a2b5d802e894b8a1ef14f3a8ce490963`) hat
+  `microsoft/xclip-base-patch32/model.safetensors` die SHA-256 `abf286e8cdd0612761c3e42d3a55eca998382dfa67a04a0f3fdcdfa4f150cdbb`
+  (786 414 772 Byte); nicht gegen die Datei geprüft. Zur Kontrolle der Methode: dieselbe Abfrage liefert für SigLIP genau die Summe
+  in `scripts/fetch-model.sh`.
+
+**Abbruch:** Lizenz von Modell oder Daten schließt den Anwendungsfall aus, oder die Architektur braucht Operationen, die candle nicht hat und
+die sich nicht aus vorhandenen nachbilden lassen.
+
+### Stufe B: Modell läuft in Rust, numerischer Abgleich (M, 4 bis 7 Tage)
+
+- Nachbau des Videozweigs von X-CLIP in candle (`examples/` oder eigener Branch), aufbauend auf `candle_transformers::models::clip`.
+  Modell laden wie `Embedder::load`: Datei lesen, FNV-1a-128 als `model_id`, `VarBuilder::from_buffered_safetensors`.
+- **Abgleich ohne Python.** Eine Python-Referenz wird nicht erzeugt (Python ist im Projekt verboten). Wege:
+  1. **Veröffentlichter Testvektor** [gelesen]: Der Integrationstest von Transformers (`tests/models/x_clip/test_modeling_x_clip.py`,
+     `test_inference`) nutzt `microsoft/xclip-base-patch32`, die Eingabe `eating_spaghetti_8_frames.npy` aus dem Dataset
+     `hf-internal-testing/spaghetti-video` und die Texte „playing sports“, „eating spaghetti“, „go shopping“ und erwartet
+     `logits_per_video = [[14.0181, 20.2771, 14.4776]]` mit Toleranz 1e-3. Ein zweiter Test (`test_inference_interpolate_pos_encoding`,
+     Eingabe 180×180) erwartet für `vision_model_output.last_hidden_state[0, :3, :3]` die Werte
+     `[[0.0126, 0.2109, 0.0609], [0.0448, 0.5862, -0.1688], [-0.0881, 0.8525, -0.3044]]` (Toleranz 2e-4). `.npy` liest
+     `candle_core::npy`; den Tokenizer liefert das Rust-Crate `tokenizers` (steht schon in `Cargo.lock`). Der Logit-Test deckt
+     Videozweig, MIT, Prompt-Generator und Textzweig zusammen ab; dafür müssen Textzweig und Prompt-Generator mitgebaut werden.
+     Größe der `.npy`-Datei und genaue Vorverarbeitung im Test (Resize, Crop): nicht geprüft.
+  2. **Rust-Selbstkonsistenz:** gleiches Segment einzeln und im Stapel, 1 und n Threads, f32 gegen int8 im Index; Spiegelung,
+     Re-Encode und Crop auf den Testclips müssen höhere Ähnlichkeit ergeben als `other.mp4`.
+  3. **Plausibilität am Inhalt:** Logits der drei Texte für das Spaghetti-Video in der richtigen Reihenfolge (folgt aus 1.).
+- **Offene Lücke:** Für `video_embeds` selbst gibt es keinen veröffentlichten Referenzwert; geprüft wird er nur indirekt über die Logits.
+  Für X-CLIP B/16 ist kein Testvektor bekannt (nicht geprüft); dort bleibt nur die Selbstkonsistenz und der gemeinsame Code mit B/32.
+- Tempo und Speicher je Segment messen (Release, CPU, gleiche Maschine wie die SigLIP-Zahl 0,45 s je Frame).
+
+**Abbruch:** Logits weichen nach Fehlersuche (begrenzt auf 2 Tage) um mehr als 1e-2 ab, oder ein Segment kostet mehr als das Achtfache
+eines SigLIP-Frames (dann kein Kostenvorteil gegenüber 8 SigLIP-Frames), oder die Vektoren sind zwischen 1 und n Threads nicht bis auf
+eine Kosinus-Abweichung von 1e-4 gleich.
+
+### Stufe C: Segmentierung und Index-Raster (S bis M, 2 bis 4 Tage)
+
+- **Segmentdefinition:** Länge L in {2, 4, 8} s, Abstand H in {L/2, L}; 8 Frames gleichmäßig im Segment (bei L = 4 s also 2 fps).
+  Bildauswahl über die vorhandene Videokette; die Zeitstempel kommen wie bei SigLIP aus der PTS-Zeitbasis.
+- **Vorverarbeitung:** X-CLIP erwartet Resize der kurzen Seite und Center-Crop mit ImageNet-Mittelwert/Streuung; Oxiframe staucht heute
+  auf 224×224. Beide Varianten messen (Stauchen kann Crop-Robustheit ändern; Center-Crop schneidet bei 16:9 Bildrand ab).
+- **Index:** Segmentvektoren als `FrameEmbedding` (Sekunden = Segmentanfang) in einen eigenen `OXIEMB01`-Index mit `dim` 512 und eigener
+  `model_id` schreiben, nur auf dem Versuchsbranch; kein neues Format. Prüfen, ob `query_video_aligned` mit `step` = H brauchbare
+  Segmente liefert (Toleranz >= Abtastabstand, wie die CLI bereits warnt).
+- **Phase:** Anfrage- und Indexsegmente liegen nicht phasengleich (vgl. den Phasenfehler des 0,2-s-Rasters bei PDQ,
+  [kalibrierung.md](kalibrierung.md) Abschnitt 9.1). Messen: Ähnlichkeit in Abhängigkeit vom Versatz 0 bis H/2 auf `copy`-Clips.
+
+**Abbruch:** Ähnlichkeit einer exakten Kopie fällt bei einem Versatz von H/2 unter die Schwelle, die für FPR cross <= 1e-3 nötig ist
+(dann bräuchte der Index ein so dichtes Raster, dass der Speichervorteil verschwindet), oder B0 ist auf den Testclips nicht schlechter als
+X-CLIP.
+
+### Stufe D: Kalibrierung gegen SigLIP (M, 3 bis 5 Tage, davon viel Rechenzeit)
+
+- Eval-Lauf auf der Teilmenge `emb=1` wie [kalibrierung.md](kalibrierung.md) Abschnitt 3, für SigLIP je Frame, B0 und X-CLIP (B/32, dann
+  B/16), mit und ohne PDQ-Qualitätsfilter. Ein Eval-Lieferant für Segmente passt zur Trennung in `src/eval.rs` (Lieferant gegen Auswertung,
+  [technik.md](technik.md) Abschnitt 12); Umsetzung nur auf dem Versuchsbranch.
+- Ausgabe: Tabellen wie in [kalibrierung.md](kalibrierung.md) Abschnitt 3 (je Kategorie, Ziel A, max F1, LOFO, Alignment) plus Kosten
+  und Indexbytes je Sekunde.
+
+**Abbruch:** keine (Stufe D liefert die Zahlen für Stufe E). Nur bei Rechenzeit über dem Budget in Abschnitt 6 wird auf B/32 beschränkt.
+
+### Stufe E: Entscheidung (S, 0,5 Tage)
+
+Bewertung nach Abschnitt 8, Eintrag im Abschnitt Ergebnis und in [offen.md](offen.md). Bei „weiterverfolgen“ folgt ein eigener
+Umsetzungsplan (Format, CLI, Cache, Versionierung); er ist nicht Teil dieser Studie.
+
+## 6. Aufwand und Ressourcen
+
+| Größe | Wert | Art |
+|---|---|---|
+| Aufwand gesamt | etwa 10 bis 17 Arbeitstage (A 1, B 4 bis 7, C 2 bis 4, D 3 bis 5, E 0,5) | geschätzt |
+| Gewichte X-CLIP B/32 | 786 MB f32 (Video- und Textzweig) | gelesen |
+| Gewichte X-CLIP B/16 | 780 MB f32 | gelesen |
+| RAM beim Laden | heute liest `Embedder::load` die ganze Datei und baut daraus die Tensoren (Datei plus Tensoren im Speicher); für X-CLIP also rund 0,8 GB zusätzlich zu SigLIP | geschätzt |
+| CPU je Segment, B/32 | 8 Frames mit je 49 Patches statt 196 bei SigLIP B/16; grob 8 × 1/4 = 2 SigLIP-Frames, also etwa 0,9 s je Segment plus Message-Token und MIT | geschätzt, in Stufe B messen |
+| CPU je Segment, B/16 | etwa 8 SigLIP-Frames, also etwa 3,6 s je Segment | geschätzt |
+| CPU je Sekunde Video (B/32, L = 4 s, H = 2 s) | etwa 0,45 s, also ähnlich SigLIP mit 1-s-Raster | geschätzt |
+| Filmindex der Kalibrierung (rund 2900 s Film) | SigLIP heute etwa 45 min; X-CLIP B/32 bei H = 2 s etwa gleich, B/16 etwa das Vierfache | geschätzt |
+
+**Indexgröße** (int8, Rechnung aus dem Format `OXIEMB01`: `dim` Byte Vektor + 16 Byte Metadaten):
+
+| Signal | Byte je Vektor | Vektoren je Sekunde | Byte je Sekunde Video | 1 Mio. Stunden |
+|---|---|---|---|---|
+| SigLIP je Frame, 1 s | 784 | 1 | 784 | etwa 2,8 TB |
+| X-CLIP je Segment, H = 2 s | 528 | 0,5 | 264 | etwa 0,95 TB |
+| X-CLIP je Segment, H = 4 s | 528 | 0,25 | 132 | etwa 0,48 TB |
+
+Die Rechnung ist exakt für das Format, sagt aber nichts über die Trefferqualität; H8 prüft, ob der kleinere Index denselben Recall liefert.
+
+**Modell laden und ablegen.** Wie SigLIP (`scripts/fetch-model.sh`): ein eigenes Skript lädt `config.json` und `model.safetensors` von
+Hugging Face in einen lokalen Ordner (z. B. `models/xclip-b32`), prüft die SHA-256 gegen fest eingetragene Summen, verwirft die Datei bei
+Abweichung und legt nichts ins Repo. Nur safetensors, keine Pickle-Dateien (`.bin`, `.pt`, `.pth`). Das Skript entsteht erst in Stufe B auf
+dem Versuchsbranch. Die `model_id` im Index trennt X-CLIP- von SigLIP-Indizes; `check_model` verweigert vermischte Anfragen schon heute.
+
+**WASM.** candle läuft laut README in WASM; X-CLIP in WASM ist nicht geprüft. Der WASM-Kern (`oxiframe-core`) enthält heute keinen
+Embedder ([wasm-kern.md](wasm-kern.md)); ein Modell von 0,8 GB im WASM-Speicher und die Rechenzeit sind eigene Fragen und nicht Teil
+dieser Studie.
+
+## 7. Risiken und offene Fragen
+
+- **Zweck des Modells:** X-CLIP ist auf Handlungsklassen trainiert. Es soll zwei verschiedene Videos derselben Handlung ähnlich machen.
+  Das ist das Gegenteil von Kopienerkennung und kann H1 (`samefilm`) verschlechtern statt verbessern. Größtes fachliches Risiko.
+- **Lizenz und Trainingsdaten:** Modelllizenz MIT ist belegt; die Bedingungen der Trainingsdaten (Kinetics-400, Herkunft nicht geprüft) für die
+  Nutzung eines abgeleiteten Modells sind nicht geprüft. InternVideo2 und ViCLIP sind gated mit Nutzungsbedingung; die destillierten
+  InternVideo2-Modelle haben keine Lizenzangabe. VideoMAE ist nicht kommerziell.
+- **Determinismus über CPUs:** candle rechnet f32 mit `gemm`; Ergebnisse können je nach SIMD-Pfad und Threadzahl in den letzten Bits
+  abweichen. Für SigLIP ist nur „alt gegen neu bitgleich“ auf einer Maschine belegt ([technik.md](technik.md) Abschnitt 7); über
+  verschiedene CPUs ist es für SigLIP und X-CLIP nicht geprüft. Für den Index zählt die Kosinus-Abweichung, nicht Bitgleichheit;
+  Stufe B misst sie auf einer Maschine.
+- **Phasenfehler:** Segmente ohne gemeinsame Phase können wie das 0,2-s-PDQ-Raster Recall kosten (Stufe C).
+- **Datenschutz:** Videos mit Personen; ein Bewegungsvektor kann Gang oder Gestik stärker abbilden als ein Einzelbild. Ob das
+  personenbezogene Daten im Sinne der DSGVO erzeugt, ist nicht geprüft; das Datenschutzkonzept fehlt insgesamt
+  ([Work.md](../Work.md) Abschnitt 11, [offen.md](offen.md) Abschnitt 5).
+- **Anwendungsfall:** Der Hauptanwendungsfall ist nicht festgelegt ([Work.md](../Work.md) Abschnitt 11). Für Duplikat- und Kopiensuche
+  reichen PDQ und SigLIP vielleicht aus; Bewegung und Handlung sind eher für Inhaltssuche ([Work.md](../Work.md) Abschnitt 8.6) wichtig.
+  Ohne festgelegten Anwendungsfall lässt sich ein Mehrwert nur an Kopien messen.
+- **Datenbasis:** vier Filme, drei animiert; Kinetics-Merkmale passen schlecht zu Animation (Abschnitt 4.3).
+- **Pflege:** eigener Nachbau außerhalb von candle-transformers muss bei candle-Updates mitgezogen werden.
+- **Nicht geprüft:** Ausgabedimension und Eingabeformat von InternVideo2 und ViCLIP; ob jemand eine ONNX-Datei von X-CLIP
+  veröffentlicht hat (Suche ohne Treffer); Operatorabdeckung von tract für X-CLIP; WASM-Fähigkeit von `ort`; Lizenz der ViSiL-Gewichte.
+
+## 8. Entscheidungsvorlage
+
+**Start der Studie (Stufe A), wenn alle gelten:**
+
+1. Der Auftraggeber bestätigt, dass Bewegung oder „gleicher Film, andere Szene“ für den Anwendungsfall eine Rolle spielt, oder er will
+   die Frage unabhängig davon geklärt haben.
+2. Rechenzeit von etwa 2 bis 4 CPU-Stunden für den Eval (Stufe D) und 1 bis 2 GB lokaler Platz für Gewichte sind verfügbar.
+3. Ein Versuchsbranch ist erlaubt; `main` bleibt unverändert bis zur Entscheidung in Stufe E.
+
+**Verwerfen oder zurückstellen ohne Start, wenn eines gilt:**
+
+- Der Anwendungsfall ist reine Kopien- und Duplikatsuche, und die offenen Punkte zu PDQ/SigLIP (Kalibrierung auf Realmaterial,
+  [offen.md](offen.md) Abschnitt 5) haben Vorrang.
+- Modell oder Trainingsdaten sind für den Anwendungsfall lizenzrechtlich ausgeschlossen.
+
+**Nach Stufe D weiterverfolgen, wenn X-CLIP gegenüber SigLIP je Frame und gegenüber B0 auf derselben Teilmenge:**
+
+- bei gleicher Kopien-TPR (Clip-Recall bei `min_share` 0,1 nicht unter 0,96) die `samefilm`-Treffer auf Clip-Ebene mindestens halbiert
+  (heute 0,146 bei 0,90 / 0,1), **oder**
+- bei combo_b, crf35 oder logo mindestens 0,10 TPR gewinnt, ohne in einer anderen Kategorie mehr als 0,05 zu verlieren, **und**
+- FPR cross <= 1e-3 bei einer Schwelle mit LOFO-Verschiebung <= 0,01 erreicht, **und**
+- CPU je Sekunde Video höchstens das Doppelte von SigLIP kostet.
+
+**Verwerfen nach Stufe D**, wenn B0 gleich gut ist (dann reicht ein Segmentmittel aus SigLIP) oder keine der Bedingungen erfüllt ist.
+
+## 9. Quellen
+
+Abgerufen am 2026-12-18, nur Seitentext und Metadaten, nichts heruntergeladen außer JSON-Metadaten und Konfigurationsdateien (wenige KB):
+
+- Hugging Face Modellkarten und API: `microsoft/xclip-base-patch32`, `microsoft/xclip-base-patch16`, `microsoft/xclip-base-patch16-zero-shot`,
+  `OpenGVLab/InternVideo2-Stage2_1B-224p-f4`, `OpenGVLab/InternVideo2_distillation_models`, `OpenGVLab/ViCLIP`, `OpenGVLab/ViCLIP-B-16-hf`,
+  `MCG-NJU/videomae-base`, `google/siglip-base-patch16-224` (je `https://huggingface.co/api/models/<id>?blobs=true` und `config.json`,
+  `preprocessor_config.json`).
+- Transformers-Dokumentation X-CLIP: https://huggingface.co/docs/transformers/main/model_doc/xclip (Architektur, Paper
+  „Expanding Language-Image Pretrained Models for General Video Recognition“, arXiv 2208.02816).
+- Transformers-Integrationstest: https://github.com/huggingface/transformers/blob/main/tests/models/x_clip/test_modeling_x_clip.py
+- InternVideo: https://github.com/OpenGVLab/InternVideo
+- ViSiL: https://github.com/MKLab-ITI/visil
+- candle: https://github.com/huggingface/candle, lokal `candle-core`/`candle-nn`/`candle-transformers` 0.11.1 im Cargo-Register.
+- tract: https://github.com/sonos/tract; ort: https://github.com/pykeio/ort
+
+## 10. Ergebnis
+
+noch nicht begonnen

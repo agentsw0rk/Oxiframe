@@ -118,7 +118,7 @@ Aus [Work.md](../Work.md) (Abschnitt 10, Roadmap-Vorschlag) und den Stand-Abschn
 | Alle Schwellen sind unkalibriert (Embedding-Schwelle 0,90, Alignment-Standardwerte); Vorschläge liegen vor (PDQ d <= 31 oder 47, `max_gap` 5, Embedding 0,905), Defaults unverändert | Entscheidung offen | [kalibrierung.md](kalibrierung.md) Abschnitte 5, 9.7, 11.4 | offen |
 | Abfrage der Fehlalarmrate nach Dichte (FPR bei dichter Anfrage und großen Indizes): die Kombination „Index 1 s, Anfrage 0,2 s“ ist für die FPR bei großen Indizes nicht gemessen | nicht gemessen | [kalibrierung.md](kalibrierung.md) 11.4 | offen |
 | Audio: Chromaprint, CLAP; Sprache: Whisper und Text-Embeddings | fehlen | [Work.md](../Work.md) Abschnitt 5.2 und 10 (Phase 4), [technik.md](technik.md) Abschnitt 14 | offen |
-| Video-Embeddings (X-CLIP, InternVideo), Szenenwechsel-Auswahl, Quantisierung außer int8 (Product Quantization, binär) | nur als Konzept beschrieben, im Code nicht gesucht | [Work.md](../Work.md) Abschnitte 5.2 und 7 | offen |
+| Video-Embeddings (X-CLIP, InternVideo), Szenenwechsel-Auswahl, Quantisierung außer int8 (Product Quantization, binär) | nur als Konzept beschrieben, im Code nicht gesucht | [Work.md](../Work.md) Abschnitte 5.2 und 7; Machbarkeitsstudie geplant: [plan-video-embeddings.md](plan-video-embeddings.md) | offen |
 | Phase 5: Score (logistische Regression auf gelabelten Paaren), Beziehungstyp | nicht begonnen | [Work.md](../Work.md) Abschnitt 10 | offen |
 | Phase 6: Herkunftsgraph | nicht begonnen | [Work.md](../Work.md) Abschnitt 10 | offen |
 | Phase 7: Anwendungen (Suche, Diff-Ansicht, Monitoring, Rechte) | nicht begonnen | [Work.md](../Work.md) Abschnitt 10 | offen |
