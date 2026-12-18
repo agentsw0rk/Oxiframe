@@ -300,7 +300,7 @@ ein konstanter Versatz zur nominellen Zeit, z. B. -67 ms (2 Frames) bei zwei Big
 eine "exakte Zeit"-Messung nicht; die Zahlen der ersten Zeile sind deshalb eine Untergrenze. Die frühere Aussage, Clips
 mit Start auf dem Raster verhielten sich gleich, trifft nicht zu: Der Clip-Start liegt zwar auf 0,1 s, die tatsächlichen
 Frames aber nicht auf dem Raster des Index. Ein Farbraum- oder Pixelformatproblem ist nicht nötig, um die Zahlen zu
-erklären: bei exakter Zeit liegen Kopien bei Distanz 0 bis 8. Stichprobe gegen `OXIFRAME_LEGACY_DECODE=1` (nur auf dem Branch `rust-decoder`): 3 Clips
+erklären: bei exakter Zeit liegen Kopien bei Distanz 0 bis 8. Stichprobe gegen `OXIFRAME_LEGACY_DECODE=1` (nur im früheren Stand `rust-decoder`, Commit `a0e1177`, nicht mehr im Code von main): 3 Clips
 hashgleich zum Cache.
 
 ### 9.2 Aufbau

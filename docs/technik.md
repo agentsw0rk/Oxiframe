@@ -494,12 +494,12 @@ Die interaktive Erklärseite in `docs/praesentation/` zeigt den Stand vor Alignm
 > **Hinweis (Dekodierweg, Stand Schritt 6 des Plans [plan-ohne-ffmpeg.md](plan-ohne-ffmpeg.md)):** Auf `main` dekodiert Oxiframe
 > ausschließlich über die Rust-Kette `crates/oxiframe-video`; ffmpeg und ffprobe werden zur Laufzeit nie gestartet. Der frühere Weg
 > (`ffmpeg -cpuflags 0`) ist nur noch als Dev-Crate `crates/oxiframe-ffmpeg-ref` für Referenzvergleiche erhalten. Ein anderer
-> früherer Weg (ffmpeg mit SIMD, YUV→RGB in Rust, `src/yuv.rs`, 2,05× weniger CPU-Zeit, Rückfall auf die alte Kette) liegt auf dem Branch
-> `rust-decoder`; dort stehen auch die Studien zum Rust-Decoder. Verweise auf `OXIFRAME_LEGACY_DECODE`, `src/yuv.rs` und
-> `tests/decode_paths.rs` in `docs/kalibrierung.md` und `docs/studie-ffmpeg-rust.md` beziehen sich auf diesen Branch.
+> früherer Weg (ffmpeg mit SIMD, YUV→RGB in Rust, `src/yuv.rs`, 2,05× weniger CPU-Zeit, Rückfall auf die alte Kette) lag auf dem früheren Branch
+> `rust-decoder` (Commit `a0e1177`, nur noch in der Git-Historie von `main`; der Branch ist gelöscht); die Studien zum Rust-Decoder stehen in `docs/`. Verweise auf `OXIFRAME_LEGACY_DECODE`, `src/yuv.rs` und
+> `tests/decode_paths.rs` in `docs/kalibrierung.md` und `docs/studie-ffmpeg-rust.md` beziehen sich auf diesen früheren Stand.
 >
-> **Historisch (2026-12-16, vor dem Ausstieg aus ffmpeg): Branch `rust-decoder` nicht mergen, nur als Archiv behalten.** Sein Umbau wurde
-> auf `main` bewusst zurückgenommen. Damals gemessen auf `tears60.mov` (1080p, 1 Hash je Sekunde, unbelastete Maschine): CLI mit ffmpeg
+> **Historisch (2026-12-16, vor dem Ausstieg aus ffmpeg): Branch `rust-decoder` nicht übernehmen.** Sein Umbau wurde
+> auf `main` bewusst zurückgenommen (Revert `a935d1e`); der Branch ist inzwischen gelöscht, die Commits bleiben in der Historie. Damals gemessen auf `tears60.mov` (1080p, 1 Hash je Sekunde, unbelastete Maschine): CLI mit ffmpeg
 > `-cpuflags 0` 9,3 s CPU und 2,1 s Wand (ffmpeg dekodiert parallel); `oxiframe-video` voll 17,6 s CPU, 17,8 s Wand; mit `--skip`
 > 8,7 s CPU, 8,9 s Wand: CPU-gleich zu ffmpeg, einteilig in der Wandzeit etwa 4-mal langsamer. Die Bedingung der damaligen Entscheidung
 > („neu prüfen, wenn die CLI parallele Teile nutzen soll oder ffmpeg als Abhängigkeit entfallen soll“) ist mit den Schritten 4 und 5

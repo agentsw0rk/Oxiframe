@@ -142,4 +142,4 @@ Aus [Work.md](../Work.md) (Abschnitt 10, Roadmap-Vorschlag) und den Stand-Abschn
 | Bit-Kompatibilität mit Metas vPDQ (Hash-Austausch) oder eigene Variante | Bitkompatibilität ist umgesetzt; ob sie nötig ist, ist in [Work.md](../Work.md) Abschnitt 11 noch als Frage offen | [Work.md](../Work.md) Abschnitt 11, [technik.md](technik.md) Abschnitt 2 |
 | Erwartete Datenmenge und Wahl von Index und Quantisierung | offen | [Work.md](../Work.md) Abschnitt 11 |
 | Welche Embedding-Modelle (Lizenz, Hardware, Inferenz in Rust) | SigLIP base-patch16-224 mit candle in Rust ist im Einsatz; Modellwahl nicht abschließend entschieden | [Work.md](../Work.md) Abschnitt 11, [technik.md](technik.md) Abschnitt 7 |
-| Branch `rust-decoder` | entschieden (2026-12-16): nicht mergen, nur als Archiv behalten | [technik.md](technik.md) Abschnitt 14 (Hinweis) |
+| Früherer Branch `rust-decoder` (Commit `a0e1177`) | entschieden (2026-12-16): nicht übernehmen, auf main zurückgenommen (Revert `a935d1e`); Branch gelöscht, Commits in der Historie | [technik.md](technik.md) Abschnitt 14 (Hinweis) |
