@@ -21,7 +21,7 @@ Stufen (kombinierbar, Standard: quick):
               ffmpeg-Referenz (tests/ffmpeg_ref_golden.rs)
   video       Smoke-Tests der CLI mit echten Videos in testdata/ (die CLI braucht kein ffmpeg; ffmpeg nur, um
               fehlende Testvideos zu erzeugen, sonst wird die Stufe ohne ffmpeg übersprungen)
-  model       SigLIP-Tests inkl. Embedding-Index (nur mit Modell, sonst übersprungen)
+  model       SigLIP-Tests inkl. Embedding-Index (lädt ein fehlendes Modell; in all nur mit --fetch-model)
   reference   Abgleich mit Metas Referenz-Hashes (nur mit THREATEXCHANGE_DIR)
   long        Langläufer (ignorierte Tests): Alignment-Skalierung (tests/align_long.rs), Index mit
               36 Mio. Hashes (bis zu mehreren GB RAM und Platte; Größe per OXIFRAME_BENCH_FRAMES).
@@ -35,6 +35,7 @@ Optionen:
   --bench            zusätzlich den ignorierten Index-Benchmark (1 Mio. Hashes) ausführen
   --long             wie die Stufe long (in Verbindung mit all)
   --model-dir DIR    Ordner mit model.safetensors (statt OXIFRAME_SIGLIP_DIR)
+  --fetch-model      fehlendes Modell mit scripts/fetch-model.sh laden (ca. 813 MB; die Stufe model tut das ohne Angabe)
   -h, --help         diese Hilfe
 
 Umgebungsvariablen:
@@ -65,19 +66,21 @@ EOF
 # ---------------------------------------------------------------- Argumente
 WANT_GOLDEN=0 WANT_QUICK=0 WANT_VIDEO=0 WANT_MODEL=0 WANT_REFERENCE=0 WANT_BENCH=0 WANT_LONG=0 WANT_CALIB=0
 MODEL_DIR_ARG=""
+FETCH_MODEL=0
 while [ $# -gt 0 ]; do
     case "$1" in
         -h | --help) usage; exit 0 ;;
         quick) WANT_QUICK=1 ;;
         golden) WANT_GOLDEN=1 ;;
         video) WANT_VIDEO=1 ;;
-        model) WANT_MODEL=1 ;;
+        model) WANT_MODEL=1 FETCH_MODEL=1 ;;
         reference) WANT_REFERENCE=1 ;;
         all) WANT_QUICK=1 WANT_VIDEO=1 WANT_MODEL=1 WANT_REFERENCE=1 ;;
         long) WANT_LONG=1 ;;
         calib) WANT_CALIB=1 ;;
         --long) WANT_LONG=1 ;;
         --bench) WANT_BENCH=1 ;;
+        --fetch-model) FETCH_MODEL=1 ;;
         --model-dir)
             if [ $# -lt 2 ]; then echo "--model-dir braucht ein Argument" >&2; exit 2; fi
             MODEL_DIR_ARG=$2; shift ;;
@@ -444,12 +447,17 @@ if [ $WANT_VIDEO = 1 ]; then
 fi
 
 if [ $WANT_MODEL = 1 ]; then
+    if ! resolve_model_dir >/dev/null && [ $FETCH_MODEL = 1 ]; then
+        target=${MODEL_DIR_ARG:-${OXIFRAME_SIGLIP_DIR:-$ROOT/models/siglip}}
+        echo "Modell fehlt, lade nach $target ..."
+        "$ROOT/scripts/fetch-model.sh" "$target" || echo "Laden fehlgeschlagen" >&2
+    fi
     if MODEL_DIR=$(resolve_model_dir); then
         if [ $CARGO_OK = 0 ]; then skip_stage "model (SigLIP)" "$NO_CARGO"
         elif [ $VIDEOS_OK = 0 ]; then skip_stage "model (SigLIP)" "$NO_VIDEOS"
         else run_stage "model (SigLIP)" model stage_model; fi
     else
-        skip_stage "model (SigLIP)" "kein Modell gefunden. OXIFRAME_SIGLIP_DIR oder --model-dir setzen, oder laden: mkdir -p models/siglip && curl -L -o models/siglip/model.safetensors https://huggingface.co/google/siglip-base-patch16-224/resolve/main/model.safetensors"
+        skip_stage "model (SigLIP)" "kein Modell gefunden. OXIFRAME_SIGLIP_DIR oder --model-dir setzen, oder laden: scripts/fetch-model.sh (oder run-tests.sh all --fetch-model)"
     fi
 fi
 
