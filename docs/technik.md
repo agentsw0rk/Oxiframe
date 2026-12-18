@@ -423,8 +423,8 @@ oxiframe --seconds-per-hash 1.0 eval --corpus testdata/corpus --pdq-index films.
 Ausgabe in `--out`: `frames_pdq.csv` (je Frame und Stufe), `roc_pdq.csv` (TPR, FPR gegen fremde Filme / eigenen Film mit
 Wilson-Intervall je Kategorie), `pairs_pdq.csv` (Clip-Ebene je Schwelle und `min_share`), `align_pdq.csv`, `report.md`
 (Empfehlung bei FPR <= Ziel und bei maximalem F1, Qualitätsraster, Tabellen je Kategorie, Alignment, Raster). Der
-Clip-Hash-Cache liegt in `<corpus>/pdq/<clip>.json`. `--emb-index`, `--model`, `--cache-dir` sind für den
-Embedding-Teil vorgesehen und melden heute "noch nicht implementiert". `scripts/run-tests.sh calib` führt einen
+Clip-Hash-Cache liegt in `<corpus>/pdq/<clip>.json`. `--emb-index`, `--model`, `--cache-dir` gehören zum
+Embedding-Teil (`--emb-index` je Elementtyp i8/f32, `--model` nur mit `--emb-index`, `--cache-dir` für den Embedding-Cache; `--emb-only-subset` beschränkt auch den PDQ-Teil). `scripts/run-tests.sh calib` führt einen
 Eval-Lauf mit dem Smoke-Korpus aus (nur explizit; braucht die Filme in `testdata/blender`).
 
 Die Logik (`src/eval.rs`) trennt Datenlieferanten und Auswertung: ein Lieferant erzeugt `FrameObs`/`PairRec`

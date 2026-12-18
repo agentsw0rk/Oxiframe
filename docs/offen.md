@@ -108,8 +108,6 @@ werden nur mit ausdrücklicher Zustimmung der Eigentümer vorgenommen (Arbeitsst
 | Hashgleichheit SIMD/Legacy nur an 3 Clips geprüft; `sin_det`-Gleichheit nur auf glibc-Linux; SIMD nur auf einem CPU-Typ | beschrieben | [kalibrierung.md](kalibrierung.md) 9.8, [plan-weitere-formate.md](plan-weitere-formate.md) Etappe 4 | nicht geprüft |
 | Golden-Clips: Reproduzierbarkeit der Bytes mit anderer ffmpeg-Version: Neuerzeugen verlangt neue Goldens | beschrieben | [plan-ohne-ffmpeg.md](plan-ohne-ffmpeg.md) Abschnitt 7 (7) | offen |
 | `Send + Sync` von `Track` und `hevc::Scan` nur aus den Felddefinitionen geschlossen | nicht geprüft | [plan-ohne-ffmpeg.md](plan-ohne-ffmpeg.md) Abschnitt 9 | nicht geprüft |
-| Doku-Abweichung: [technik.md](technik.md) Abschnitt 12 sagt, `--emb-index`/`--model`/`--cache-dir` von `eval` meldeten „noch nicht implementiert“; `src/eval.rs` und `--help` enthalten sie (und [kalibrierung.md](kalibrierung.md) wertet Embeddings aus). Welche Aussage stimmt, ist hier nicht durch einen Lauf geprüft | Korrektur offen | `src/main.rs`, `src/eval.rs` | offen |
-| `--query-seconds-per-hash` wird bei den Embedding-Befehlen von clap angenommen, im Code aber nur für `compare` und `index query` verwendet ([kalibrierung.md](kalibrierung.md) Abschnitt 12) | `--help` nennt das nicht | `src/main.rs` (`hash_query`) | offen |
 
 ## 5. Roadmap
 
@@ -119,7 +117,6 @@ Aus [Work.md](../Work.md) (Abschnitt 10, Roadmap-Vorschlag) und den Stand-Abschn
 |---|---|---|---|
 | Alle Schwellen sind unkalibriert (Embedding-Schwelle 0,90, Alignment-Standardwerte); Vorschläge liegen vor (PDQ d <= 31 oder 47, `max_gap` 5, Embedding 0,905), Defaults unverändert | Entscheidung offen | [kalibrierung.md](kalibrierung.md) Abschnitte 5, 9.7, 11.4 | offen |
 | Abfrage der Fehlalarmrate nach Dichte (FPR bei dichter Anfrage und großen Indizes): die Kombination „Index 1 s, Anfrage 0,2 s“ ist für die FPR bei großen Indizes nicht gemessen | nicht gemessen | [kalibrierung.md](kalibrierung.md) 11.4 | offen |
-| `--query-seconds-per-hash` für Embeddings (s. Abschnitt 4: heute ohne Wirkung) | nicht umgesetzt | `src/main.rs`, [kalibrierung.md](kalibrierung.md) Abschnitt 12 | offen |
 | Audio: Chromaprint, CLAP; Sprache: Whisper und Text-Embeddings | fehlen | [Work.md](../Work.md) Abschnitt 5.2 und 10 (Phase 4), [technik.md](technik.md) Abschnitt 14 | offen |
 | Video-Embeddings (X-CLIP, InternVideo), Szenenwechsel-Auswahl, Quantisierung außer int8 (Product Quantization, binär) | nur als Konzept beschrieben, im Code nicht gesucht | [Work.md](../Work.md) Abschnitte 5.2 und 7 | offen |
 | Phase 5: Score (logistische Regression auf gelabelten Paaren), Beziehungstyp | nicht begonnen | [Work.md](../Work.md) Abschnitt 10 | offen |

@@ -22,7 +22,7 @@ struct Cli {
     #[arg(long, global = true, default_value_t = 1.0)]
     seconds_per_hash: f64,
 
-    /// Abstand der gehashten Frames nur für das Anfragevideo (`compare`: erstes Video, `index query`).
+    /// Abstand der gehashten Frames nur für das Anfragevideo (`compare` und `embed-compare`: erstes Video, `index query`, `embed-index query`).
     /// Standard: wie `--seconds-per-hash`. Eine dichtere Anfrage als der Index (z. B. 0,2 bei einem 1-s-Index)
     /// erhöht die Trefferquote, weil jeder Indexframe einen zeitnahen Anfrageframe findet (docs/kalibrierung.md, Abschnitt 11).
     #[arg(long, global = true)]
@@ -354,10 +354,10 @@ fn run() -> Result<()> {
             use oxiframe::align::align_pairs;
             use oxiframe::embed::{Embedder, compare_embeddings};
             let embedder = Embedder::load(model)?;
-            let step = cli.seconds_per_hash;
+            let (q_step, t_step) = (query_sampling.seconds_per_hash, cli.seconds_per_hash);
             let (q, t) = (
-                embed_video_with(&embedder, query, step, decode)?,
-                embed_video_with(&embedder, target, step, decode)?,
+                embed_video_with(&embedder, query, q_step, decode)?,
+                embed_video_with(&embedder, target, t_step, decode)?,
             );
             let result = compare_embeddings(&q, &t, *threshold).context("keine Frames gefunden")?;
             println!("Query in Target: {:.1} %", result.query_in_target * 100.0);
@@ -462,7 +462,13 @@ fn run() -> Result<()> {
             })?;
         }
         Command::EmbedIndex(cmd) => {
-            run_embed_index(cmd, cli.seconds_per_hash, decode, align_config)?;
+            run_embed_index(
+                cmd,
+                cli.seconds_per_hash,
+                query_sampling.seconds_per_hash,
+                decode,
+                align_config,
+            )?;
         }
     }
     Ok(())
@@ -512,6 +518,7 @@ fn cache_dir(given: &Option<PathBuf>, no_cache: bool) -> Option<PathBuf> {
 fn run_embed_index(
     cmd: &EmbedIndexCommand,
     step: f64,
+    query_step: f64,
     decode: Decode,
     align_config: impl Fn(&AlignArgs) -> AlignConfig,
 ) -> Result<()> {
@@ -596,9 +603,9 @@ fn run_embed_index(
             let embedder = Embedder::load(model)?;
             index.check_model(embedder.model_id())?;
             let cache = cache_dir(cache_arg, *no_cache);
-            let query = embed_with_cache(&embedder, video, step, cache.as_deref(), decode)?;
+            let query = embed_with_cache(&embedder, video, query_step, cache.as_deref(), decode)?;
             let matches = if align_args.align {
-                let needed = step.max(index.max_step());
+                let needed = query_step.max(index.max_step());
                 if align_args.offset_tolerance < needed {
                     eprintln!(
                         "Warnung: --offset-tolerance {} s ist kleiner als der Abtastabstand ({needed} s); \
