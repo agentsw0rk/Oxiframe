@@ -6,12 +6,13 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use oxiframe::align::{AlignConfig, Segment, align};
 use oxiframe::embed::{
-    DIMENSIONS, Embedder, FrameEmbedding, cached_embed_video, default_cache_dir, embed_video,
+    DIMENSIONS, Embedder, FrameEmbedding, cached_embed_video_with, default_cache_dir,
+    embed_video_with,
 };
 use oxiframe::embindex::{self, Dtype, EmbIndex, EmbIndexWriter};
-use oxiframe::hash::hash_video;
+use oxiframe::hash::hash_video_with;
 use oxiframe::index::{AlignedMatch, Index, IndexBuilder};
-use oxiframe::ingest::{RejectKind, Sampling, VideoRejected, reject_code};
+use oxiframe::ingest::{Decode, RejectKind, Sampling, VideoRejected, reject_code};
 use oxiframe::matching::{MatchConfig, compare, merge_similar};
 
 #[derive(Parser)]
@@ -35,8 +36,25 @@ struct Cli {
     #[arg(long, global = true)]
     merge_distance: Option<u32>,
 
+    /// Zahl der Threads beim Dekodieren (Standard: Zahl der Kerne, höchstens 8, bei Bildern über 1920x1080
+    /// höchstens 4). Filme laufen in parallelen Teilen; das Ergebnis ist für jede Zahl dasselbe (eval rechnet
+    /// immer einkernig je Clip und hasht die Clips selbst parallel)
+    #[arg(long, global = true, env = "OXIFRAME_THREADS", value_parser = parse_threads)]
+    threads: Option<usize>,
+
     #[command(subcommand)]
     command: Command,
+}
+
+/// Prüft `--threads` / `OXIFRAME_THREADS`: eine ganze Zahl von mindestens 1.
+fn parse_threads(text: &str) -> Result<usize, String> {
+    match text.trim().parse::<usize>() {
+        Ok(0) => Err("mindestens 1 Thread nötig".to_owned()),
+        Ok(n) => Ok(n),
+        Err(_) => Err(format!(
+            "`{text}` ist keine ganze Zahl (erwartet: 1 oder mehr)"
+        )),
+    }
 }
 
 #[derive(Subcommand)]
@@ -275,12 +293,13 @@ fn run() -> Result<()> {
         seconds_per_hash: cli.seconds_per_hash,
         downsample: cli.downsample.map(|n| (n, n)),
     };
+    let decode = Decode::auto(cli.threads);
     let query_sampling = Sampling {
         seconds_per_hash: cli.query_seconds_per_hash.unwrap_or(cli.seconds_per_hash),
         ..sampling
     };
     let hash_with = |video: &PathBuf, sampling: Sampling| -> Result<_> {
-        let mut frames = hash_video(video, sampling)?;
+        let mut frames = hash_video_with(video, sampling, decode)?;
         if let Some(d) = cli.merge_distance {
             frames = merge_similar(&frames, d);
         }
@@ -333,12 +352,12 @@ fn run() -> Result<()> {
             align: align_args,
         } => {
             use oxiframe::align::align_pairs;
-            use oxiframe::embed::{Embedder, compare_embeddings, embed_video};
+            use oxiframe::embed::{Embedder, compare_embeddings};
             let embedder = Embedder::load(model)?;
             let step = cli.seconds_per_hash;
             let (q, t) = (
-                embed_video(&embedder, query, step)?,
-                embed_video(&embedder, target, step)?,
+                embed_video_with(&embedder, query, step, decode)?,
+                embed_video_with(&embedder, target, step, decode)?,
             );
             let result = compare_embeddings(&q, &t, *threshold).context("keine Frames gefunden")?;
             println!("Query in Target: {:.1} %", result.query_in_target * 100.0);
@@ -443,7 +462,7 @@ fn run() -> Result<()> {
             })?;
         }
         Command::EmbedIndex(cmd) => {
-            run_embed_index(cmd, cli.seconds_per_hash, align_config)?;
+            run_embed_index(cmd, cli.seconds_per_hash, decode, align_config)?;
         }
     }
     Ok(())
@@ -473,10 +492,11 @@ fn embed_with_cache(
     video: &Path,
     step: f64,
     cache: Option<&Path>,
+    decode: Decode,
 ) -> Result<Vec<FrameEmbedding>> {
     match cache {
-        Some(dir) => cached_embed_video(embedder, video, step, dir),
-        None => embed_video(embedder, video, step),
+        Some(dir) => cached_embed_video_with(embedder, video, step, dir, decode),
+        None => embed_video_with(embedder, video, step, decode),
     }
 }
 
@@ -492,6 +512,7 @@ fn cache_dir(given: &Option<PathBuf>, no_cache: bool) -> Option<PathBuf> {
 fn run_embed_index(
     cmd: &EmbedIndexCommand,
     step: f64,
+    decode: Decode,
     align_config: impl Fn(&AlignArgs) -> AlignConfig,
 ) -> Result<()> {
     match cmd {
@@ -514,7 +535,7 @@ fn run_embed_index(
             let (mut skipped, mut frames_total, mut added) = (Skipped::default(), 0, 0);
             for (i, video) in videos.iter().enumerate() {
                 eprintln!("[{}/{}] {}", i + 1, videos.len(), video.display());
-                let result = embed_with_cache(&embedder, video, step, cache.as_deref())
+                let result = embed_with_cache(&embedder, video, step, cache.as_deref(), decode)
                     .and_then(|frames| writer.add_video(&video.to_string_lossy(), step, &frames));
                 match result {
                     Ok(n) => {
@@ -575,7 +596,7 @@ fn run_embed_index(
             let embedder = Embedder::load(model)?;
             index.check_model(embedder.model_id())?;
             let cache = cache_dir(cache_arg, *no_cache);
-            let query = embed_with_cache(&embedder, video, step, cache.as_deref())?;
+            let query = embed_with_cache(&embedder, video, step, cache.as_deref(), decode)?;
             let matches = if align_args.align {
                 let needed = step.max(index.max_step());
                 if align_args.offset_tolerance < needed {

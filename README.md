@@ -56,7 +56,7 @@ Das Modell wird mit `--model models/siglip` oder `OXIFRAME_MODEL_DIR=models/sigl
 | `embed-index build` / `merge` / `query` / `verify` | Embedding-Index bauen, zusammenführen, durchsuchen, prüfen | `oxiframe embed-index query x.emb clip.mp4 --model models/siglip` |
 | `eval` | Schwellen-Kalibrierung auf einem Korpus | `oxiframe eval --corpus testdata/corpus --pdq-index films.idx --out out` |
 
-Globale Optionen: `--seconds-per-hash <s>` (Standard 1, 0 = jeder Frame), `--query-seconds-per-hash <s>` (Abstand nur für die Anfrage, z. B. 0,2 bei einem 1-s-Index), `--downsample <N>`, `--merge-distance <d>`.
+Globale Optionen: `--seconds-per-hash <s>` (Standard 1, 0 = jeder Frame), `--query-seconds-per-hash <s>` (Abstand nur für die Anfrage, z. B. 0,2 bei einem 1-s-Index), `--downsample <N>`, `--merge-distance <d>`, `--threads <N>` (Threads beim Dekodieren, auch `OXIFRAME_THREADS`; Standard `min(Kerne, 8)`, bei Bildern über 1920×1080 höchstens 4; das Ergebnis ist für jede Zahl gleich).
 Alle Optionen zeigt `oxiframe --help` und `oxiframe <befehl> --help`.
 
 **Als WASM-Tool:** Der reine Kern (Hash-Vergleich, Index im Speicher, Alignment, Zusammenfassen, Embedding-Vergleich auf

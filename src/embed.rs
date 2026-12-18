@@ -9,6 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::ingest::Decode;
 use anyhow::{Context, Result, bail, ensure};
 use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
@@ -120,11 +121,21 @@ impl Embedder {
 
 const BATCH: usize = 16;
 
-/// Embeddings für ein Video, ein Frame alle `seconds_per_frame` Sekunden (0 = jeder Frame).
+/// Embeddings für ein Video, ein Frame alle `seconds_per_frame` Sekunden (0 = jeder Frame), einkernig dekodiert.
 pub fn embed_video(
     embedder: &Embedder,
     path: &Path,
     seconds_per_frame: f64,
+) -> Result<Vec<FrameEmbedding>> {
+    embed_video_with(embedder, path, seconds_per_frame, Decode::default())
+}
+
+/// Wie [`embed_video`] mit Angabe, wie dekodiert wird (parallele Teile liefern die Bilder in derselben Reihenfolge).
+pub fn embed_video_with(
+    embedder: &Embedder,
+    path: &Path,
+    seconds_per_frame: f64,
+    decode: Decode,
 ) -> Result<Vec<FrameEmbedding>> {
     let sampling = crate::ingest::Sampling {
         seconds_per_hash: seconds_per_frame,
@@ -142,7 +153,7 @@ pub fn embed_video(
     let times = crate::ingest::for_each_frame(
         path,
         sampling,
-        crate::ingest::Decode::default(),
+        decode,
         Some(&mut |frame: crate::ingest::Frame| {
             if error.is_some() {
                 return;
@@ -305,6 +316,17 @@ pub fn cached_embed_video(
     step: f64,
     cache_dir: &Path,
 ) -> Result<Vec<FrameEmbedding>> {
+    cached_embed_video_with(embedder, video, step, cache_dir, Decode::default())
+}
+
+/// Wie [`cached_embed_video`] mit Angabe, wie dekodiert wird.
+pub fn cached_embed_video_with(
+    embedder: &Embedder,
+    video: &Path,
+    step: f64,
+    cache_dir: &Path,
+    decode: Decode,
+) -> Result<Vec<FrameEmbedding>> {
     let file = cache_file(cache_dir, video, step, embedder.model_id())?;
     if let Ok((id, s, frames)) = load_embeddings(&file)
         && id == embedder.model_id()
@@ -312,7 +334,7 @@ pub fn cached_embed_video(
     {
         return Ok(frames);
     }
-    let frames = embed_video(embedder, video, step)?;
+    let frames = embed_video_with(embedder, video, step, decode)?;
     let saved = fs::create_dir_all(cache_dir)
         .map_err(anyhow::Error::from)
         .and_then(|()| save_embeddings(&file, embedder.model_id(), step, &frames));

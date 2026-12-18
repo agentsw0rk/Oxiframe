@@ -43,6 +43,7 @@ Globale Optionen:
 
 - `--seconds-per-hash <s>`: Standard 1, 0 = jeder Frame
 - `--downsample <N>`: auf N×N skalieren
+- `--threads <N>` (oder `OXIFRAME_THREADS=N`): Threads beim Dekodieren, Standard `min(Kerne, 8)`, bei Bildern über 1920×1080 höchstens 4; die Option hat Vorrang vor der Umgebungsvariable; das Ergebnis ist für jede Zahl dasselbe (siehe unten)
 - `--merge-distance <d>`: aufeinanderfolgende Frames mit höchstens `d` Bit Abstand zusammenfassen (Standard: aus)
 
 Das Modell für die Embeddings (`google/siglip-base-patch16-224`, Apache-2.0) wird einmalig geladen (ca. 813 MB, liegt nicht im Git):
@@ -58,6 +59,48 @@ OXIFRAME_MODEL_DIR=models/siglip cargo run --release -- embed-compare <query> <t
 # Tests mit Modell
 OXIFRAME_SIGLIP_DIR=models/siglip cargo test --release --test embed
 ```
+
+### Parallele Teile (`--threads`) und Messung
+
+`hash`, `compare`, `index build`, `index query` und die Embedding-Befehle dekodieren einen Film in `4 × Threads` Teilen
+(je Teil ab einem IDR) auf `Threads` Arbeitern und setzen sie nach Teilnummer zusammen. Das Ergebnis ist für jede Zahl
+byte-gleich zum einkernigen Lauf (Golden-Dateien mit 1, 2, 4 und 8 Threads in `tests/cli_threads.rs`). Filme unter 600
+Paketen laufen einkernig, ebenso ein Film mit nur einem IDR (nur ein nicht leerer Teil). Standard: `min(Kerne, 8)`,
+bei Bildern über 1920×1080 höchstens 4 (laut Container-Bildgröße, bei unbekannter Größe nicht begrenzt); `--threads N`
+oder `OXIFRAME_THREADS=N` setzen die Zahl ausdrücklich (die Option hat Vorrang, 0 oder Ungültiges ist ein Aufruffehler,
+Exit-Code 2). `eval` rechnet je Clip einkernig und hasht die Clips selbst parallel (`-j`).
+Scheitert ein Teil (Ablehnung wie `pts_poc_mismatch`, Fehler, Panik), werden alle Teile verworfen und ein einkerniger
+Voll-Lauf entscheidet; Lesefehler (`io:`) werden nicht wiederholt. Mit `OXIFRAME_VERBOSE=1` meldet die CLI auf stderr
+Threads und Teile bzw. den Rückfall. Bei Bildern für die Einbettung gibt der Hauptthread sie in Teil-Reihenfolge weiter;
+nach einem Rückfall liefert der Voll-Lauf nur die noch nicht gelieferten Bilder und prüft die schon gelieferten gegen
+Prüfsummen (Abweichung: `decode:parts_mismatch`).
+
+Messung (`--seconds-per-hash 1 hash`, ein Lauf je Zeile, Rechner mit 6 Kernen, Release-Build, `/usr/bin/time`; Wanduhr in s,
+CPU = user+sys in s, RSS in MiB). Alle Ausgaben sind per `cmp` gleich der von `oxiframe-ffmpeg-ref` (ffmpeg-CLI).
+
+| Clip | Lauf | Wanduhr | CPU | RSS |
+|---|---|---|---|---|
+| `tears60.mov` | `--threads 1` | 17,7 | 17,7 | 39 |
+| | `--threads 2` | 4,7 | 9,1 | 56 |
+| | `--threads 4` | 2,5 | 9,4 | 91 |
+| | `--threads 6` (Standard hier) | 1,9 | 9,9 | 126 |
+| | ffmpeg-Referenz | 2,1 | 9,8 | 86 |
+| `bbb30.mp4` | `--threads 1` | 18,0 | 17,9 | 112 |
+| | `--threads 2` | 5,8 | 11,1 | 226 |
+| | `--threads 4` | 4,2 | 11,7 | 405 |
+| | `--threads 6` (Standard hier) | 3,5 | 12,6 | 606 |
+| | ffmpeg-Referenz | 3,1 | 11,2 | 148 |
+| `hevc720.mp4` (HEVC 720p, 20 s, GOP 48) | `--threads 1` | 3,2 | 3,1 | 33 |
+| | `--threads 4` | 1,1 | 3,9 | 118 |
+| | `--threads 6` | 1,1 | 5,1 | 158 |
+| | ffmpeg-Referenz | 1,0 | 3,8 | |
+
+Die CPU-Zeit sinkt gegenüber einkernig, weil die Teile im Modus `SkipNonRef` laufen (nicht gewählte Nicht-Referenzbilder
+werden nicht dekodiert). Bei HEVC steigt die CPU-Zeit mit der Teilezahl (3,1 s bei einem Thread, 3,9 s bei 4, 5,1 s bei 6),
+vermutlich weil jeder Teil den Strom mit `hevc::scan` neu liest (Ursache nicht einzeln gemessen); auf diesem kurzen Clip bleibt es unter dem Gewinn der Wanduhr,
+bei langen 4K-HEVC-Filmen ist es nicht gemessen. Der Speicher wächst etwa mit der Threadzahl (bei `bbb30.mp4` rund
+100 MiB je Thread). Gemessen wurde jeweils ein Lauf auf einem Rechner (Streuung nicht bestimmt); `hevc720.mp4` wurde mit
+x265 aus `bbb30.mp4` erzeugt und liegt nicht im Repository; 4K-Filme, PS/TS-Dateien und lange Filme sind nicht gemessen.
 
 ## 2. Bit-Kompatibilität mit Meta (vPDQ)
 
