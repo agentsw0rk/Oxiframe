@@ -16,7 +16,7 @@ Wie wende ich es an? Vollständige Referenz: [docs/anwenden.md](docs/anwenden.md
 3. Optional, nur für Embeddings: das Modell SigLIP (`google/siglip-base-patch16-224`, Apache-2.0, ca. 813 MB) laden:
 
 ```sh
-mkdir -p models/siglip && curl -L -o models/siglip/model.safetensors https://huggingface.co/google/siglip-base-patch16-224/resolve/main/model.safetensors
+scripts/fetch-model.sh   # lädt config.json und model.safetensors nach models/siglip und prüft die SHA-256-Summen
 ```
 
 Das Modell wird mit `--model models/siglip` oder `OXIFRAME_MODEL_DIR=models/siglip` angegeben.

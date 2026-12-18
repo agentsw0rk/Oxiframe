@@ -21,10 +21,10 @@ Bereich Anwenden, Karte: [docs/README.md](README.md). Dieses Dokument ist die Re
 1. Rust installieren (Edition 2024) und bauen: `cargo build --release`. Das Binary liegt in `target/release/oxiframe`.
 2. ffmpeg und ffprobe sind nicht nötig: `oxiframe` startet sie nie, auch nicht als Rückfall. Frames, Zeiten und Bildrate kommen aus der
    Rust-Kette `crates/oxiframe-video`. ffmpeg braucht nur, wer Testclips erzeugen oder die Referenztests laufen lassen will (Abschnitt 8).
-3. Nur für Embeddings: das Modell SigLIP (`google/siglip-base-patch16-224`, Apache-2.0, ca. 813 MB, liegt nicht im Git) laden:
+3. Nur für Embeddings: das Modell SigLIP (`google/siglip-base-patch16-224`, Apache-2.0, ca. 813 MB, liegt nicht im Git, `models/` ist in `.gitignore`) laden:
 
 ```sh
-mkdir -p models/siglip && curl -L -o models/siglip/model.safetensors https://huggingface.co/google/siglip-base-patch16-224/resolve/main/model.safetensors
+scripts/fetch-model.sh   # lädt config.json und model.safetensors nach models/siglip und prüft die SHA-256-Summen
 ```
 
 Das Modell wird mit `--model models/siglip` oder `OXIFRAME_MODEL_DIR=models/siglip` angegeben.
