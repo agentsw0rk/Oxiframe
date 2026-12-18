@@ -17,6 +17,7 @@ Die Dokumentation ist nach vier Fragen gegliedert. Den Einstieg gibt die [README
 | [wasm-video.md](wasm-video.md) | Videokette `oxiframe-video` (Demuxer, Decoder, Skalierer, Zeiten) und ihr WASM-Modul: Vertrag, Bitgleichheit, Ablehnungsgründe, Messwerte, MXF, MPEG-2, PS/TS-Index, H.264-TS, HEVC |
 | [wasm-kern.md](wasm-kern.md) | Der WASM-Kern `oxiframe-core`/`oxiframe-wasm` nach ahornblatt Tool-ABI v1: JSON-Format, Messwerte, nötige Limits, `hash_frames` |
 | [kalibrierung.md](kalibrierung.md) | Messung der Schwellen auf einem Korpus aus vier Blender-Filmen (PDQ und Embeddings) |
+| [plan-video-embeddings.md](plan-video-embeddings.md) | Plan einer Machbarkeitsstudie: Video-Embeddings je Segment (X-CLIP u. a.) gegen SigLIP je Frame; noch nicht begonnen |
 
 ## Hintergrund (historisch, bleibt unverändert)
 
@@ -26,7 +27,6 @@ Diese Dokumente halten Studien und Pläne zum Zeitpunkt ihrer Entstehung fest. D
 |---|---|
 | [plan-ohne-ffmpeg.md](plan-ohne-ffmpeg.md) | Plan und Umsetzung der CLI ohne ffmpeg zur Laufzeit; Abschnitt 4 listet, was früher ging und jetzt abgelehnt wird |
 | [plan-weitere-formate.md](plan-weitere-formate.md) | Plan der Formatetappen 0 bis 6 für die Videokette |
-| [plan-video-embeddings.md](plan-video-embeddings.md) | Plan einer Machbarkeitsstudie: Video-Embeddings je Segment (X-CLIP u. a.) gegen SigLIP je Frame; noch nicht begonnen |
 | [studie-ffmpeg-rust.md](studie-ffmpeg-rust.md) | Studie: ffmpeg und Rust |
 | [studie-rust-decoder.md](studie-rust-decoder.md) | Studie: Rust-Decoder |
 | [studie-rust-decoder-wasm.md](studie-rust-decoder-wasm.md) | Studie: Rust-Decoder in WASM |
