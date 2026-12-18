@@ -1,5 +1,7 @@
 # oxiframe als WASM-Kern (Stufe 1, 2 und 2b)
 
+Bereich Technik, Karte: [docs/README.md](README.md). Anwenden: [anwenden.md](anwenden.md), Nutzen: [nutzen.md](nutzen.md), Offen: [offen.md](offen.md).
+
 Ziel: die rechnenden Teile von oxiframe als WebAssembly-Tool für ahornblatt, in reinem Rust, ohne C und ohne
 Dekodieren. Stufe 1 arbeitet auf fertigen Hashes und Embeddings (die liefert die CLI, die Videokette `oxiframe-video` oder ein anderer Dienst);
 Eingabe und Ausgabe sind JSON.

@@ -1,5 +1,7 @@
 # Videokette in Rust und WASM (`oxiframe-video`)
 
+Bereich Technik, Karte: [docs/README.md](README.md). Anwenden: [anwenden.md](anwenden.md), Nutzen: [nutzen.md](nutzen.md), Offen: [offen.md](offen.md).
+
 Stand: auf `main`. Die Crates `crates/oxiframe-video` (Bibliothek und Programm `oxiframe-video`)
 und `crates/oxiframe-video-wasm` (WASM-Modul) hashen ein Video ohne ffmpeg. Das Ergebnis ist
 **Zeichen für Zeichen dieselbe JSON-Liste** wie die ffmpeg-Referenz `crates/oxiframe-ffmpeg-ref` (die frühere ffmpeg-CLI, `-cpuflags 0`).

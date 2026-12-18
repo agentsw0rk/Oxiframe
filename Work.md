@@ -2,6 +2,8 @@
 
 > Arbeitsdokument · Stand: Dezember 2026 · Arbeitstitel, Name noch offen
 
+> Die aktuelle Dokumentation ist nach Bereichen gegliedert (Anwenden, Nutzen, Technik, Offen): [docs/README.md](docs/README.md). Offene Punkte pflegt [docs/offen.md](docs/offen.md); die Roadmap unten ist der ursprüngliche Vorschlag.
+
 > **Umsetzungsstand Dekodierung:** Die ursprüngliche Annahme „ffmpeg als Unterprozess“ gilt nicht mehr. `oxiframe` startet zur Laufzeit kein ffmpeg/ffprobe; Frames kommen aus der eigenen Rust-Kette `crates/oxiframe-video` (siehe [README](README.md) und [docs/plan-ohne-ffmpeg.md](docs/plan-ohne-ffmpeg.md)). ffmpeg bleibt Test- und Entwicklungswerkzeug. Die folgenden Abschnitte 4 bis 6 und 10 beschreiben das Konzept so, wie es ursprünglich gedacht war.
 
 ---

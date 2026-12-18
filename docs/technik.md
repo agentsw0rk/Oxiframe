@@ -1,5 +1,7 @@
 # oxiframe: Technik und Messwerte
 
+Bereich Technik, Karte: [docs/README.md](README.md). Anwenden: [anwenden.md](anwenden.md), Nutzen: [nutzen.md](nutzen.md), Offen: [offen.md](offen.md).
+
 Alle Details zu Aufbau, Formaten, Messwerten und Grenzen. Den Überblick und die Installation gibt die [README](../README.md),
 Konzept und Roadmap stehen in [Work.md](../Work.md).
 

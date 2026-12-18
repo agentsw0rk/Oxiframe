@@ -36,6 +36,16 @@ nav ul{list-style:none;margin:0;padding:8px 16px;display:flex;gap:6px;overflow-x
 nav a{display:block;white-space:nowrap;padding:6px 10px;border-radius:8px;color:var(--text);text-decoration:none;font-size:14px;border:1px solid transparent}
 nav a:hover{background:var(--surface2)}
 nav a[aria-current="true"]{border-color:var(--teal);color:var(--teal-text);font-weight:600}
+nav a.ar{font-weight:700;background:var(--surface2);border-color:var(--line)}
+nav li.sep{align-self:center;color:var(--muted);padding:0 2px}
+.areas{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:10px;margin-top:14px}
+.areas a{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border:1px solid var(--line);border-left:4px solid var(--teal);border-radius:10px;background:var(--surface);color:var(--text);text-decoration:none}
+.areas a:hover{background:var(--surface2)}
+.areas b{color:var(--teal-text);font-size:17px}
+.areas span{font-size:14px;color:var(--muted)}
+.area{margin:30px 0 -6px;padding:12px 16px;border-left:6px solid var(--teal);background:var(--surface2);border-radius:0 12px 12px 0}
+.area h2{margin:0 0 4px}
+.area p{margin:0}
 header,main{max-width:1040px;margin-inline:auto;padding-inline:16px}
 header{padding-top:28px}
 h1{font-size:clamp(28px,5vw,40px);line-height:1.15;margin:0 0 8px;text-wrap:balance}
@@ -130,8 +140,51 @@ footer{max-width:1040px;margin:0 auto;padding:8px 16px 40px;color:var(--muted);f
 <header>
   <h1>Oxiframe interaktiv erklärt</h1>
   <p class="lead">Oxiframe findet in Videos gleichen Inhalt, auch nach Re-Encode, Schnitt oder Kompilation, und sagt, an welcher Stelle er vorkommt. Alle Regler, Matrizen und Suchen auf dieser Seite rechnen im Browser mit den echten Hashes der Testvideos (je 20 s, ein Hash pro Sekunde).</p>
+  <div class="areas" role="group" aria-label="Vier Bereiche der Seite">
+    <a href="#b-anwenden"><b>Anwenden</b><span>Wie wende ich es an?</span></a>
+    <a href="#b-nutzen"><b>Nutzen</b><span>Wofür ist es gut?</span></a>
+    <a href="#b-technik"><b>Technik</b><span>Welche technischen Dinge gibt es?</span></a>
+    <a href="#b-offen"><b>Offen</b><span>Was ist noch offen?</span></a>
+  </div>
 </header>
 <main>
+
+<div class="area" id="b-anwenden" role="group" aria-labelledby="h-b-anwenden"><span class="num">Bereich 1</span><h2 id="h-b-anwenden">Anwenden: Wie wende ich es an?</h2><p>Installation ohne ffmpeg, die wichtigsten Befehle, was bei nicht unterstützten Formaten passiert und die neun Befehle zum Kopieren.</p></div>
+
+<section id="benutzen" aria-labelledby="h-benutzen">
+  <span class="num">A1 · So benutzt du es</span>
+  <h2 id="h-benutzen">So benutzt du es</h2>
+  <ul class="l">
+    <li><b>Bauen, ohne ffmpeg:</b> Rust (Edition 2024) installieren und <code>cargo build --release</code> ausführen; das Binary liegt in <code>target/release/oxiframe</code>. <code>oxiframe</code> dekodiert selbst (reine Rust-Kette <code>oxiframe-video</code>) und ruft weder <code>ffmpeg</code> noch <code>ffprobe</code> auf. Nur für Embeddings braucht man zusätzlich das SigLIP-Modell (ca. 813 MB, <code>--model models/siglip</code>).</li>
+    <li><b>Zwei Videos vergleichen:</b> <code>oxiframe compare orig.mp4 clip.mp4 --align</code> sagt, ob der Inhalt gleich ist und an welcher Stelle (Versatz, Frames, Dichte).</li>
+    <li><b>Viele Videos durchsuchen:</b> <code>oxiframe index build videos.idx *.mp4</code> baut einen Index, <code>oxiframe index query videos.idx clip.mp4 --align</code> sucht darin. <code>oxiframe index verify</code> prüft die ganze Indexdatei.</li>
+    <li><b>Nur die Hashes:</b> <code>oxiframe hash video.mp4</code> gibt die PDQ-Hashes als JSON aus.</li>
+    <li><b>Threads:</b> <code>--threads N</code> oder <code>OXIFRAME_THREADS</code>. Standard ist die Zahl der Kerne, höchstens 8, bei Bildern über 1920×1080 höchstens 4. Das Ergebnis ist für jede Zahl dasselbe.</li>
+    <li><b>Nicht unterstützte Formate:</b> Was die Kette nicht bitgleich nachbauen kann, wird abgelehnt statt angenähert: Meldung <code>unsupported:&lt;grund&gt;</code> und <b>Exit-Code 3</b>. Sonstige Fehler enden mit Exit-Code 1, Aufruffehler mit 2. <code>index build</code> überspringt eine solche Datei und fasst am Ende je Grund zusammen. Angenommen werden MP4/MOV, MKV, MXF OP1a, MPEG-PS/VOB und TS/M2TS mit H.264, MPEG-2 und HEVC (Main/Main10, 4:2:0; HEVC nur in MP4 und MKV).</li>
+  </ul>
+  <p class="see"><b>Was siehst du hier?</b> Die Kernbefehle stehen im nächsten Abschnitt zum Kopieren. Was abgelehnt wird, steht im Bereich <a href="#b-offen">Offen</a>; die vollständige Liste steht in <a href="../offen.md">docs/offen.md</a>.</p>
+</section>
+
+<section id="befehle" aria-labelledby="selbst">
+  <span class="num">A2 · Befehle</span>
+  <h2 id="selbst">Selbst ausprobieren</h2>
+  <div id="cmds" style="display:flex;flex-direction:column;gap:8px"></div>
+  <p class="see"><b>Was siehst du hier?</b> Neun Befehle decken Vergleich, Index, Suche (auch mit dichter Anfrage), Embeddings, Embedding-Index, Merge, Kalibrierung und Tests ab. Die Kopierfläche markiert den Text, falls der Browser das Kopieren blockiert.</p>
+</section>
+
+<div class="area" id="b-nutzen" role="group" aria-labelledby="h-b-nutzen"><span class="num">Bereich 2</span><h2 id="h-b-nutzen">Nutzen: Wofür ist es gut?</h2><p>Welche Aufgaben Oxiframe löst, wo es stärker ist als andere Verfahren, was die Kalibrierung auf echten Filmen zeigt und was heute nicht klappt. Die Abschnittsnummern bleiben die der Querverweise im Text.</p></div>
+
+<section id="nutzen" aria-labelledby="h-nutzen">
+  <span class="num">N1 · Anwendungsfälle</span>
+  <h2 id="h-nutzen">Wofür ist das gut?</h2>
+  <ul class="l">
+    <li><b>Duplikate und Re-Encodes finden:</b> PDQ erkennt dasselbe Video nach neuem Encode, anderer Auflösung oder Bitrate (Abschnitte 2 bis 4). <b>Grenze:</b> Die Schwellen sind auf 4 Blender-Filmen kalibriert, ihre Stabilität ist nicht belegt (Abschnitt 9); Handy-Videos, Streams und Screenrecordings sind nicht gemessen.</li>
+    <li><b>Einen Ausschnitt im Original lokalisieren:</b> Mit <code>--align</code> sagt Oxiframe, wo im Original ein Clip liegt, samt Versatz und Tempo (Abschnitte 5 und 6). <b>Grenze:</b> Wiederholungen unter 6 Frames werden nicht gemeldet, kurze Geraden mit Tempo ≠ 1 bleiben bei Tempo 1 (Abschnitt 14).</li>
+    <li><b>Index für viele Videos:</b> Ein Binärindex (Multi-Index-Hashing) beantwortet Anfragen, ohne alles zu vergleichen; der Embedding-Index ist als eigene Datei umgesetzt (Abschnitte 4 und 8). <b>Grenze:</b> Der Scan des Embedding-Index ist linear; ein Bestandsscan über einen echten Filmordner ist nicht gemacht.</li>
+    <li><b>Crop und Spiegelung:</b> SigLIP-Embeddings finden auch beschnittene oder gespiegelte Kopien, die PDQ nicht mehr sicher trennt (Abschnitte 7, 8 und 13). <b>Grenze:</b> Embedden kostet etwa 0,45 s je Frame auf der CPU und braucht das Modell; Audio fehlt.</li>
+  </ul>
+  <p class="see"><b>Was siehst du hier?</b> Jeder Anwendungsfall nennt gleich seine Grenze. Die Zahlen dazu stehen in den verlinkten Abschnitten.</p>
+</section>
 
 <section id="einstieg" aria-labelledby="h-einstieg">
   <span class="num">1 · Einstieg</span>
@@ -141,6 +194,89 @@ footer{max-width:1040px;margin:0 auto;padding:8px 16px 40px;color:var(--muted);f
   <div id="stepbody" role="tabpanel" aria-live="polite" tabindex="0"></div>
   <p class="see"><b>Was siehst du hier?</b> <span id="see1"></span></p>
 </section>
+
+<section id="vergleich" aria-labelledby="h-vgl">
+  <span class="num">13 · PDQ gegen SigLIP</span>
+  <h2 id="h-vgl">Zwei Werkzeuge, zwei Stärken</h2>
+  <p>Beide Verfahren wurden auf dieselben Frames angewendet. Die Tabelle zeigt, je Variante gegen das Original (gleiche Sekunde, 20 Frames), die echten Werte.</p>
+  <div class="scroll"><table id="vt"></table></div>
+  <div class="grid2">
+    <div class="card"><h3>PDQ</h3><ul class="l"><li>Schnell, kleiner Index (256 Bit je Frame).</li><li>Stark bei Re-Encode, Skalierung, Kompression.</li><li>Schwach bei Crop und Spiegelung (Distanz um 128, wie bei Fremdmaterial).</li></ul></div>
+    <div class="card"><h3>SigLIP</h3><ul class="l"><li>Etwa 0,45 s pro Frame auf der CPU.</li><li>Hohe Ähnlichkeit auch bei Crop und Spiegelung (Messwerte in der Tabelle).</li><li>Zoom-Videos sind selbstähnlich, Schwelle schwer zu wählen. Zählt je Anfrage-Frame nur der beste Zielframe, gibt der Zoom gegen sich selbst (Schwelle 0,90) 1 sauberes Segment statt 364 von 380 mehrdeutigen Paaren.</li></ul></div>
+  </div>
+  <p class="see"><b>Was siehst du hier?</b> PDQ trennt Fremdmaterial eindeutig und erkennt Re-Encodes sauber. Die Spiegelung liegt in PDQ bei über 100, in SigLIP bei hoher Ähnlichkeit.</p>
+</section>
+
+<section id="kalib" aria-labelledby="h-kal">
+  <span class="num">9 · Schwellen kalibriert</span>
+  <h2 id="h-kal">Schwellen kalibriert – auf 4 echten Filmen</h2>
+  <p>Bisher waren Schwellen wie „Hamming ≤ 31“ und „Kosinus ≥ 0,90“ gesetzt, nicht gemessen. Jetzt hat Oxiframe einen Eval-Lauf (<code>oxiframe eval</code>), der sie an einem Korpus prüft.</p>
+  <ul class="l">
+    <li><b>Filme:</b> vier CC-BY-Filme von Blender: Tears of Steel (Realfilm mit VFX), Elephants Dream, Big Buck Bunny und Sintel.</li>
+    <li><b>Korpus:</b> 1 206 Clips (1 152 positive, 54 negative), 18 Veränderungsarten je Basis-Clip: copy, crf23/28/35, scale50, res360, crop10/20, pad43, hflip, eq, logo, noise, pal (Tempo 1,0427), fps15 und drei Kombinationen (combo_a/b/c).</li>
+    <li><b>Negative:</b> Clips aus den drei fremden Filmen, aus nicht überlappenden Stellen desselben Films (<i>samefilm</i>) und synthetische (Schwarz, Fade, Testbild, Fläche, Standbild).</li>
+    <li><b>Kennzahlen:</b> TPR = Anteil der Frames, die ihre richtige Stelle im Film (±0,5 s) finden. FPR cross = Anteil der Frames, die einen Treffer in einem <i>fremden</i> Film haben. In eckigen Klammern steht das 95-%-Wilson-Intervall.</li>
+  </ul>
+  <h3 style="margin-top:6px">Schwellenregler mit den echten Messwerten</h3>
+  <p>Die Werte stammen aus den CSV-Dateien des Eval-Laufs (Qualitätsstufe 50). PDQ: Index mit <b>jedem</b> Frame, Anfrage mit 1 s Abstand, 19 591 Frames. Embeddings: Teilmenge mit 294 Clips, 3 961 Frames.</p>
+  <div class="row">
+    <fieldset><legend>Verfahren</legend><div class="seg" id="km"></div></fieldset>
+    <div class="col"><label for="kt" id="ktl">Schwelle (Hamming-Distanz höchstens)</label><input id="kt" type="range" min="0" max="80" step="1" value="31"><output id="kto" for="kt">31</output></div>
+  </div>
+  <fieldset><legend>Veränderungsart</legend><div class="seg" id="kc"></div></fieldset>
+  <div class="grid2" aria-live="polite">
+    <div class="card"><h3>TPR der gewählten Art</h3><div class="big" id="ktpr"></div><div class="meter" id="ktm"></div><div class="note" id="ktn"></div></div>
+    <div class="card"><h3>FPR cross (alle Arten zusammen)</h3><div class="big" id="kfpr"></div><div class="note" id="kfn"></div></div>
+  </div>
+  <p id="kmsg" aria-live="polite"></p>
+  <div class="scroll"><table id="kall"></table></div>
+  <p class="see"><b>Was siehst du hier?</b> <span id="ksee"></span></p>
+  <h3 style="margin-top:6px">Kernzahlen</h3>
+  <div class="scroll"><table><thead><tr><th>Frage</th><th>Messwert</th></tr></thead><tbody>
+    <tr><td>PDQ mit jedem Frame im Index, d ≤ 31</td><td>Frame-TPR 0,633; FPR cross 0 (obere Wilson-Grenze 2e-4)</td></tr>
+    <tr><td>PDQ, Kopien (copy, crf23, crf28)</td><td>96–98 % der Frames schon bei Distanz ≤ 10, alle bei ≤ 25</td></tr>
+    <tr><td>PDQ, Re-Encode, Skalierung, Tempo, Helligkeit, Rauschen, FPS bei d ≤ 31</td><td>Frame-TPR 0,98–1,00; nicht erkennbar: hflip, crop, pad (0 bis 0,012)</td></tr>
+    <tr><td>Embeddings f32, Schwelle 0,90 (heutiger Standard)</td><td>TPR 0,789; FPR cross 1,8e-3 (obere Grenze 3,6e-3), verfehlt das Ziel 1e-3 knapp</td></tr>
+    <tr><td>Embeddings f32, Schwelle 0,905</td><td>TPR 0,766; FPR cross 5,0e-4: erfüllt das Ziel 1e-3</td></tr>
+    <tr><td>Embeddings, Clip-Ebene, 0,90 und <code>min_share</code> 0,1</td><td>Recall 0,975</td></tr>
+    <tr><td>Embeddings i8 gegen f32</td><td>praktisch gleich (größte Abweichung TPR 0,0038, FPR 0,0027), i8 sucht rund 13-mal schneller (0,2 gegen 2,7 s) und braucht ein Viertel des Platzes; i8 bleibt Standard</td></tr>
+    <tr><td>Zusammenfassen gleicher Frames (Merge-Distanz)</td><td>bringt nichts: Alignment-Recall sinkt von 0,595 auf 0,570 (d = 16); bleibt aus</td></tr>
+    <tr><td>Ähnliche Szenen desselben Films (<i>samefilm</i>), 0,90 und 0,1</td><td>14,6 % Fehlalarm: Embeddings erkennen „gleicher Film, ähnliche Szene“, nicht nur Kopien</td></tr>
+    <tr><td>Alignment, <code>max_gap</code> von 3 auf 5 s</td><td>Recall 0,5946 → 0,6285; 0 falsche Segmente auf 3 480 Negativen</td></tr>
+  </tbody></table></div>
+  <p class="warn"><b>Ehrlich gesagt:</b> Die Stabilitätsbedingungen sind <b>nicht erfüllt</b>. Lässt man je einen Film weg (Leave-one-film-out), verschiebt sich die empfohlene PDQ-Schwelle auf Clip-Ebene um bis zu 4 Bit (Bedingung: höchstens 2) und die Embedding-Schwelle um 0,015 (Bedingung: höchstens 0,01). Deshalb bleiben die Standardwerte, <b>geändert wurde nur <span class="mono">max_gap</span> von 3 auf 5 s</b>. Dazu: nur 4 Filme, 3 davon animiert, nur Kinomaterial (keine Handy-Videos, Streams oder mehrfach neu kodiertes Material). Die Frames eines Clips sind nicht unabhängig, die Wilson-Intervalle sind daher eher zu eng. Dass bei d ≤ 31 kein Fremdtreffer auftritt, heißt „kein Gegenbeispiel in 19 591 Frames“, nicht „Rate null“.</p>
+  <p class="fn" id="fnkal"><b>Quelle:</b> <code>testdata/corpus/eval-gap5/roc_pdq.csv</code> (identisch mit <code>eval-allframes/d-aus/roc_pdq.csv</code>; PDQ, Zeilen mit Qualität 50, Gesamt und 18 Arten, d = 0 bis 80), <code>testdata/corpus/eval/emb/roc_emb_f32.csv</code> und <code>roc_emb_i8.csv</code> (Schwellen 0,800 bis 0,995 in Schritten von 0,005, Gesamt und 10 Arten). Auf 3 Nachkommastellen gerundet (FPR und Intervalle wie in der Datei). Wilson-Intervalle und FPR same liegen nur für „Gesamt“ vor. Interpretation: <code>docs/kalibrierung.md</code> (Abschnitte 3, 6, 9, 10).</p>
+</section>
+
+<section id="grenzen" aria-labelledby="h-gr">
+  <span class="num">14 · Stand und Grenzen</span>
+  <h2 id="h-gr">Was heute nicht klappt</h2>
+  <ul class="l">
+    <li><b>Mehrfach vorkommende Stelle, Grenzen:</b> Wiederholungen unter 6 Frames werden nicht gemeldet. Kopien mit überlappenden Zielbereichen (Schleifen kürzer als die Stelle) bleiben ein Segment.</li>
+    <li><b>Scheintempo bei Schatten:</b> Ein Schatten bei +3 s über die ganze Länge zerfällt in 6 Segmente mit Scheintempo 1,17.</li>
+    <li><b>Kurze Geraden mit Tempo ≠ 1:</b> Unter 6 Frames (oder bei zu wenig Vorsprung vor Steigung 1) bleibt es bei Tempo 1.</li>
+    <li><b>Stabilität der Schwellen nicht belegt:</b> Kalibriert wurde auf 4 Filmen (3 animiert, nur Kinomaterial). Beim Weglassen eines Films verschiebt sich die Empfehlung um bis zu 4 Bit (PDQ, Clip-Ebene) bzw. 0,015 (Embeddings), mehr als erlaubt. Deshalb blieben die Standardwerte, nur <span class="mono">max_gap</span> wurde auf 5 s gesetzt (Abschnitt 9).</li>
+    <li><b>Offen bei der Abtastung:</b> Der Embedding-Abstand der Anfrage wurde nicht gemessen (Embeddings immer 1 s). Die Fehlalarm-Rate einer dichten PDQ-Anfrage gegen große Indizes ist nicht gemessen (Abschnitt 10).</li>
+    <li><b>Dekodieren in reinem Rust:</b> umgesetzt (Schritte 1 bis 6 in <code>docs/plan-ohne-ffmpeg.md</code>, Abschnitt 11): Auf main dekodiert <code>oxiframe</code> über die Rust-Kette <code>oxiframe-video</code>, ohne <code>ffmpeg</code> und <code>ffprobe</code>. Was sie nicht bitgleich nachbauen kann, lehnt die CLI mit <code>unsupported:&lt;grund&gt;</code> und Exit-Code 3 ab. Nicht mehr hashbar sind gegenüber der früheren ffmpeg-CLI unter anderem HEVC im Transportstrom, echte Mitschnitte mit Zeitsprüngen oder Paketfehlern, NTSC-Soft-Telecine, VC-1, AVI/MPEG-4, AV1/VP9, 4:4:4 und 12 Bit, rohe Elementarströme und MP4 mit unsicherer Bildrate (Liste: <code>docs/plan-ohne-ffmpeg.md</code>, Abschnitt 4). Wie viele Dateien eines echten Filmbestands das trifft, ist nicht untersucht (der Bestandsscan steht aus). Einkernig ist die Kette etwa 4-mal langsamer als ffmpeg, mit Threads etwa gleich schnell (Abschnitt 11).</li>
+    <li><span class="tag no">offen</span> <b>Schnelleres Dekodieren des Branches (2,05-fach weniger CPU-Zeit, gleiche Hashes):</b> auf dem Branch <code>rust-decoder</code> umgesetzt, nicht auf main und überholt, weil auf main inzwischen die Rust-Kette dekodiert (Abschnitt 11).</li>
+    <li><span class="tag no">offen</span> <b>WASM für ahornblatt:</b> auf main (Abschnitt 12). Gemessen nur mit <code>wasmtime</code> auf x86-64; Etappen 1 bis 5 sind gebaut und bitgleich geprüft (MXF/XDCAM HD422, MPEG-2 in MKV/PS/TS, 4:2:2, 10 Bit, interlaced, ungerade Größe, HEVC Main/Main10) und der gespeicherte Index für PS/TS auch; volle WASM-Läufe für Sintel und Big Buck Bunny, einen XDCAM-Lauf über 10 Minuten, zwei HEVC-Langläufe und 1,2-GB-Dateien mit Index sind gemessen, parallele Teile bis 4 Threads auch; mehr als 4 Threads fehlen; echte Rips, echte Sony/Avid-MXF, Dolby Vision und DVD/DVB-Mitschnitte sind nicht geprüft; die Anbindung in ahornblatt (Leseimporte, Limits, Parallelität, Ablage des Index) ist nicht umgesetzt; 4:4:4, andere Codecs und viele Sonderfälle werden mit benanntem Fehler abgelehnt.</li>
+    <li><b>Geschwindigkeit:</b> Die Parallelisierung der Embeddings und eine GPU-Variante stehen aus; das Embedden (0,45 s je Frame auf der CPU) bleibt der größte Posten.</li>
+    <li>Der Embedding-Index (Abschnitt 8) ist umgesetzt, sein Scan ist aber linear; Audio und Whisper fehlen, SigLIP läuft nur auf der CPU.</li>
+    <li>Getestet wurde mit synthetischen Videos (auf dieser Seite 20 s lange) und mit 4 Blender-Filmen (1 206 Clips). Das Verhalten bei Handy-Videos, Streams oder Screenrecordings ist nicht gemessen.</li>
+  </ul>
+  <h3 style="margin-top:6px">Gelöst</h3>
+  <ul class="l">
+    <li><span class="tag ok">gelöst</span> <b>Mehrfach vorkommende Stelle (F1):</b> Jede Kopie bekommt ein eigenes Segment statt nur eines für alle; Korpus unverändert (Recall 0,6285, 0 falsche Segmente auf 3 480 Negativen). Grenzen siehe oben.</li>
+    <li><span class="tag ok">gelöst</span> <b>Tempo ≠ 1:</b> PAL-Speedup per ffmpeg (115 s) ergibt 1 Segment mit Tempo ×1,043 statt 4 Segmenten.</li>
+    <li><span class="tag ok">gelöst</span> <b>Mehr als 100 Versätze:</b> 300 von 300 statt 100 von 300 gefunden.</li>
+    <li><span class="tag ok">gelöst</span> <b>Standbild-Blöcke:</b> Ein Block 1500×1500 neben 100 echten Segmenten stört nicht mehr (100 von 100 statt 0).</li>
+    <li><span class="tag ok">gelöst</span> <b>Rasterfehler der Auswertung:</b> Der 0,2-s-Index verfälschte die PDQ-Zahlen; mit jedem Frame im Index erreichen Kopien 96 bis 98 % bei Distanz ≤ 10 statt 52 % (Abschnitt 10).</li>
+    <li><span class="tag ok">gelöst</span> <b>Alignment-Lücken:</b> <span class="mono">max_gap</span> 5 s statt 3 s hebt den Recall von 0,5946 auf 0,6285, ohne falsche Segmente (3 480 Negative).</li>
+  </ul>
+  <p class="note">Bekannte Grenze der Gewichtung: In seltenen Fällen, etwa bei extremem Rauschen mit hunderten Partnern je Frame, können echte Segmente verschluckt werden.</p>
+</section>
+
+<div class="area" id="b-technik" role="group" aria-labelledby="h-b-technik"><span class="num">Bereich 3</span><h2 id="h-b-technik">Technik: Welche technischen Dinge gibt es?</h2><p>Hash, Index, Alignment, Zeitbasis, Embeddings, Abtastung und die Dekodierkette bis zum WASM-Modul, jeweils zum Ausprobieren.</p></div>
 
 <section id="pdq" aria-labelledby="h-pdq">
   <span class="num">2 · PDQ-Hash-Explorer</span>
@@ -378,47 +514,6 @@ footer{max-width:1040px;margin:0 auto;padding:8px 16px 40px;color:var(--muted);f
   <p class="see"><b>Was siehst du hier?</b> Bei 10 Mio. Frames sind es rechnerisch etwa 7,8 GB Index und etwa 31 GB Cache, aber etwa 52 CPU-Tage fürs Berechnen der Embeddings. Deshalb ist der Cache wichtiger als die Suche; er kostet fast vier Mal so viel Platz wie der int8-Index.</p>
 </section>
 
-<section id="kalib" aria-labelledby="h-kal">
-  <span class="num">9 · Schwellen kalibriert</span>
-  <h2 id="h-kal">Schwellen kalibriert – auf 4 echten Filmen</h2>
-  <p>Bisher waren Schwellen wie „Hamming ≤ 31“ und „Kosinus ≥ 0,90“ gesetzt, nicht gemessen. Jetzt hat Oxiframe einen Eval-Lauf (<code>oxiframe eval</code>), der sie an einem Korpus prüft.</p>
-  <ul class="l">
-    <li><b>Filme:</b> vier CC-BY-Filme von Blender: Tears of Steel (Realfilm mit VFX), Elephants Dream, Big Buck Bunny und Sintel.</li>
-    <li><b>Korpus:</b> 1 206 Clips (1 152 positive, 54 negative), 18 Veränderungsarten je Basis-Clip: copy, crf23/28/35, scale50, res360, crop10/20, pad43, hflip, eq, logo, noise, pal (Tempo 1,0427), fps15 und drei Kombinationen (combo_a/b/c).</li>
-    <li><b>Negative:</b> Clips aus den drei fremden Filmen, aus nicht überlappenden Stellen desselben Films (<i>samefilm</i>) und synthetische (Schwarz, Fade, Testbild, Fläche, Standbild).</li>
-    <li><b>Kennzahlen:</b> TPR = Anteil der Frames, die ihre richtige Stelle im Film (±0,5 s) finden. FPR cross = Anteil der Frames, die einen Treffer in einem <i>fremden</i> Film haben. In eckigen Klammern steht das 95-%-Wilson-Intervall.</li>
-  </ul>
-  <h3 style="margin-top:6px">Schwellenregler mit den echten Messwerten</h3>
-  <p>Die Werte stammen aus den CSV-Dateien des Eval-Laufs (Qualitätsstufe 50). PDQ: Index mit <b>jedem</b> Frame, Anfrage mit 1 s Abstand, 19 591 Frames. Embeddings: Teilmenge mit 294 Clips, 3 961 Frames.</p>
-  <div class="row">
-    <fieldset><legend>Verfahren</legend><div class="seg" id="km"></div></fieldset>
-    <div class="col"><label for="kt" id="ktl">Schwelle (Hamming-Distanz höchstens)</label><input id="kt" type="range" min="0" max="80" step="1" value="31"><output id="kto" for="kt">31</output></div>
-  </div>
-  <fieldset><legend>Veränderungsart</legend><div class="seg" id="kc"></div></fieldset>
-  <div class="grid2" aria-live="polite">
-    <div class="card"><h3>TPR der gewählten Art</h3><div class="big" id="ktpr"></div><div class="meter" id="ktm"></div><div class="note" id="ktn"></div></div>
-    <div class="card"><h3>FPR cross (alle Arten zusammen)</h3><div class="big" id="kfpr"></div><div class="note" id="kfn"></div></div>
-  </div>
-  <p id="kmsg" aria-live="polite"></p>
-  <div class="scroll"><table id="kall"></table></div>
-  <p class="see"><b>Was siehst du hier?</b> <span id="ksee"></span></p>
-  <h3 style="margin-top:6px">Kernzahlen</h3>
-  <div class="scroll"><table><thead><tr><th>Frage</th><th>Messwert</th></tr></thead><tbody>
-    <tr><td>PDQ mit jedem Frame im Index, d ≤ 31</td><td>Frame-TPR 0,633; FPR cross 0 (obere Wilson-Grenze 2e-4)</td></tr>
-    <tr><td>PDQ, Kopien (copy, crf23, crf28)</td><td>96–98 % der Frames schon bei Distanz ≤ 10, alle bei ≤ 25</td></tr>
-    <tr><td>PDQ, Re-Encode, Skalierung, Tempo, Helligkeit, Rauschen, FPS bei d ≤ 31</td><td>Frame-TPR 0,98–1,00; nicht erkennbar: hflip, crop, pad (0 bis 0,012)</td></tr>
-    <tr><td>Embeddings f32, Schwelle 0,90 (heutiger Standard)</td><td>TPR 0,789; FPR cross 1,8e-3 (obere Grenze 3,6e-3), verfehlt das Ziel 1e-3 knapp</td></tr>
-    <tr><td>Embeddings f32, Schwelle 0,905</td><td>TPR 0,766; FPR cross 5,0e-4: erfüllt das Ziel 1e-3</td></tr>
-    <tr><td>Embeddings, Clip-Ebene, 0,90 und <code>min_share</code> 0,1</td><td>Recall 0,975</td></tr>
-    <tr><td>Embeddings i8 gegen f32</td><td>praktisch gleich (größte Abweichung TPR 0,0038, FPR 0,0027), i8 sucht rund 13-mal schneller (0,2 gegen 2,7 s) und braucht ein Viertel des Platzes; i8 bleibt Standard</td></tr>
-    <tr><td>Zusammenfassen gleicher Frames (Merge-Distanz)</td><td>bringt nichts: Alignment-Recall sinkt von 0,595 auf 0,570 (d = 16); bleibt aus</td></tr>
-    <tr><td>Ähnliche Szenen desselben Films (<i>samefilm</i>), 0,90 und 0,1</td><td>14,6 % Fehlalarm: Embeddings erkennen „gleicher Film, ähnliche Szene“, nicht nur Kopien</td></tr>
-    <tr><td>Alignment, <code>max_gap</code> von 3 auf 5 s</td><td>Recall 0,5946 → 0,6285; 0 falsche Segmente auf 3 480 Negativen</td></tr>
-  </tbody></table></div>
-  <p class="warn"><b>Ehrlich gesagt:</b> Die Stabilitätsbedingungen sind <b>nicht erfüllt</b>. Lässt man je einen Film weg (Leave-one-film-out), verschiebt sich die empfohlene PDQ-Schwelle auf Clip-Ebene um bis zu 4 Bit (Bedingung: höchstens 2) und die Embedding-Schwelle um 0,015 (Bedingung: höchstens 0,01). Deshalb bleiben die Standardwerte, <b>geändert wurde nur <span class="mono">max_gap</span> von 3 auf 5 s</b>. Dazu: nur 4 Filme, 3 davon animiert, nur Kinomaterial (keine Handy-Videos, Streams oder mehrfach neu kodiertes Material). Die Frames eines Clips sind nicht unabhängig, die Wilson-Intervalle sind daher eher zu eng. Dass bei d ≤ 31 kein Fremdtreffer auftritt, heißt „kein Gegenbeispiel in 19 591 Frames“, nicht „Rate null“.</p>
-  <p class="fn" id="fnkal"><b>Quelle:</b> <code>testdata/corpus/eval-gap5/roc_pdq.csv</code> (identisch mit <code>eval-allframes/d-aus/roc_pdq.csv</code>; PDQ, Zeilen mit Qualität 50, Gesamt und 18 Arten, d = 0 bis 80), <code>testdata/corpus/eval/emb/roc_emb_f32.csv</code> und <code>roc_emb_i8.csv</code> (Schwellen 0,800 bis 0,995 in Schritten von 0,005, Gesamt und 10 Arten). Auf 3 Nachkommastellen gerundet (FPR und Intervalle wie in der Datei). Wilson-Intervalle und FPR same liegen nur für „Gesamt“ vor. Interpretation: <code>docs/kalibrierung.md</code> (Abschnitte 3, 6, 9, 10).</p>
-</section>
-
 <section id="abtast" aria-labelledby="h-abt">
   <span class="num">10 · Abtastabstand</span>
   <h2 id="h-abt">Der Abtastabstand von Index und Anfrage</h2>
@@ -574,48 +669,57 @@ footer{max-width:1040px;margin:0 auto;padding:8px 16px 40px;color:var(--muted);f
   <p class="fn"><b>Quelle:</b> <code>docs/wasm-kern.md</code> (Abschnitte 1, 2, 6, 7 und 9; Prüfung der Bitgleichheit), <code>docs/wasm-video.md</code> (Abschnitte 1, 3, 3a, 3b, 3c, 4 bis 6, 5a, 5b, 5c, 8, 9, 9a, 10, 10.3, 10.4, 11), <code>docs/plan-weitere-formate.md</code> (Abschnitt 13, Etappe 5 Stufe A und B), <code>docs/studie-rust-decoder-wasm.md</code>, <code>docs/studie-rust-decoder-wasm-simd.md</code> (Abschnitte 2, 5, 6, 10), <code>patches/PROVENANCE.md</code>. Gemessen: Fuel- und Zeitwerte der Tabellen und das Profil. Gemessen sind auch die Reiter „volle 1080p-Läufe“ (5b), „parallele Teile“ (5c), MXF/XDCAM (9, 9a), Etappe 2 und swscale (3b), HEVC (11, Plan), Index (10.3). Gerechnet: alles in den Reitern „Hochrechnung …“ und der Rechner für H.264, MPEG-2 und HEVC (jeweils aus den genannten Messungen; 1080p aus Abschnitt 5b, Wandzeit nach Kernen aus 5c mit angenommener Effizienz bei 8 und 16; sonst Faktoren: Länge 9,8 für 7 200 s gegen 734 s, Pixelfaktor 1,35 für 720p gegen 534 Zeilen, Streubereich 1,0 bis 1,5; Zeit nach CPU-Zeit je Fuel-Einheit der Messung).</p>
 </section>
 
-<section id="vergleich" aria-labelledby="h-vgl">
-  <span class="num">13 · PDQ gegen SigLIP</span>
-  <h2 id="h-vgl">Zwei Werkzeuge, zwei Stärken</h2>
-  <p>Beide Verfahren wurden auf dieselben Frames angewendet. Die Tabelle zeigt, je Variante gegen das Original (gleiche Sekunde, 20 Frames), die echten Werte.</p>
-  <div class="scroll"><table id="vt"></table></div>
-  <div class="grid2">
-    <div class="card"><h3>PDQ</h3><ul class="l"><li>Schnell, kleiner Index (256 Bit je Frame).</li><li>Stark bei Re-Encode, Skalierung, Kompression.</li><li>Schwach bei Crop und Spiegelung (Distanz um 128, wie bei Fremdmaterial).</li></ul></div>
-    <div class="card"><h3>SigLIP</h3><ul class="l"><li>Etwa 0,45 s pro Frame auf der CPU.</li><li>Hohe Ähnlichkeit auch bei Crop und Spiegelung (Messwerte in der Tabelle).</li><li>Zoom-Videos sind selbstähnlich, Schwelle schwer zu wählen. Zählt je Anfrage-Frame nur der beste Zielframe, gibt der Zoom gegen sich selbst (Schwelle 0,90) 1 sauberes Segment statt 364 von 380 mehrdeutigen Paaren.</li></ul></div>
-  </div>
-  <p class="see"><b>Was siehst du hier?</b> PDQ trennt Fremdmaterial eindeutig und erkennt Re-Encodes sauber. Die Spiegelung liegt in PDQ bei über 100, in SigLIP bei hoher Ähnlichkeit.</p>
+<div class="area" id="b-offen" role="group" aria-labelledby="h-b-offen"><span class="num">Bereich 4</span><h2 id="h-b-offen">Offen: Was ist noch offen?</h2><p>Eine ehrliche Liste dessen, was nicht gemacht, nicht gemessen oder abgelehnt ist. Quellen: <code>docs/plan-ohne-ffmpeg.md</code> (Abschnitte 4, 7, 9) und die Abschnitte dieser Seite.</p></div>
+
+<section id="offen" aria-labelledby="h-offen">
+  <span class="num">O1 · Offene Punkte</span>
+  <h2 id="h-offen">Was noch offen ist</h2>
+  <p>Ehrlich gesammelt, nach Themen. Das meiste stammt aus <code>docs/plan-ohne-ffmpeg.md</code> (Abschnitte 4, 7 und 9) und aus den Abschnitten 11 und 12 dieser Seite; die ausführliche Fassung entsteht in <a href="../offen.md">docs/offen.md</a>.</p>
+
+  <h3>Bestand</h3>
+  <ul class="l">
+    <li><span class="tag no">offen</span> <b>Bestandsscan nicht gemacht:</b> Es ist kein Filmordner bekannt, an dem man messen könnte. Wie viele Dateien eines echten Bestands abgelehnt würden, ist deshalb nicht untersucht; die Relevanz der Lücken ist eingeschätzt, nicht gemessen.</li>
+  </ul>
+
+  <h3>Formate, die früher mit ffmpeg gingen und jetzt abgelehnt werden</h3>
+  <ul class="l">
+    <li><span class="tag no">offen</span> HEVC im Transportstrom (TS/M2TS); HEVC läuft nur in MP4 und MKV.</li>
+    <li><span class="tag no">offen</span> Echte Mitschnitte mit Zeitsprüngen oder Paketfehlern; Decoderfehler brechen ab, statt wie bei ffmpeg verdeckt zu werden.</li>
+    <li><span class="tag no">offen</span> NTSC-DVD mit Soft-Telecine, VC-1, AVI/MPEG-4 (XviD/DivX), AV1 und VP9.</li>
+    <li><span class="tag no">offen</span> 4:4:4 und 9/12/14 Bit, rohe Elementarströme (<code>.h264</code>, <code>.hevc</code>) und MP4 mit unsicherer Bildrate (<code>frame_rate_unreliable</code>).</li>
+    <li>Alle diese Fälle enden mit <code>unsupported:&lt;grund&gt;</code> und Exit-Code 3, nie mit einer Näherung.</li>
+  </ul>
+
+  <h3>Tempo und Speicher</h3>
+  <ul class="l">
+    <li><span class="tag no">offen</span> Einkernig ist die Kette etwa 4-mal langsamer als ffmpeg, mit Threads etwa gleich schnell (Rechnung, nicht überall gemessen).</li>
+    <li><span class="tag no">offen</span> HEVC bleibt langsamer (Decoder gemessen 2,3- bis 2,9-mal langsamer als ffmpeg C, einkernig).</li>
+    <li><span class="tag no">offen</span> Der Speicher wächst je Thread, bei 1080p H.264 etwa 100 bis 120 MiB. 4K ist nicht gemessen.</li>
+  </ul>
+
+  <h3>WASM</h3>
+  <ul class="l">
+    <li><span class="tag no">offen</span> Der Skalierer (für <code>--downsample</code> und die Embedding-Bilder) ist im WASM-Modul nicht angeschlossen.</li>
+    <li><span class="tag no">offen</span> Embeddings laufen nicht in WASM.</li>
+    <li><span class="tag no">offen</span> Der Mehraufwand durch Fuel-Zählung ist nicht gemessen (Abschnitt 12).</li>
+    <li><span class="tag no">offen</span> Die Anbindung in ahornblatt (Leseimporte, Limits, Parallelität, Ablage des Index) ist nicht umgesetzt.</li>
+  </ul>
+
+  <h3>Belege</h3>
+  <ul class="l">
+    <li><span class="tag no">offen</span> Der Test gegen Metas 128×128-Referenzen (<code>tests/reference.rs</code>, braucht <code>THREATEXCHANGE_DIR</code>) ist mit der neuen Kette nie gelaufen.</li>
+    <li><span class="tag no">offen</span> Windows ist ungetestet. Die Schwellen sind nur auf 4 Filmen kalibriert, ihre Stabilität ist nicht belegt (Abschnitt 14).</li>
+  </ul>
+
+  <h3>Roadmap</h3>
+  <ul class="l">
+    <li><span class="tag no">offen</span> Abfrage der Fehlalarm-Rate (FPR) in Abhängigkeit von der Dichte bei dichter PDQ-Anfrage gegen große Indizes (Abschnitt 10).</li>
+    <li><span class="tag no">offen</span> Eigener Abtastabstand der Anfrage für Embeddings (heute immer 1 s).</li>
+    <li><span class="tag no">offen</span> Audio und Whisper; GPU-Variante und parallele Embeddings.</li>
+  </ul>
+  <p class="see"><b>Was siehst du hier?</b> Nichts davon ist versteckt: Wo die Kette etwas nicht bitgleich nachbauen kann, lehnt sie ab. Offen heißt hier nicht gemessen oder nicht gebaut, nicht „vermutlich in Ordnung“.</p>
 </section>
 
-<section id="grenzen" aria-labelledby="h-gr">
-  <span class="num">14 · Stand und Grenzen</span>
-  <h2 id="h-gr">Was heute nicht klappt</h2>
-  <ul class="l">
-    <li><b>Mehrfach vorkommende Stelle, Grenzen:</b> Wiederholungen unter 6 Frames werden nicht gemeldet. Kopien mit überlappenden Zielbereichen (Schleifen kürzer als die Stelle) bleiben ein Segment.</li>
-    <li><b>Scheintempo bei Schatten:</b> Ein Schatten bei +3 s über die ganze Länge zerfällt in 6 Segmente mit Scheintempo 1,17.</li>
-    <li><b>Kurze Geraden mit Tempo ≠ 1:</b> Unter 6 Frames (oder bei zu wenig Vorsprung vor Steigung 1) bleibt es bei Tempo 1.</li>
-    <li><b>Stabilität der Schwellen nicht belegt:</b> Kalibriert wurde auf 4 Filmen (3 animiert, nur Kinomaterial). Beim Weglassen eines Films verschiebt sich die Empfehlung um bis zu 4 Bit (PDQ, Clip-Ebene) bzw. 0,015 (Embeddings), mehr als erlaubt. Deshalb blieben die Standardwerte, nur <span class="mono">max_gap</span> wurde auf 5 s gesetzt (Abschnitt 9).</li>
-    <li><b>Offen bei der Abtastung:</b> Der Embedding-Abstand der Anfrage wurde nicht gemessen (Embeddings immer 1 s). Die Fehlalarm-Rate einer dichten PDQ-Anfrage gegen große Indizes ist nicht gemessen (Abschnitt 10).</li>
-    <li><b>Dekodieren in reinem Rust:</b> umgesetzt (Schritte 1 bis 6 in <code>docs/plan-ohne-ffmpeg.md</code>, Abschnitt 11): Auf main dekodiert <code>oxiframe</code> über die Rust-Kette <code>oxiframe-video</code>, ohne <code>ffmpeg</code> und <code>ffprobe</code>. Was sie nicht bitgleich nachbauen kann, lehnt die CLI mit <code>unsupported:&lt;grund&gt;</code> und Exit-Code 3 ab. Nicht mehr hashbar sind gegenüber der früheren ffmpeg-CLI unter anderem HEVC im Transportstrom, echte Mitschnitte mit Zeitsprüngen oder Paketfehlern, NTSC-Soft-Telecine, VC-1, AVI/MPEG-4, AV1/VP9, 4:4:4 und 12 Bit, rohe Elementarströme und MP4 mit unsicherer Bildrate (Liste: <code>docs/plan-ohne-ffmpeg.md</code>, Abschnitt 4). Wie viele Dateien eines echten Filmbestands das trifft, ist nicht untersucht (der Bestandsscan steht aus). Einkernig ist die Kette etwa 4-mal langsamer als ffmpeg, mit Threads etwa gleich schnell (Abschnitt 11).</li>
-    <li><span class="tag no">offen</span> <b>Schnelleres Dekodieren des Branches (2,05-fach weniger CPU-Zeit, gleiche Hashes):</b> auf dem Branch <code>rust-decoder</code> umgesetzt, nicht auf main und überholt, weil auf main inzwischen die Rust-Kette dekodiert (Abschnitt 11).</li>
-    <li><span class="tag no">offen</span> <b>WASM für ahornblatt:</b> auf main (Abschnitt 12). Gemessen nur mit <code>wasmtime</code> auf x86-64; Etappen 1 bis 5 sind gebaut und bitgleich geprüft (MXF/XDCAM HD422, MPEG-2 in MKV/PS/TS, 4:2:2, 10 Bit, interlaced, ungerade Größe, HEVC Main/Main10) und der gespeicherte Index für PS/TS auch; volle WASM-Läufe für Sintel und Big Buck Bunny, einen XDCAM-Lauf über 10 Minuten, zwei HEVC-Langläufe und 1,2-GB-Dateien mit Index sind gemessen, parallele Teile bis 4 Threads auch; mehr als 4 Threads fehlen; echte Rips, echte Sony/Avid-MXF, Dolby Vision und DVD/DVB-Mitschnitte sind nicht geprüft; die Anbindung in ahornblatt (Leseimporte, Limits, Parallelität, Ablage des Index) ist nicht umgesetzt; 4:4:4, andere Codecs und viele Sonderfälle werden mit benanntem Fehler abgelehnt.</li>
-    <li><b>Geschwindigkeit:</b> Die Parallelisierung der Embeddings und eine GPU-Variante stehen aus; das Embedden (0,45 s je Frame auf der CPU) bleibt der größte Posten.</li>
-    <li>Der Embedding-Index (Abschnitt 8) ist umgesetzt, sein Scan ist aber linear; Audio und Whisper fehlen, SigLIP läuft nur auf der CPU.</li>
-    <li>Getestet wurde mit synthetischen Videos (auf dieser Seite 20 s lange) und mit 4 Blender-Filmen (1 206 Clips). Das Verhalten bei Handy-Videos, Streams oder Screenrecordings ist nicht gemessen.</li>
-  </ul>
-  <h3 style="margin-top:6px">Gelöst</h3>
-  <ul class="l">
-    <li><span class="tag ok">gelöst</span> <b>Mehrfach vorkommende Stelle (F1):</b> Jede Kopie bekommt ein eigenes Segment statt nur eines für alle; Korpus unverändert (Recall 0,6285, 0 falsche Segmente auf 3 480 Negativen). Grenzen siehe oben.</li>
-    <li><span class="tag ok">gelöst</span> <b>Tempo ≠ 1:</b> PAL-Speedup per ffmpeg (115 s) ergibt 1 Segment mit Tempo ×1,043 statt 4 Segmenten.</li>
-    <li><span class="tag ok">gelöst</span> <b>Mehr als 100 Versätze:</b> 300 von 300 statt 100 von 300 gefunden.</li>
-    <li><span class="tag ok">gelöst</span> <b>Standbild-Blöcke:</b> Ein Block 1500×1500 neben 100 echten Segmenten stört nicht mehr (100 von 100 statt 0).</li>
-    <li><span class="tag ok">gelöst</span> <b>Rasterfehler der Auswertung:</b> Der 0,2-s-Index verfälschte die PDQ-Zahlen; mit jedem Frame im Index erreichen Kopien 96 bis 98 % bei Distanz ≤ 10 statt 52 % (Abschnitt 10).</li>
-    <li><span class="tag ok">gelöst</span> <b>Alignment-Lücken:</b> <span class="mono">max_gap</span> 5 s statt 3 s hebt den Recall von 0,5946 auf 0,6285, ohne falsche Segmente (3 480 Negative).</li>
-  </ul>
-  <p class="note">Bekannte Grenze der Gewichtung: In seltenen Fällen, etwa bei extremem Rauschen mit hunderten Partnern je Frame, können echte Segmente verschluckt werden.</p>
-  <h2 id="selbst" style="margin-top:12px">Selbst ausprobieren</h2>
-  <div id="cmds" style="display:flex;flex-direction:column;gap:8px"></div>
-  <p class="see"><b>Was siehst du hier?</b> Neun Befehle decken Vergleich, Index, Suche (auch mit dichter Anfrage), Embeddings, Embedding-Index, Merge, Kalibrierung und Tests ab. Die Kopierfläche markiert den Text, falls der Browser das Kopieren blockiert.</p>
-</section>
 </main>
 <footer>Datenquelle: PDQ-Hashes und SigLIP-Matrizen aus den Testvideos in testdata (Mandelbrot-Zoom, Game of Life), 1 Hash pro Sekunde; Abschnitte 9 und 10 aus den Kalibrier-CSVs und docs/kalibrierung.md (4 Blender-Filme), Abschnitt 11 aus docs/technik.md und docs/studie-ffmpeg-rust.md (Branch rust-decoder, nicht main), Abschnitt 12 aus docs/wasm-kern.md, docs/wasm-video.md, den beiden WASM-Studien, docs/plan-weitere-formate.md und patches/PROVENANCE.md (auf main). Seite ohne Netzwerkzugriff. Stand: Dezember 2026.</footer>
 
@@ -1322,9 +1426,15 @@ radio($('wm2'),[['voll','Voll'],['skip','Überspringen']],'wm2','skip',v=>{WCS.m
 radio($('wd2'),[['fork','mit SIMD-Fork'],['alt','ohne (Crate 0.6.1)']],'wd2','fork',v=>{WCS.d=v;renderWc()});
 $('wl').addEventListener('input',renderWc);$('wk').addEventListener('input',renderWc);
 /* ---------- Navigation ---------- */
-const SEC=[['einstieg','Einstieg'],['pdq','PDQ-Hash'],['matrix','Matrix'],['index','Index-Suche'],['alignment','Alignment'],['zeit','Zeitbasis'],['siglip','SigLIP'],['embindex','Embedding-Index'],['kalib','Schwellen'],['abtast','Abtastabstand'],['dekod','Dekodieren (Branch)'],['wasm','WASM'],['vergleich','PDQ vs. SigLIP'],['grenzen','Grenzen']];
-SEC.forEach(([id,t])=>{const li=document.createElement('li');li.innerHTML='<a href="#'+id+'">'+t+'</a>';$('nav').appendChild(li)});
-const io=new IntersectionObserver(es=>{es.forEach(e=>{if(e.isIntersecting)document.querySelectorAll('nav a').forEach(a=>a.setAttribute('aria-current',a.getAttribute('href')==='#'+e.target.id))})},{rootMargin:'-40% 0px -55% 0px'});
+const SEC=[['einstieg','Einstieg','nutzen'],['pdq','PDQ-Hash','technik'],['matrix','Matrix','technik'],['index','Index-Suche','technik'],['alignment','Alignment','technik'],['zeit','Zeitbasis','technik'],['siglip','SigLIP','technik'],['embindex','Embedding-Index','technik'],['kalib','Schwellen','nutzen'],['abtast','Abtastabstand','technik'],['dekod','Dekodieren (Branch)','technik'],['wasm','WASM','technik'],['vergleich','PDQ vs. SigLIP','nutzen'],['grenzen','Grenzen','nutzen'],['benutzen','So benutzt du es','anwenden'],['befehle','Befehle','anwenden'],['nutzen','Wofür gut','nutzen'],['offen','Offen','offen']];
+const AREAS=[['anwenden','Anwenden'],['nutzen','Nutzen'],['technik','Technik'],['offen','Offen']];
+const ORDER={benutzen:0,befehle:1,nutzen:2,einstieg:3,vergleich:4,kalib:5,grenzen:6,pdq:7,matrix:8,index:9,alignment:10,zeit:11,siglip:12,embindex:13,abtast:14,dekod:15,wasm:16,offen:17};
+AREAS.forEach(([a,t],k)=>{
+  const li=document.createElement('li');li.innerHTML='<a class="ar" href="#b-'+a+'">'+t+'</a>';$('nav').appendChild(li);
+  SEC.filter(s=>s[2]===a&&s[0]!=='offen').sort((x,y)=>ORDER[x[0]]-ORDER[y[0]]).forEach(([id,t2])=>{const l=document.createElement('li');l.innerHTML='<a href="#'+id+'">'+t2+'</a>';$('nav').appendChild(l)});
+  if(k<AREAS.length-1){const s=document.createElement('li');s.className='sep';s.setAttribute('aria-hidden','true');s.textContent='|';$('nav').appendChild(s)}
+});
+const io=new IntersectionObserver(es=>{es.forEach(e=>{if(e.isIntersecting){const ar=(SEC.find(s=>s[0]===e.target.id)||[])[2];document.querySelectorAll('nav a').forEach(a=>{const h=a.getAttribute('href');a.setAttribute('aria-current',h==='#'+e.target.id||(a.classList.contains('ar')&&h==='#b-'+ar))})}})},{rootMargin:'-40% 0px -55% 0px'});
 SEC.forEach(([id])=>io.observe($(id)));
 
 renderWst();renderWft();renderWp();renderWt();renderWc();renderStep();renderP();renderM();renderI();renderA();renderT();renderG();renderC();renderMg();renderR();renderK();renderAb();renderDek();renderW();

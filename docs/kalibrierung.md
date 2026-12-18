@@ -1,5 +1,7 @@
 # Kalibrierung der Schwellen (Messung auf Blender-Korpus)
 
+Bereich Technik, Karte: [docs/README.md](README.md). Anwenden: [anwenden.md](anwenden.md), Nutzen: [nutzen.md](nutzen.md), Offen: [offen.md](offen.md).
+
 Messung der Treffer-Schwellen von PDQ und Embeddings auf einem Korpus aus vier Blender-Filmen. Dieses Dokument
 beschreibt Methode, Korpus und Ergebnisse und gibt Empfehlungen. **Im Code wurde nichts geändert** (Defaults:
 `MatchConfig` 31/50, `AlignConfig`, CLI 0,90 / `min_share` 0,1); ob sie angepasst werden, entscheidet der Auftraggeber.
