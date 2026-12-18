@@ -2,6 +2,8 @@
 
 > Arbeitsdokument · Stand: Dezember 2026 · Arbeitstitel, Name noch offen
 
+> **Umsetzungsstand Dekodierung:** Die ursprüngliche Annahme „ffmpeg als Unterprozess“ gilt nicht mehr. `oxiframe` startet zur Laufzeit kein ffmpeg/ffprobe; Frames kommen aus der eigenen Rust-Kette `crates/oxiframe-video` (siehe [README](README.md) und [docs/plan-ohne-ffmpeg.md](docs/plan-ohne-ffmpeg.md)). ffmpeg bleibt Test- und Entwicklungswerkzeug. Die folgenden Abschnitte 4 bis 6 und 10 beschreiben das Konzept so, wie es ursprünglich gedacht war.
+
 ---
 
 ## 1. Ziel
@@ -80,6 +82,7 @@ Kernkomponente in **Rust**, aufbauend auf Metas vPDQ, erweitert um gelernte Embe
 1. **Video dekodieren**
    - Crate `ffmpeg-next` (Bindings an libav*), **oder**
    - `ffmpeg` als Unterprozess, Rohframes (RGB24 / Graustufen) per Pipe; Frame-Auswahl direkt mit Filter `fps=1`.
+   - **Umgesetzt (Stand heute):** weder noch; eigene Rust-Videokette `crates/oxiframe-video` (Demuxer und Decoder in Rust, bitgleich zur früheren ffmpeg-Kette, wo sie das Video annimmt).
 2. **PDQ pro Frame**
    - Vorhandene Crates: `pdqhash` (reine Rust-Implementierung, älter, 2022), `yume-pdq` (neuer, performance-orientiert, `no_std`, AVX2).
    - Alternativ eigener Port des C++-Codes.
@@ -135,7 +138,7 @@ Kernkomponente in **Rust**, aufbauend auf Metas vPDQ, erweitert um gelernte Embe
 
 ```
             ┌──────────────┐
- Video ───► │  Ingest      │  FFmpeg: Frames (fps=1), Audio, Szenenwechsel
+ Video ───► │  Ingest      │  Rust-Kette (früher FFmpeg): Frames (fps=1), Audio, Szenenwechsel
             └──────┬───────┘
                    ▼
             ┌──────────────┐
@@ -261,7 +264,7 @@ Videos desselben Ereignisses gruppieren und über den Ton synchronisieren → Me
 
 | Phase | Inhalt | Ergebnis |
 |---|---|---|
-| **0 – Setup** | Rust-Projekt, FFmpeg-Anbindung, Testdaten (Repo-Samples + eigene gelabelte Paare) | Lauffähiges Grundgerüst |
+| **0 – Setup** | Rust-Projekt, Dekodier-Anbindung (zuerst ffmpeg, inzwischen die Rust-Kette `oxiframe-video`), Testdaten (Repo-Samples + eigene gelabelte Paare) | Lauffähiges Grundgerüst |
 | **1 – vPDQ in Rust** | Dekodierung, PDQ pro Frame, vPDQ-Matching, Referenztests gegen Meta-Hashes | Kompatibler vPDQ-Port |
 | **2 – Index** | Binärindex für PDQ (FAISS-Binary oder Multi-Index-Hashing), Kandidatensuche | Skalierbare Duplikatsuche |
 | **3 – Alignment** | Ähnlichkeitsmatrix, Diagonal-Suche / DTW, Zeitversatz und Trefferlänge | Teiltreffer mit Zeitstempeln |
@@ -280,7 +283,7 @@ Videos desselben Ereignisses gruppieren und über den Ton synchronisieren → Me
 - [ ] Bit-Kompatibilität mit Metas vPDQ nötig (Hash-Austausch) oder eigene Variante ok?
 - [ ] Erwartete Datenmenge (Stunden / Frames) → Wahl von Index und Quantisierung
 - [ ] Eigene PDQ-Implementierung oder `pdqhash` / `yume-pdq`?
-- [ ] FFmpeg als Bibliothek (`ffmpeg-next`) oder Unterprozess?
+- [x] FFmpeg als Bibliothek oder Unterprozess? Entschieden: keines von beiden, eigene Rust-Kette (Schritte 1 bis 6 in `docs/plan-ohne-ffmpeg.md`); offen bleiben die Formate, die sie ablehnt.
 - [ ] Welche Embedding-Modelle (Lizenz, Hardware, Inferenz in Rust z. B. via ONNX Runtime)?
 - [ ] Woher kommen gelabelte Paare für Kalibrierung und Evaluation?
 - [ ] Datenschutzkonzept bei Videos mit Personen

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Erzeugt den Kalibrierungs-Korpus (Anfragevideos mit Wahrheit) aus lokalen Spielfilmen.
+# Entwicklungswerkzeug: ffmpeg/ffprobe erzeugen hier nur Testdaten (die CLI `oxiframe` braucht kein ffmpeg).
 # Aufruf: scripts/make-corpus.sh --help
 set -u -o pipefail
 export LC_ALL=C

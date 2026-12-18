@@ -1,10 +1,13 @@
 # Videokette in Rust und WASM (`oxiframe-video`)
 
-Stand: Branch `wasm-core`. Die Crates `crates/oxiframe-video` (Bibliothek und Programm `oxiframe-video`)
+Stand: auf `main`. Die Crates `crates/oxiframe-video` (Bibliothek und Programm `oxiframe-video`)
 und `crates/oxiframe-video-wasm` (WASM-Modul) hashen ein Video ohne ffmpeg. Das Ergebnis ist
-**Zeichen für Zeichen dieselbe JSON-Liste** wie `oxiframe hash` (CLI mit ffmpeg, `-cpuflags 0`).
-Was sich nicht bitgleich nachbauen lässt, wird mit einem benannten Fehler `unsupported:<grund>` abgelehnt.
-Ein angenähertes Ergebnis gibt es nie.
+**Zeichen für Zeichen dieselbe JSON-Liste** wie die ffmpeg-Referenz `crates/oxiframe-ffmpeg-ref` (die frühere ffmpeg-CLI, `-cpuflags 0`).
+Die CLI `oxiframe` nutzt seit Schritt 4 des [Plans ohne ffmpeg](plan-ohne-ffmpeg.md) selbst diese Kette (`src/ingest.rs`, kein ffmpeg/ffprobe
+zur Laufzeit) und liefert dieselbe Liste; wo dieses Dokument „gegen `oxiframe hash`“ misst, ist daher die Referenz oder die damalige
+ffmpeg-CLI gemeint (Messungen vor Schritt 4).
+Was sich nicht bitgleich nachbauen lässt, wird mit einem benannten Fehler `unsupported:<grund>` abgelehnt; für die CLI heißt das
+Meldung mit Grund und Exit-Code 3. Ein angenähertes Ergebnis gibt es nie.
 
 ## 1. Konzept
 
@@ -27,7 +30,8 @@ ByteSource (read_at/len) ─► Demux MP4/MOV | Matroska | MXF ─► Paketliste
   bedeutet mehr fremden Code im Modul.
 - **Bildauswahl wie die CLI**: `N = trunc(seconds_per_hash · Bildrate)`. Die Bildrate ist ffprobes
   `avg_frame_rate`, bei `avg > 2·r` gilt `r_frame_rate`. Gewählt wird jedes N-te *ausgegebene* Bild.
-  Die Zeit ist `pts · time_base`, danach folgt `normalize_times` (eine Kopie aus `src/ingest.rs`).
+  Die Zeit ist `pts · time_base`, danach folgt `normalize_times` (`pipeline.rs`). Das ist seit Schritt 4 die einzige Fassung: die CLI
+  `src/ingest.rs` ruft sie aus dieser Kette auf; eine Kopie gibt es nur noch in der Referenz `crates/oxiframe-ffmpeg-ref`.
 - **Decoder**: `rust_h264` (Fork unter `third_party/rust_h264`, 0.6.1 plus SIMD-Patch, siehe Abschnitt 5a) mit Feature `std`. Ohne `std` gibt 0.6.1 keinen Speicher frei (siehe Grenzen).
 - **Überspring-Modus** (`mode: "skip"`): Pakete, deren Slices alle `nal_ref_idc = 0` haben und deren
   Bild nicht gewählt ist, gehen nicht an den Decoder. Die Nummer `n` eines Bilds ist dann sein Rang
@@ -159,7 +163,7 @@ Randfälle der Wandlung und der Ausrichtung treffen.
   als `sin`; ohne libm im WASM rechnet `sin_det` (Doppel-Doppel-Arithmetik, nur + − × ÷) und ergibt dieselben Filter wie
   glibc für alle Größen 3 bis 4320 (ausführlicher Test, ignoriert, 207 s). Der Pfad rechnet auf den zugeschnittenen
   YUV-Ebenen (Container-Beschnitt, `crop`), nur ohne Drehung. 4:2:2 mit 10 Bit und geraden Maßen bleibt im Tabellenpfad
-  (Vertikalfilter ist die Identität, siehe oben). Die CLI ruft ffmpeg mit `-cpuflags 0` auf, also läuft immer der C-Pfad;
+  (Vertikalfilter ist die Identität, siehe oben). Die frühere CLI rief ffmpeg mit `-cpuflags 0` auf, also läuft immer der C-Pfad;
   SIMD und C ergaben bei allen Prüfdateien (i5-8500) dieselben Bytes.
 - **Ungerade Breite** (nur 4:2:0/Grau, nur aus der Containergröße, ohne Beschnitt und ohne Drehung): Tabellenpfad, die letzte
   Spalte bleibt 0 (swscale schreibt sie nie), der Rest wie bei der geraden Breite davor. PDQ rechnet auf der ungeraden Breite.
@@ -497,7 +501,7 @@ Fuel je Teil (größter Einzelaufruf = Grenze für das Fuel-Budget): tears 1,34�
   (once.rs). Die Bewegungsdaten jedes Bilds bleiben dann liegen; in WASM wuchs der Speicher auf 138 MiB
   statt 13,7 MiB (orig.mp4). Deshalb ist `std` immer an. Das sollte upstream gemeldet werden.
 - **Strenge**: Jeder Decoderfehler bricht ab (`decode:`), ffmpeg würde dagegen verdecken. Bei kaputten Dateien gibt es
-  also einen Fehler statt Hashes. Die CLI liefert dann trotzdem eine Liste.
+  also einen Fehler statt Hashes. Die frühere ffmpeg-CLI lieferte dann trotzdem eine Liste (die heutige CLI bricht wie die Kette mit einem Fehler ab).
 - **Heuristiken aus ffprobe** (`r_frame_rate`, `avg > 2·r`) sind für die häufigen Fälle nachgebaut. Ausgefallene
   stts-Muster (mehrere Einträge) nutzen nur `avg_frame_rate`.
 - **Farbe**: Matrix 2 (unbekannt) ohne Container-Angabe gilt als BT.601, wie swscale. Andere Werte sind `unsupported`.
@@ -510,7 +514,7 @@ Fuel je Teil (größter Einzelaufruf = Grenze für das Fuel-Budget): tears 1,34�
 
 ```sh
 export CARGO_TARGET_DIR=/work/ahornblatt-target
-cargo test --release -p oxiframe --test video_pipeline   # 76 Vergleiche gegen `oxiframe hash` (braucht ffmpeg)
+cargo test --release -p oxiframe --test video_pipeline   # 76 Vergleiche gegen die ffmpeg-Referenz `oxiframe-ffmpeg-ref` (braucht ffmpeg als Referenzwerkzeug)
 cargo test --release -p oxiframe-video -p oxiframe-video-wasm   # Einheiten, abgeschnittene/verstümmelte Dateien, Ablehnung von Beschnitt/SEI-Drehung (tests/reject.rs)
 VIDEO_FUZZ=2000 cargo test --release -p oxiframe-video --test robust mutated   # mehr verstümmelte Kopien
 cargo test --release -p oxiframe-video --test mxf_synth --test mxf_ffmpeg --test mxf_fuzz   # MXF-Demuxer; MXF_FUZZ=3000 für mehr Kopien
@@ -519,7 +523,7 @@ cargo build --release -p oxiframe-video-wasm --target wasm32-unknown-unknown
 oxiframe-video [--seconds-per-hash S] [--skip] [--part k/K] [--index film.idx] [--stats] film.mp4    # nativ, eine Zeile JSON
 oxiframe-video index film.vob > film.idx    # gespeicherter Index für PS/TS (Abschnitt 10.3)
 cargo test --release -p oxiframe-video --test mpeg_ps_ts_index    # Index: Gleichheit, Manipulationen, Fuzz (VIDEO_FUZZ=n)
-# WASM in wasmtime mit Fuel, Vergleich mit einer Referenz von `oxiframe hash`:
+# WASM in wasmtime mit Fuel, Vergleich mit einer Referenz (die CLI `oxiframe hash` liefert dieselbe Liste; `oxiframe-ffmpeg-ref hash` ebenso):
 oxiframe hash film.mov > ref.json
 (cd scripts/wasmrun && cargo build --release)
 wasmrun oxiframe_video_wasm.wasm video film.mov --mode skip [--parts 8] --ref ref.json
@@ -533,7 +537,7 @@ NTSC 30000/1001, VFR mit Zeitbasis 1/12800, Full Range, BT.709/BT.2020/SMPTE 240
 (0 Paniken) und benannte Fehler für 4:2:2, 4:4:4, Grau, 10 bit, Interlaced, MPEG-4, YCgCo, Drehung und Audio.
 `tests/mpeg2_robust.rs`: 200 verstümmelte Kopien je Strom (3 Ströme 4:2:2/4:2:0/nur I) durch Pipeline (voll, skip, Teil) und Decoder allein,
 plus riesige Bildgröße im Sequenzkopf; `VIDEO_FUZZ=1500` lief mit 13 500 Pipeline-Läufen und 208 562 Decoder-Bildern ohne Panik, langsamster Lauf 0,02 s.
-`tests/yuv422.rs` (RGB-Wandlung gegen ffmpeg) und `tests/video_mpeg2.rs` im Wurzelcrate (Ende-zu-Ende gegen `oxiframe hash`).
+`tests/yuv422.rs` (RGB-Wandlung gegen ffmpeg) und `tests/video_mpeg2.rs` im Wurzelcrate (Ende-zu-Ende gegen die ffmpeg-Referenz).
 
 ## 8. Für ahornblatt nötig
 
@@ -767,6 +771,8 @@ Mit Index gibt es keinen Durchlauf und keine Größengrenze (`pes::MAX_SCAN` gil
 - WASM: `{"op":"index"}` (Datei über `host.read_at`) → `{"ok":"<Index als Text, Base64, eine Zeile>"}`; Hash-Aufrufe mit dem Zusatzfeld
   `"index":"<derselbe Text>"` (`hash_video`, `hash_video_bytes`; nicht mit `"format":"mpeg2es"`). ABI v1 unverändert, nur eine Operation und ein Feld mehr.
 - CLI: `oxiframe-video index film.vob > film.idx`, dann `oxiframe-video --seconds-per-hash 1 [--skip] [--part k/K] --index film.idx film.vob`.
+- Die CLI `oxiframe` braucht keinen gespeicherten Index: sie öffnet die Datei nativ mit `demux::open_with(src, u64::MAX)` (`src/ingest.rs`),
+  also ohne die 256-MiB-Grenze von `pes::MAX_SCAN`; der Index ist für das WASM-Modul gedacht (Instanz- und Fuel-Grenzen).
 - `scripts/wasmrun`: `video film.vob --make-index film.idx` und `video film.vob --index film.idx [--mode skip] [--parts 16] [--threads 4] --ref ref.json`.
 - MP4/MOV, Matroska und MXF: `{"op":"index"}` ist `unsupported:index_not_needed` (Abschnitt 10.4).
 

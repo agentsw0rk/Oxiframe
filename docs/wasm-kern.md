@@ -1,7 +1,7 @@
 # oxiframe als WASM-Kern (Stufe 1, 2 und 2b)
 
 Ziel: die rechnenden Teile von oxiframe als WebAssembly-Tool für ahornblatt, in reinem Rust, ohne C und ohne
-Dekodieren. Stufe 1 arbeitet auf fertigen Hashes und Embeddings (die liefert weiterhin die CLI oder ein anderer Dienst);
+Dekodieren. Stufe 1 arbeitet auf fertigen Hashes und Embeddings (die liefert die CLI, die Videokette `oxiframe-video` oder ein anderer Dienst);
 Eingabe und Ausgabe sind JSON.
 
 ## Inhalt
@@ -22,7 +22,7 @@ Cargo-Workspace mit drei Crates:
 
 | Crate | Inhalt | Abhängigkeiten |
 |---|---|---|
-| `oxiframe` (Wurzel) | CLI, Dekodieren (`ffmpeg`), PDQ (Port aus `oxiframe-core`), SigLIP (`candle`), Embedding-Index, Eval | wie bisher, dazu `oxiframe-core` mit Feature `mmap` |
+| `oxiframe` (Wurzel) | CLI, Dekodieren (Rust-Kette `oxiframe-video`, kein ffmpeg), PDQ (Port aus `oxiframe-core`), SigLIP (`candle`), Embedding-Index, Eval | wie bisher, dazu `oxiframe-core` mit Feature `mmap` |
 | `crates/oxiframe-core` | Hash-Typen und Distanz, `matching` (inkl. `merge_similar`), `align`, MIH-Index (`index`, im Speicher), Embedding-Vergleich ohne Modell (`embed`), JSON-Schnittstelle (`api`), Base64 | `serde`, `serde_json`, `anyhow`; optional `memmap2` (Feature `mmap`: `Index::save`/`Index::load`) |
 | `crates/oxiframe-wasm` | `cdylib` mit den ABI-Exporten `gw_alloc`/`gw_call`, ruft `oxiframe_core::api::run` | `oxiframe-core` (ohne `mmap`), `serde_json` |
 
@@ -256,7 +256,7 @@ und ob die Antwort byte-gleich zur nativen Kern-API ist.
 `hash_frames` hasht fertige RGB24-Frames im Modul: PDQ-Hash (64 Hex-Zeichen) und Qualität je Frame, im Format der
 Frame-Objekte von `oxiframe hash` (`frame`, `seconds`, `quality`, `hash`, `run`). Das Ergebnis ist **bitgleich** zur
 CLI (`pdqhash::generate_pdq_full_size` auf dem Frame in seiner Größe, Qualität `(q · 100) as u8`). Skaliert wird vorher
-(die CLI lässt `ffmpeg` mit `lanczos` skalieren, Option `--downsample`); der Aufrufer muss Frames in der Größe
+(die CLI skaliert mit dem bitgleichen Nachbau von ffmpegs Lanczos-Skalierer in `oxiframe-video`, Option `--downsample`; die Frames der Tests entstanden mit ffmpeg); der Aufrufer muss Frames in der Größe
 liefern, mit der er vergleichen will. Dekodieren bleibt außerhalb des Moduls.
 
 **Eigener Port statt `pdqhash` (Stufe 2b):** Stufe 2 rief `pdqhash` 0.1.1 auf und brauchte etwa 385 Fuel je Pixel
@@ -271,8 +271,7 @@ statt 43 MiB. `pdqhash` bleibt nur als Referenz in den Tests (Dev-Abhängigkeit)
 ruft `oxiframe_core::pdq::hash_rgb24`; `pdqhash` ist dort nur noch Dev-Abhängigkeit, für `RgbImage` hängt die CLI direkt
 vom Crate `image` 0.23 ab, derselben Version wie vorher über `pdqhash`). Dass die CLI-Hashes unverändert sind, belegt
 `tests/hash_frames.rs`: `cli_hash_image_equals_pdqhash_on_random_images` (300 Zufallsbilder, Größen ab 5×5, Hash und
-Qualität gegen `pdqhash`), `cli_hash_image_equals_pdqhash_on_real_frames` (echte Frames aus `testdata/*.mp4` über
-ffmpeg) sowie die älteren Vergleiche CLI gegen Modul; zusätzlich wurde die Ausgabe von `oxiframe hash` vor und nach der
+Qualität gegen `pdqhash`), `cli_hash_image_equals_pdqhash_on_real_frames` (echte Frames aus `testdata/*.mp4`) sowie die älteren Vergleiche CLI gegen Modul; zusätzlich wurde die Ausgabe von `oxiframe hash` vor und nach der
 Umstellung Byte für Byte verglichen (siehe `docs/technik.md`, Abschnitt 2).
 
 **Eingabe** (flache Parameter wie bei den übrigen Operationen, unbekannte Felder sind ein Fehler):
@@ -358,7 +357,7 @@ Additionen), Gather/Scatter statt Transponieren (3-mal teurer: je Element eine L
 
 ### Messung
 
-wasmtime 50.0.2, Modul `--release` (mit `simd128`), echte Frames aus `orig.mp4` und `testdata/blender/*` mit `ffmpeg`
+wasmtime 50.0.2, Modul `--release` (mit `simd128`), echte Frames aus `orig.mp4` und `testdata/blender/*` mit `ffmpeg` (Entwicklungswerkzeug)
 skaliert (`lanczos`, `rgb24`), i5-8500, ein Kern; `scripts/wasmrun … hash`; Fuel ist CPU-unabhängig. Jede Antwort ist
 byte-gleich zur nativen `api::run` und jeder Hash samt Qualität gleich `pdqhash`. „vorher“ = Stand Stufe 2 (`pdqhash`).
 

@@ -34,7 +34,7 @@ Query in Target | Target in Query | Video
 ## Installation
 
 1. Rust installieren (Edition 2024) und bauen: `cargo build --release`. Das Binary liegt in `target/release/oxiframe`.
-2. Kein ffmpeg nötig: `oxiframe` dekodiert selbst (reine Rust-Kette `crates/oxiframe-video`). Formate, die sie nicht annimmt, lehnt die CLI mit `unsupported:<grund>` und Exit-Code 3 ab.
+2. Kein ffmpeg nötig: `oxiframe` dekodiert selbst (reine Rust-Kette `crates/oxiframe-video`). Formate, die sie nicht annimmt, lehnt die CLI mit `unsupported:<grund>` und Exit-Code 3 ab (siehe [Unterstützte Formate](#unterstützte-formate-und-ablehnung)). ffmpeg braucht nur, wer Testclips erzeugen oder die Referenztests laufen lassen will.
 3. Optional, nur für Embeddings: das Modell SigLIP (`google/siglip-base-patch16-224`, Apache-2.0, ca. 813 MB) laden:
 
 ```sh
@@ -42,6 +42,30 @@ mkdir -p models/siglip && curl -L -o models/siglip/model.safetensors https://hug
 ```
 
 Das Modell wird mit `--model models/siglip` oder `OXIFRAME_MODEL_DIR=models/siglip` angegeben.
+
+## Unterstützte Formate und Ablehnung
+
+`oxiframe` ruft zur Laufzeit weder `ffmpeg` noch `ffprobe` auf, auch nicht als Rückfall. Frames, Zeiten und Bildrate kommen aus der
+Rust-Kette `crates/oxiframe-video`:
+
+- **Container:** MP4/MOV, Matroska (MKV), MXF OP1a, MPEG-Programmstrom (PS/VOB) und MPEG-Transportstrom (TS/M2TS).
+- **Decoder:** H.264, MPEG-2 und HEVC (Main/Main10, 4:2:0; HEVC nur in MP4 und MKV). Nachgebaut ist auch ffmpegs Skalierer
+  (Lanczos) für `--downsample` und die 224×224-Bilder der Embeddings. Die Ausgaben gleichen denen der früheren ffmpeg-Kette
+  Byte für Byte, soweit die Kette die Datei annimmt (Belege: [docs/technik.md](docs/technik.md), Abschnitt 2 und 7).
+
+Was die Kette nicht bitgleich nachbauen kann, wird abgelehnt statt angenähert: `oxiframe` endet mit einer Meldung
+`unsupported:<grund>` (Grund und Datei) und **Exit-Code 3**. Sonstige Fehler enden mit Exit-Code 1, Aufruffehler (clap) mit 2.
+`index build` und `embed-index build` überspringen eine solche Datei und fassen am Ende je Grund zusammen. Auch
+Decoderfehler brechen ab, statt sie wie ffmpeg zu verdecken. Die Gründe und was je Container und Codec gilt, stehen in
+[docs/wasm-video.md](docs/wasm-video.md) (Abschnitt 3 und folgende); was früher mit ffmpeg ging und jetzt abgelehnt wird, listet
+[docs/plan-ohne-ffmpeg.md](docs/plan-ohne-ffmpeg.md) (Abschnitt 4). Dazu gehören unter anderem HEVC in TS, echte Mitschnitte mit
+Zeitsprüngen oder Paketfehlern, NTSC-Soft-Telecine, VC-1, AVI/MPEG-4 ASP, AV1/VP9, 4:4:4 und 12 Bit, rohe Elementarströme
+und MP4 mit unsicherer Bildrate (`frame_rate_unreliable`). Ob der eigene Filmbestand betroffen ist, ist nicht untersucht
+(ein Bestandsscan steht aus).
+
+**Tempo:** Einkernig ist die Kette etwa 4-mal langsamer als ffmpeg; mit Threads (Standard) ist sie etwa gleich schnell
+(`tears60.mov`: 1,9 s mit 6 Threads, ffmpeg-Referenz 2,1 s; `bbb30.mp4`: 3,5 s gegen 3,1 s; bei `bbb30.mp4` rund 100 MiB Speicher je Thread,
+Messung und Grenzen in [docs/technik.md](docs/technik.md), Abschnitt 1).
 
 ## Befehle
 
@@ -67,7 +91,7 @@ Messwerte und nötige Limits: [docs/wasm-kern.md](docs/wasm-kern.md). Die Operat
 etwa 50 Fuel je Pixel (640×360: 12 Mio., 1920×1080: 100 Mio.; WASM-SIMD, eigener bitgleicher PDQ-Port), größere Mengen
 werden stückweise gehasht.
 
-**Video ohne ffmpeg (WASM):** `crates/oxiframe-video` demuxt MP4/MOV und Matroska selbst, dekodiert H.264 mit
+**Videokette (auch als WASM-Modul):** `crates/oxiframe-video` demuxt die oben genannten Container selbst, dekodiert H.264 mit
 `rust_h264` (Fork mit WASM-SIMD unter `third_party/rust_h264`, Herkunft und Lizenz dort) und liefert dieselbe Hash-Liste wie `oxiframe hash`, Zeichen für Zeichen. Was sich nicht exakt
 nachbauen lässt, lehnt es als `unsupported:<grund>` ab. Das Modul `crates/oxiframe-video-wasm` liest die Datei
 über die Importe `host.read_at`/`host.len` und bietet einen Überspring-Modus sowie Päckchen (`part`/`parts`).
@@ -105,12 +129,15 @@ Details, Formate und Messwerte: [docs/technik.md](docs/technik.md).
 - Geschlossen: F1 (dieselbe Stelle mehrfach im Ziel ergibt je Kopie ein eigenes Segment; Wiederholungen unter
   `2·min_matches` Frames werden nicht gemeldet).
 - Offen: Alle Schwellen sind unkalibriert (u. a. Embedding-Schwelle 0,90, Alignment-Standardwerte).
-- Offen: Das Dekodieren läuft einkernig (Parallelität folgt); Videos außerhalb der unterstützten Formate sind nicht hashbar.
+- Fertig: `oxiframe` läuft ohne ffmpeg/ffprobe (eigene Rust-Videokette, parallel dekodierend, siehe oben).
+- Offen: Videos außerhalb der unterstützten Formate sind nicht hashbar (Liste der Ablehnungen oben); nächste Formate nach
+  [docs/plan-weitere-formate.md](docs/plan-weitere-formate.md). Der Bestandsscan (welche Formate der eigene Filmbestand braucht) steht aus.
 - Offen: Der Aufbau eines Embedding-Index braucht etwa 0,45 s je Frame (nur CPU).
 - Offen: Embedding-Suche ist ein exakter Scan (kein ANN); Audio-Embeddings und Whisper fehlen.
-- Tests: `tests/golden/` hält Ausgaben der heutigen ffmpeg-CLI für 28 kleine Clips fest (Golden, `scripts/make-golden.sh`);
-  `tests/golden.rs` prüft die reine Rust-Videokette dagegen, ohne ffmpeg. Das Dev-Crate `crates/oxiframe-ffmpeg-ref` (nicht Teil
-  der `oxiframe`-Binärdatei) bewahrt die ffmpeg-Kette als Testreferenz.
+- Tests: `tests/golden/` hält Ausgaben der früheren ffmpeg-CLI für 28 kleine Clips fest (Golden, `scripts/make-golden.sh`);
+  `tests/golden.rs` prüft die Rust-Videokette dagegen, ohne ffmpeg. ffmpeg ist nur noch Test- und Entwicklungswerkzeug (Clips
+  erzeugen mit `scripts/make-golden.sh`, `make-corpus.sh`, `hevc-clips.sh`; Referenzvergleiche über das Dev-Crate
+  `crates/oxiframe-ffmpeg-ref`, das nicht Teil der `oxiframe`-Binärdatei ist).
 
 Alle Messwerte und Grenzen: [docs/technik.md](docs/technik.md). Konzept und Roadmap: [Work.md](Work.md).
 

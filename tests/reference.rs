@@ -1,12 +1,12 @@
 //! Vergleich gegen Metas Referenz-Hashes (`vpdq/sample-hashes`) und -Videos (`tmk/sample-videos`).
 //!
 //! Läuft nur, wenn `THREATEXCHANGE_DIR` auf einen Checkout von facebook/ThreatExchange zeigt
-//! (mit `vpdq/sample-hashes` und `tmk/sample-videos`) und `ffmpeg`/`ffprobe` installiert sind.
+//! (mit `vpdq/sample-hashes` und `tmk/sample-videos`) (ffmpeg wird nicht gebraucht).
 
 use std::path::PathBuf;
 
 use oxiframe::hash::{PdqHash, hash_video};
-use oxiframe::ingest::Sampling;
+use oxiframe::ingest::{Sampling, reject_code};
 
 struct Reference {
     frame: u64,
@@ -36,6 +36,7 @@ fn matches_meta_reference_hashes() {
         return;
     };
     let only = std::env::var("REF_ONLY").ok();
+    let mut rejected: Vec<String> = Vec::new();
     for entry in std::fs::read_dir(root.join("tmk/sample-videos")).unwrap() {
         let video = entry.unwrap().path();
         if video.extension().is_none_or(|e| e != "mp4") {
@@ -52,14 +53,23 @@ fn matches_meta_reference_hashes() {
                 continue;
             }
             let reference = load(&reference_file);
-            let ours = hash_video(
+            let ours = match hash_video(
                 &video,
                 Sampling {
                     seconds_per_hash: 0.0,
                     downsample,
                 },
-            )
-            .unwrap();
+            ) {
+                Ok(frames) => frames,
+                Err(e) => {
+                    // Die reine Rust-Kette lehnt manche Videos ab (z. B. nicht unterstützte Codecs oder
+                    // unzuverlässige Bildrate): melden, nicht als Fehler zählen. Alles andere bleibt ein Fehler.
+                    let code = reject_code(&e).unwrap_or_else(|| panic!("{name}{suffix}: {e:#}"));
+                    println!("{name}{suffix}: ABGELEHNT ({code})");
+                    rejected.push(format!("{name}{suffix}: {code}"));
+                    continue;
+                }
+            };
             let mut dist = Vec::new();
             let mut quality_off = 0;
             for (o, r) in ours.iter().zip(&reference) {
@@ -87,4 +97,5 @@ fn matches_meta_reference_hashes() {
             assert!(max <= allowed, "{name}{suffix}: Distanz {max} > {allowed}");
         }
     }
+    println!("abgelehnte Videos: {} {rejected:?}", rejected.len());
 }

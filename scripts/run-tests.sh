@@ -16,16 +16,19 @@ Verwendung: scripts/run-tests.sh [Optionen] [Stufe ...]
 
 Stufen (kombinierbar, Standard: quick):
   quick       fmt, clippy, cargo test --release und golden
-  golden      Golden-Test (tests/golden.rs): reine Rust-Videokette gegen die festgehaltenen Ausgaben der alten
-              ffmpeg-CLI, ohne ffmpeg; mit ffmpeg zusätzlich die Abnahme der ffmpeg-Referenz (tests/ffmpeg_ref_golden.rs)
-  video       Smoke-Tests mit echten Videos (erzeugt fehlende Testvideos per ffmpeg)
+  golden      Golden-Test (tests/golden.rs, tests/cli_chain.rs): reine Rust-Videokette und CLI gegen die
+              festgehaltenen Ausgaben der alten ffmpeg-CLI, ohne ffmpeg; mit ffmpeg zusätzlich die Abnahme der
+              ffmpeg-Referenz (tests/ffmpeg_ref_golden.rs)
+  video       Smoke-Tests der CLI mit echten Videos in testdata/ (die CLI braucht kein ffmpeg; ffmpeg nur, um
+              fehlende Testvideos zu erzeugen, sonst wird die Stufe ohne ffmpeg übersprungen)
   model       SigLIP-Tests inkl. Embedding-Index (nur mit Modell, sonst übersprungen)
   reference   Abgleich mit Metas Referenz-Hashes (nur mit THREATEXCHANGE_DIR)
   long        Langläufer (ignorierte Tests): Alignment-Skalierung (tests/align_long.rs), Index mit
               36 Mio. Hashes (bis zu mehreren GB RAM und Platte; Größe per OXIFRAME_BENCH_FRAMES).
               Bekannte Lücken gibt es derzeit keine (F1 ist geschlossen).
   calib       Kalibrier-Eval mit dem Smoke-Korpus (scripts/make-corpus.sh --size smoke, dann
-              scripts/run-eval.sh); braucht die Filme in testdata/blender, nur explizit (nicht in all)
+              scripts/run-eval.sh); braucht die Filme in testdata/blender und ffmpeg
+              (erzeugt den Korpus), nur explizit (nicht in all)
   all         quick + video + model + reference (long und calib nur explizit)
 
 Optionen:
@@ -44,6 +47,9 @@ Umgebungsvariablen:
   THREATEXCHANGE_DIR      Checkout von facebook/ThreatExchange für die Stufe reference
   TMPDIR                  Ort für temporäre Dateien (Standard: /tmp)
   NO_COLOR                Farben abschalten
+
+ffmpeg ist nur Entwicklungswerkzeug: Erzeugen von Clips und Referenzvergleiche (Tests überspringen sich
+ohne). quick, golden, video und model laufen ohne ffmpeg im PATH, sofern die Testvideos vorhanden sind.
 
 Der Exit-Code ist 0, wenn keine ausgeführte Stufe fehlgeschlagen ist; übersprungene
 Stufen zählen nicht als Fehler.
@@ -170,7 +176,16 @@ build_binary() {
 }
 
 # ---------------------------------------------------------------- Testvideos
+VIDEO_FILES=(orig.mp4 other.mp4 reenc.mkv clip.mp4 flip.mp4 crop.mp4)
+# Alle Testvideos da? Dann braucht die Stufe kein ffmpeg.
+videos_present() {
+    local f
+    for f in "${VIDEO_FILES[@]}"; do [ -s "$TESTDATA/$f" ] || return 1; done
+}
+# Erzeugt NUR fehlende Testvideos; dafür (und nur dafür) wird ffmpeg gebraucht.
 ensure_videos() {
+    videos_present && { echo "alle Testvideos in $TESTDATA vorhanden (ffmpeg nicht nötig)"; return 0; }
+    command -v ffmpeg >/dev/null 2>&1 || { echo "Testvideos fehlen und ffmpeg ist nicht im PATH (nur zum Erzeugen nötig)"; return 1; }
     local d=$TESTDATA
     mkdir -p "$d" || return 1
     local rc=0
@@ -209,19 +224,16 @@ ensure_videos() {
 # ---------------------------------------------------------------- Stufen
 stage_prereq() {
     local rc=0 tool
-    for tool in cargo ffmpeg ffprobe; do
-        if command -v "$tool" >/dev/null 2>&1; then
-            echo "gefunden: $tool -> $(command -v "$tool")"
-        elif [ "$tool" = cargo ] || [ "$NEED_FFMPEG" = 1 ]; then
-            echo "FEHLT: $tool ist nicht im PATH (wird für die gewählten Stufen benötigt)."
-            case $tool in
-                cargo) echo "  Rust installieren: https://rustup.rs" ;;
-                *) echo "  ffmpeg-Paket installieren (enthält ffmpeg und ffprobe)." ;;
-            esac
-            rc=1
-        else
-            echo "Hinweis: $tool nicht gefunden (für die gewählten Stufen nicht nötig)."
-        fi
+    if command -v cargo >/dev/null 2>&1; then echo "gefunden: cargo -> $(command -v cargo)"
+    else
+        echo "FEHLT: cargo ist nicht im PATH."
+        echo "  Rust installieren: https://rustup.rs"
+        rc=1
+    fi
+    # ffmpeg ist nur Entwicklungswerkzeug (Clips erzeugen, Referenzvergleiche), keine Voraussetzung einer Stufe.
+    for tool in ffmpeg ffprobe; do
+        if command -v "$tool" >/dev/null 2>&1; then echo "gefunden: $tool -> $(command -v "$tool")"
+        else echo "Hinweis: $tool nicht gefunden (nur zum Erzeugen fehlender Testvideos und für Referenztests nötig; diese überspringen sich)."; fi
     done
     return $rc
 }
@@ -229,7 +241,7 @@ stage_prereq() {
 stage_fmt() { cargo fmt --check; }
 stage_clippy() { cargo clippy --all-targets -- -D warnings; }
 stage_unit() { cargo test --release; }
-stage_golden() { cargo test --release --test golden --test ffmpeg_ref_golden -- --nocapture; }
+stage_golden() { cargo test --release --test golden --test cli_chain --test ffmpeg_ref_golden -- --nocapture; }
 
 stage_video() {
     CHECK_FAILS=0
@@ -396,21 +408,19 @@ stage_calib() {
 stage_bench() { cargo test --release -- --ignored bench_one_million --nocapture; }
 
 # ---------------------------------------------------------------- Ablauf
-NEED_FFMPEG=0
-{ [ $WANT_VIDEO = 1 ] || [ $WANT_MODEL = 1 ] || [ $WANT_CALIB = 1 ]; } && NEED_FFMPEG=1
-
 printf '%soxiframe: Prüfungen%s (Logs: %s)\n' "$C_BOLD" "$C_OFF" "$LOG_DIR"
 
-FFMPEG_OK=1
 run_stage "Voraussetzungen" prereq stage_prereq
 CARGO_OK=1
 command -v cargo >/dev/null 2>&1 || CARGO_OK=0
-if [ $NEED_FFMPEG = 1 ] && { ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; }; then
-    FFMPEG_OK=0
-fi
+# ffmpeg wird nur gebraucht, um fehlende Testvideos (video, model) oder den Korpus (calib) zu erzeugen.
+FFMPEG_OK=1
+if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then FFMPEG_OK=0; fi
+VIDEOS_OK=1
+if ! videos_present && [ $FFMPEG_OK = 0 ]; then VIDEOS_OK=0; fi
 
 NO_CARGO="cargo fehlt (siehe Voraussetzungen)"
-NO_FFMPEG="ffmpeg/ffprobe fehlen (siehe Voraussetzungen)"
+NO_VIDEOS="Testvideos in $TESTDATA fehlen und ffmpeg/ffprobe fehlen zum Erzeugen (OXIFRAME_TESTDATA_DIR oder ffmpeg bereitstellen)"
 
 if [ $WANT_QUICK = 1 ]; then
     if [ $CARGO_OK = 1 ]; then
@@ -429,14 +439,14 @@ fi
 
 if [ $WANT_VIDEO = 1 ]; then
     if [ $CARGO_OK = 0 ]; then skip_stage "video (Smoke-Tests)" "$NO_CARGO"
-    elif [ $FFMPEG_OK = 0 ]; then skip_stage "video (Smoke-Tests)" "$NO_FFMPEG"
+    elif [ $VIDEOS_OK = 0 ]; then skip_stage "video (Smoke-Tests)" "$NO_VIDEOS"
     else run_stage "video (Smoke-Tests)" video stage_video; fi
 fi
 
 if [ $WANT_MODEL = 1 ]; then
     if MODEL_DIR=$(resolve_model_dir); then
         if [ $CARGO_OK = 0 ]; then skip_stage "model (SigLIP)" "$NO_CARGO"
-        elif [ $FFMPEG_OK = 0 ]; then skip_stage "model (SigLIP)" "$NO_FFMPEG"
+        elif [ $VIDEOS_OK = 0 ]; then skip_stage "model (SigLIP)" "$NO_VIDEOS"
         else run_stage "model (SigLIP)" model stage_model; fi
     else
         skip_stage "model (SigLIP)" "kein Modell gefunden. OXIFRAME_SIGLIP_DIR oder --model-dir setzen, oder laden: mkdir -p models/siglip && curl -L -o models/siglip/model.safetensors https://huggingface.co/google/siglip-base-patch16-224/resolve/main/model.safetensors"
@@ -462,7 +472,7 @@ fi
 
 if [ $WANT_CALIB = 1 ]; then
     if [ $CARGO_OK = 1 ] && [ $FFMPEG_OK = 1 ]; then run_stage "calib (Kalibrier-Eval)" calib stage_calib
-    else skip_stage "calib (Kalibrier-Eval)" "cargo oder ffmpeg fehlt"; fi
+    else skip_stage "calib (Kalibrier-Eval)" "cargo oder ffmpeg/ffprobe fehlt (der Korpus wird mit ffmpeg erzeugt)"; fi
 fi
 
 # ---------------------------------------------------------------- Zusammenfassung

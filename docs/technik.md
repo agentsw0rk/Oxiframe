@@ -22,7 +22,14 @@ Konzept und Roadmap stehen in [Work.md](../Work.md).
 
 ## 1. Aufruf und Optionen
 
-Voraussetzungen: Rust (Edition 2024); `ffmpeg` und `ffprobe` im `PATH` (zur Laufzeit; zum Bauen und für die Unit-Tests nicht nötig).
+Voraussetzungen: Rust (Edition 2024). `ffmpeg` und `ffprobe` werden nicht gebraucht: `oxiframe` startet sie nie (kein Rückfall); Frames,
+Zeiten und Bildrate kommen aus der Rust-Kette `crates/oxiframe-video` (Formate und Ablehnungsgründe: [wasm-video.md](wasm-video.md)).
+ffmpeg ist nur Test- und Entwicklungswerkzeug (Clips erzeugen, Referenzvergleiche über `crates/oxiframe-ffmpeg-ref`, Abschnitt 10).
+
+**Exit-Codes:** 0 Erfolg; 1 Fehler (auch Lesefehler und Decoderfehler `decode:`/`invalid:`); 2 Aufruffehler (clap, auch `--threads 0`);
+3 die Datei lehnt die Kette ab (`unsupported:<grund>`, Meldung mit Grund und Datei). `index build` und `embed-index build`
+überspringen abgelehnte Dateien, melden jede mit Grund und fassen am Ende je Grund zusammen; `eval` überspringt abgelehnte Clips
+und nennt den Grund im Bericht.
 
 ```sh
 cargo run --release -- hash video.mp4 > video.json
@@ -42,7 +49,7 @@ THREATEXCHANGE_DIR=/pfad/zu/ThreatExchange cargo test --release --test reference
 Globale Optionen:
 
 - `--seconds-per-hash <s>`: Standard 1, 0 = jeder Frame
-- `--downsample <N>`: auf N×N skalieren
+- `--downsample <N>`: auf N×N skalieren (ffmpegs Lanczos-Skalierer bitgleich nachgebaut, `crates/oxiframe-video/src/scale.rs`; in wenigen Fällen `unsupported:scale_<grund>`, Abschnitt 2)
 - `--threads <N>` (oder `OXIFRAME_THREADS=N`): Threads beim Dekodieren, Standard `min(Kerne, 8)`, bei Bildern über 1920×1080 höchstens 4; die Option hat Vorrang vor der Umgebungsvariable; das Ergebnis ist für jede Zahl dasselbe (siehe unten)
 - `--merge-distance <d>`: aufeinanderfolgende Frames mit höchstens `d` Bit Abstand zusammenfassen (Standard: aus)
 
@@ -115,17 +122,22 @@ Originalgröße und 128×128, geprüft mit `tests/reference.rs`):
   Umstellung benutzt, siehe unten) liefert auf denselben RGB-Frames exakt dieselben Hashes wie Metas C++-Code.
   Abweichungen können also nur aus Dekodierung und Skalierung stammen.
 
-Was dafür nötig war (alles in `src/ingest.rs`):
+**Wie das heute erreicht wird:** Die CLI (`src/ingest.rs`) ruft kein ffmpeg mehr auf. Die Kette `crates/oxiframe-video` baut die
+Semantik nach, die diese Hashes bestimmt: Frame-Auswahl, Zeiten, Bildrate, Beschnitt/Drehung, YUV→RGB-Wandlung und den Skalierer
+bitgleich zu ffmpegs C-Pfad (`-cpuflags 0`). Belegt ist das gegen die Ausgaben der früheren CLI (`tests/golden/`, `tests/golden.rs`) und
+gegen die Referenz `crates/oxiframe-ffmpeg-ref` (`tests/video_*.rs`, Abschnitt 10). Die Hashes hängen nicht vom Prozessor ab (die
+Kette nutzt keine SIMD-Pfade, die anders rundeten). Die folgenden Punkte beschreiben, was dafür **bei ffmpeg** nötig war und was die
+Kette nachbildet (Historie der früheren ffmpeg-Aufrufe; die Messungen unten stammen teils noch aus dieser Zeit):
 
 - `ffmpeg -cpuflags 0`: `swscale` im reinen C-Pfad. Die SIMD-Pfade runden anders (nur ca. 40 % der Frames identisch).
-  Nebeneffekt: Hashes hängen nicht vom Prozessor ab, dafür dekodiert `ffmpeg` langsamer.
+  Nebeneffekt: Hashes hängen nicht vom Prozessor ab, dafür dekodierte `ffmpeg` langsamer.
 - `scale=…:flags=lanczos` statt `area`: Die 128×128-Referenzen wurden offenbar mit Lanczos erzeugt
   (`area` wich bis zu 28 Bit ab). Ohne Skalierung ist das Ergebnis dasselbe.
 - Die Referenz von `test-padded-dimensions` stimmt dagegen nur mit den SIMD-Pfaden bit-genau überein, vermutlich
   wurde sie auf anderer Hardware oder mit anderer `ffmpeg`-Version erzeugt. Mit dem C-Pfad bleibt sie 4 Bit entfernt.
-- Getestet mit `ffmpeg` 8.1.2 (`libswscale` 9.5). Andere Versionen können anders runden.
-- Die reine Rust-Kette (`crates/oxiframe-video`) baut den Skalierer bitgleich nach (`scale.rs`, `docs/wasm-video.md` 3d): `oxiframe-video
-  --downsample N` liefert dieselben Bilder und Hashes wie `oxiframe --downsample N hash`, auch bei Beschnitt und Drehung (die ffmpeg vor der
+- Getestet mit `ffmpeg` 8.1.2 (`libswscale` 9.5) als Referenz. Andere ffmpeg-Versionen können anders runden; die Kette ist nur gegen 8.1.2 belegt.
+- Die reine Rust-Kette (`crates/oxiframe-video`) baut den Skalierer bitgleich nach (`scale.rs`, `docs/wasm-video.md` 3d), und die CLI nutzt ihn: `oxiframe
+  --downsample N hash` liefert dieselben Bilder und Hashes wie die frühere ffmpeg-CLI, auch bei Beschnitt und Drehung (die ffmpeg vor der
   Skalierung auf den YUV-Ebenen anwendet), 4:2:2 und 10 Bit. Abgelehnt wird benannt (`unsupported:scale_*`) bei Zweischritt-Skalierung
   (Faktor ab etwa 42) mit anderer Farbe als BT.601 begrenzt, bei Zielgrößen außerhalb 5 bis 16384 und in wenigen Kleinstfällen. Die
   128×128-Referenzprüfung (`tests/reference.rs`) gilt damit auch für die Kette, soweit die CLI sie besteht; `THREATEXCHANGE_DIR` war bei der
@@ -139,7 +151,7 @@ Frames mit einer Kante unter 5 Pixeln lehnt `hash_image` jetzt mit einem Fehler 
 ffmpeg liefert solche Frames nicht). Belege, dass die CLI-Hashes unverändert sind:
 
 - `tests/hash_frames.rs`: 300 Zufallsbilder (Größen ab 5×5, drei Bildarten) und alle 10. Frames von `testdata/orig.mp4`,
-  `crop.mp4`, `clip.mp4` (120 Frames, über ffmpeg): `hash_image` gleich `pdqhash::generate_pdq_full_size`, Hash und
+  `crop.mp4`, `clip.mp4` (120 Frames): `hash_image` gleich `pdqhash::generate_pdq_full_size`, Hash und
   Qualität (`(q·100) as u8`); dazu CLI-gegen-Modul als JSON-Text. Manuell: `HASH_FRAMES_RANDOM=2000` (0 Abweichungen).
 - Ausgabe von `oxiframe hash --seconds-per-hash 0` vor (Binary mit `pdqhash`) und nach der Umstellung Byte für Byte
   gleich (`cmp`): orig.mp4 (500 Frames), crop.mp4 (500), tears60.mov (1441), bbb30.mp4 (902), und mit Standardrate
@@ -147,7 +159,7 @@ ffmpeg liefert solche Frames nicht). Belege, dass die CLI-Hashes unverändert si
 - `tests/reference.rs` (Metas vPDQ-Referenz, `THREATEXCHANGE_DIR=… cargo test --release --test reference`) ist grün
   (66 s).
 
-Zeit (nativ, `oxiframe hash --seconds-per-hash 0`, je Frame hashen; Wand / CPU inkl. ffmpeg, Median von 3 Läufen, die
+Zeit (mit der früheren ffmpeg-Kette, `oxiframe hash --seconds-per-hash 0`, je Frame hashen; Wand / CPU inkl. ffmpeg, Median von 3 Läufen, die
 Maschine hatte Fremdlast, also etwa ±10 %):
 
 | Clip | vorher (`pdqhash`) | nachher (Port) |
@@ -157,7 +169,7 @@ Maschine hatte Fremdlast, also etwa ±10 %):
 | tears60.mov 1280×534, 1441 Frames | 21,3 s / 27,9 s | 11,6 s / 19,1 s |
 | bbb30.mp4 1920×1080, 902 Frames | 60,0 s / 63,4 s | 31,6 s / 34,7 s |
 
-Bei der Standardrate (1 Hash je Sekunde) dominiert das Dekodieren in ffmpeg: big_buck_bunny.mp4 (635 Hashes) brauchte
+Bei der Standardrate (1 Hash je Sekunde) dominierte das Dekodieren in ffmpeg: big_buck_bunny.mp4 (635 Hashes) brauchte
 CPU 255 s vorher und 225 s nachher; die Wanduhr dieses Vergleichs ist wegen gleichzeitig laufender Messungen nicht
 verwertbar.
 
@@ -166,14 +178,18 @@ verwertbar.
 Die Frame-Auswahl (jeder N-te Frame) folgt wie bei Meta dem nativen Bildstrom (siehe Abschnitt 2).
 
 **Zeitbasis (PTS, `src/ingest.rs`):** `seconds` eines Hashes ist der Zeitstempel des Frames (Frame 0 = 0 s, wie bei
-Meta), nicht mehr `Frame-Nummer / Bildrate`. `ffmpeg` liefert die Zeiten im selben Lauf (`-enc_time_base -1
--stats_enc_pre`, Datei erst nach dem Lauf gelesen); der Bildstrom und damit die Hashes sind unverändert (md5 des
-PPM-Stroms identisch). Die Frame-Auswahl (jeder N-te Frame) bleibt wie bei Meta. Defekte Zeitstempel werden
+Meta), nicht mehr `Frame-Nummer / Bildrate`. Die Zeiten kommen aus dem Demuxer der Kette: PTS des Containers mal Zeitbasis
+(`pts · time_base`, mit ffmpegs Startzeit-Abzug, Edit-Listen und PES-Zeiten nachgebaut, Einzelheiten in `docs/wasm-video.md`), dann
+`normalize_times` (`crates/oxiframe-video/src/pipeline.rs`). Früher lieferte ffmpeg sie im selben Lauf (`-enc_time_base -1
+-stats_enc_pre`); beides ergibt dieselben Zeiten (Golden-Tests und `tests/video_*.rs`, f64 bitgleich). Die Frame-Auswahl
+(jeder N-te Frame) bleibt wie bei Meta. Defekte Zeitstempel werden
 repariert (Stillstand, Rücksprung oder Sprung > max(60 s, 20 Schritte) wird durch den Sollabstand ersetzt). Müssen
-mehr als 10 % der Schritte repariert werden, fehlt die Zeitstempeldatei oder passt sie nicht, gilt
-`Frame/Bildrate` mit einer Warnung auf stderr. Die Bildrate (und damit N) ist wie bei Meta `avg_frame_rate`,
-ersatzweise `r_frame_rate` (bei `avg > 2·r`, z. B. AVI mit B-Frames, gilt `r`); bei VFR-Dateien ändert das N
-gegenüber früher (`ffprobe` gibt immer erst `r_frame_rate`, dann `avg_frame_rate` aus, der alte Code las sie vertauscht).
+mehr als 10 % der Schritte repariert werden, gilt `Frame/Bildrate` mit einer Warnung auf stderr. Entfallen sind die
+früheren Rückfälle auf eine fehlende oder unpassende Zeitstempeldatei von ffmpeg; wo die Kette die Zeiten nicht sicher
+bestimmen kann, lehnt sie ab (z. B. `irregular_timestamps`, `pts_not_monotonic`, `frame_rate_unreliable`) statt zu raten.
+Die Bildrate (und damit N) ist wie bei Meta `avg_frame_rate`, ersatzweise `r_frame_rate` (bei `avg > 2·r`, z. B. AVI mit
+B-Frames, gilt `r`); die Kette bildet diese Wahl von ffprobe nach. Bei VFR-Dateien ändert das N gegenüber der Zeit vor der
+PTS-Umstellung (`ffprobe` gibt immer erst `r_frame_rate`, dann `avg_frame_rate` aus, der alte Code las sie vertauscht).
 
 Gemessen (1 Hash/s, Ziel dicht gehasht): 1 % gelöschte Frames 1 Segment, Versatz +0,0 (früher +1,0 s Drift nach
 2 min); 25p+50p gemischt 1 Segment, Versatz 0,00, letzter Hash bei 119,5 s (früher 17 Segmente, 179 s); mpegts mit
@@ -283,6 +299,13 @@ Je Anfrage-Frame zählt nur der beste Zielframe (höchstens ein Paar je Frame); 
 
 Modell laden und `embed-compare` aufrufen: siehe Abschnitt 1.
 
+**Skalierer und Versionierung:** Die 224×224-Eingabebilder kommen aus der Rust-Kette mit dem nachgebauten ffmpeg-Skalierer
+(Abschnitt 2). Gemessen (`tests/embed_input_equal.rs`): Für 28 Clips (1835 Frames, davon 25 Golden-Clips mit jedem Frame) sind
+Bilder, Frame-Nummern und Zeiten Byte für Byte gleich der ffmpeg-Referenz; drei Clips lehnt die Kette ab (`unsupported:pix_fmt`,
+`codec`, `container`). Mit dem Modell sind die Vektoren alt gegen neu bitgleich (`testdata/orig.mp4`, 4 Frames). Deshalb bleiben
+bestehende Embedding-Indizes (`OXIEMB01`) und `.emb`-Caches gültig; es gibt kein Versionsflag. Nur der `eval`-Hash-Cache
+(`<corpus>/pdq/<clip>.json`) trägt das Feld `frontend`; Einträge ohne dieses Feld oder mit anderem Wert werden neu berechnet.
+
 ## 8. Embedding-Index
 
 Datei `src/embindex.rs`. Exakter Index über SigLIP-Embeddings vieler Videos (Format `OXIEMB01`, little-endian, per mmap durchsuchbar):
@@ -344,13 +367,15 @@ scripts/run-tests.sh --help
 ```
 
 `quick` führt auch die schnellen Tests für lange Videos aus (`tests/align_long.rs`: Schnittliste 2 h, 30-s-Clip in
-3-h-Ziel, Standbild-Block; `tests/time_base.rs`: Zeitbasis mit `ffmpeg`, übersprungen ohne `ffmpeg`).
+3-h-Ziel, Standbild-Block; `tests/time_base.rs`: Zeitbasis; die Clips erzeugt `ffmpeg`, die Tests überspringen sich ohne `ffmpeg`).
 Die Stufe `golden` (auch in `quick`) braucht kein ffmpeg: `tests/golden.rs` hasht die 28 Clips unter `tests/golden/clips` mit der
 reinen Rust-Kette (`oxiframe-video`, voll und `--skip`) und vergleicht Byte für Byte mit `tests/golden/expected/`, den
 festgehaltenen Ausgaben der alten ffmpeg-CLI (66 bitgleich, 3 erwartete Ablehnungen; `--downsample 64` und `224` sind
 hartes Golden). `tests/ffmpeg_ref_golden.rs` belegt (mit ffmpeg), dass das Dev-Crate `oxiframe-ffmpeg-ref` dieselben Bytes
 wie die alte CLI liefert. Die Tests `tests/video_*.rs` messen die Kette gegen `oxiframe_ffmpeg_ref::hash_video` statt gegen
 `oxiframe::hash::hash_video`. Herkunft der Clips: `tests/golden/README.md`, `scripts/make-golden.sh`.
+
+Ohne ffmpeg im `PATH` laufen `quick`, `golden` und `video` grün (`video` braucht gefüllte `testdata/`). ffmpeg ist nur nötig für fehlende Testvideos, die Stufe `calib`, die Referenztests (`ffmpeg_ref_golden`, `video_*`, `embed_input_equal`, Clip-Erzeugung in `time_base`) und `scripts/make-*.sh`; ohne ffmpeg überspringen sich diese Tests im Rumpf. `scripts/compare-films.sh <ordner|datei>` vergleicht `oxiframe hash` (einkernig und parallel) Byte für Byte mit `oxiframe-ffmpeg-ref hash` (nur für die Referenz braucht es ffmpeg).
 
 Die Stufe `long` führt die ignorierten Tests aus: Skalierung des Alignments (bis 5·10^7 Paare) und Index mit 36 Mio.
 Hashes (ca. 6,6 GB RAM, 4,4 GB Datei; `OXIFRAME_BENCH_FRAMES` ändert die Zahl). Bekannte Lücken (Tests, die die
@@ -416,8 +441,9 @@ der Scorequelle.
 
 | Datei | Inhalt |
 |---|---|
-| `src/ingest.rs` | Frames über `ffmpeg`-Unterprozess |
-| `crates/oxiframe-ffmpeg-ref/` | Dev-Crate (`publish = false`, nur `[dev-dependencies]`): Kopie der alten ffmpeg-Kette (`ingest.rs`, `hash_video`) und Programm `oxiframe-ffmpeg-ref hash` als Referenz für Tests |
+| `src/ingest.rs` | Frames, Zeiten und Hashes aus der Rust-Kette `oxiframe-video` (kein Unterprozess), parallele Teile (`Decode`), `VideoRejected` und Exit-Code 3 |
+| `crates/oxiframe-video/` | Videokette: Demuxer (MP4/MOV, MKV, MXF, PS, TS), Decoder (H.264, MPEG-2, HEVC), YUV→RGB, Skalierer (`scale.rs`), Zeiten; Details in [wasm-video.md](wasm-video.md) |
+| `crates/oxiframe-ffmpeg-ref/` | Dev-Crate (`publish = false`, nur `[dev-dependencies]`): Kopie der früheren ffmpeg-Kette (`ingest.rs`, `hash_video`) und Programm `oxiframe-ffmpeg-ref hash` als Referenz für Tests (nicht in `cargo tree -p oxiframe -e normal`) |
 | `tests/golden/`, `tests/golden.rs`, `scripts/make-golden.sh` | Golden-Clips und festgehaltene Ausgaben der alten CLI, siehe `tests/golden/README.md` |
 | `src/hash.rs` | PDQ pro Frame (Port `oxiframe_core::pdq`; Crate `pdqhash` nur als Referenz in den Tests); Typen `PdqHash`/`FrameHash` in `crates/oxiframe-core/src/hash.rs` |
 | `crates/oxiframe-core/src/matching.rs` | vPDQ-Matching in beide Richtungen, Zusammenfassen gleicher Frames |
@@ -453,7 +479,9 @@ Noch offen:
     unter 6 Frames oder mit zu wenig Vorsprung vor Steigung 1 bleiben bei Steigung 1; eine Stufe im Versatz, die zufällig
     wie eine Gerade aussieht (z. B. regelmäßig entfernte Frames), kann als Tempo gelten.
 - Skalierungsmesswerte: siehe Abschnitt 9.
-- Parallelisierung (Dekodieren im C-Pfad ist der Engpass)
+- Die CLI braucht kein ffmpeg mehr und dekodiert parallel (Abschnitt 1, Messung dort); einkernig ist die Kette etwa 4-mal langsamer als ffmpeg.
+  Offen: Formate, die die Kette ablehnt (`unsupported:<grund>`, Liste in [plan-ohne-ffmpeg.md](plan-ohne-ffmpeg.md) Abschnitt 4), und
+  der Bestandsscan, der zeigt, wie viele Dateien eines echten Bestands betroffen wären.
 - Die Schwelle 0,90 ist nicht kalibriert (Kalibrierung auf echten Daten steht aus). Der beste Treffer je Anfrage-Frame
   entschärft die Mehrdeutigkeit bei selbstähnlichem Material (Zoom-Testvideo), ersetzt die Kalibrierung aber nicht.
 - Embedding-Index: exakter Scan, kein ANN. Nur CPU, Audio-Embeddings und Whisper fehlen noch.
@@ -461,17 +489,17 @@ Noch offen:
 Die interaktive Erklärseite in `docs/praesentation/` zeigt den Stand vor Alignment Phase 2 (sie enthält eine JS-Nachbildung von
 `align_pairs`).
 
-> **Hinweis (Dekodierweg):** Auf `main` dekodiert Oxiframe ausschließlich über die Kette `ffmpeg -cpuflags 0` (siehe oben).
-> Ein schnellerer Weg (ffmpeg mit SIMD, YUV→RGB in Rust, `src/yuv.rs`, 2,05× weniger CPU-Zeit, bitgleiche Hashes, Rückfall auf
-> die alte Kette) liegt auf dem Branch `rust-decoder`; dort stehen auch die Studien zum Rust-Decoder. Verweise auf
-> `OXIFRAME_LEGACY_DECODE`, `src/yuv.rs` und `tests/decode_paths.rs` in `docs/kalibrierung.md` und `docs/studie-ffmpeg-rust.md`
-> beziehen sich auf diesen Branch.
+> **Hinweis (Dekodierweg, Stand Schritt 6 des Plans [plan-ohne-ffmpeg.md](plan-ohne-ffmpeg.md)):** Auf `main` dekodiert Oxiframe
+> ausschließlich über die Rust-Kette `crates/oxiframe-video`; ffmpeg und ffprobe werden zur Laufzeit nie gestartet. Der frühere Weg
+> (`ffmpeg -cpuflags 0`) ist nur noch als Dev-Crate `crates/oxiframe-ffmpeg-ref` für Referenzvergleiche erhalten. Ein anderer
+> früherer Weg (ffmpeg mit SIMD, YUV→RGB in Rust, `src/yuv.rs`, 2,05× weniger CPU-Zeit, Rückfall auf die alte Kette) liegt auf dem Branch
+> `rust-decoder`; dort stehen auch die Studien zum Rust-Decoder. Verweise auf `OXIFRAME_LEGACY_DECODE`, `src/yuv.rs` und
+> `tests/decode_paths.rs` in `docs/kalibrierung.md` und `docs/studie-ffmpeg-rust.md` beziehen sich auf diesen Branch.
 >
-> **Entscheidung (2026-12-16): nicht mergen, Branch nur als Archiv behalten.** Der letzte Commit des Branches ist Vorfahre von `main`,
-> sein Umbau wurde dort bewusst zurückgenommen. Der Vorteil ist überholt: Die CLI nutzt inzwischen den bitgleichen PDQ-Port
-> (`oxiframe-core`), und die Videokette `oxiframe-video` (SIMD-Fork von `rust_h264`, eigene YUV→RGB-Pfade) deckt die Formate bitgleich
-> ab. Gemessen auf `tears60.mov` (1080p, 1 Hash je Sekunde, unbelastete Maschine): CLI mit ffmpeg `-cpuflags 0` 9,3 s CPU und 2,1 s Wand
-> (ffmpeg dekodiert parallel); `oxiframe-video` voll 17,6 s CPU, 17,8 s Wand; mit `--skip` 8,7 s CPU, 8,9 s Wand. Die Kette im Überspring-Modus
-> ist also CPU-gleich zu ffmpeg, aber einteilig in der Wandzeit etwa 4-mal langsamer; ein Umstieg der CLI brächte keine CPU-Ersparnis und
-> ein zusätzliches Risiko. Die CLI bleibt bei ffmpeg `-cpuflags 0` als Referenz (gegen sie wird die Kette geprüft). Neu prüfen, wenn die CLI
-> parallele Teile nutzen soll oder ffmpeg als Abhängigkeit entfallen soll.
+> **Historisch (2026-12-16, vor dem Ausstieg aus ffmpeg): Branch `rust-decoder` nicht mergen, nur als Archiv behalten.** Sein Umbau wurde
+> auf `main` bewusst zurückgenommen. Damals gemessen auf `tears60.mov` (1080p, 1 Hash je Sekunde, unbelastete Maschine): CLI mit ffmpeg
+> `-cpuflags 0` 9,3 s CPU und 2,1 s Wand (ffmpeg dekodiert parallel); `oxiframe-video` voll 17,6 s CPU, 17,8 s Wand; mit `--skip`
+> 8,7 s CPU, 8,9 s Wand: CPU-gleich zu ffmpeg, einteilig in der Wandzeit etwa 4-mal langsamer. Die Bedingung der damaligen Entscheidung
+> („neu prüfen, wenn die CLI parallele Teile nutzen soll oder ffmpeg als Abhängigkeit entfallen soll“) ist mit den Schritten 4 und 5
+> des Plans eingetreten und umgesetzt: parallele Teile in der CLI, Messung in Abschnitt 1 (`tears60.mov` 1,9 s mit 6 Threads gegen 2,1 s
+> ffmpeg-Referenz).

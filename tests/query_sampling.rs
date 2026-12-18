@@ -2,22 +2,17 @@
 //!
 //! Index aus `testdata/orig.mp4` mit 1 s Abstand, Anfrage `testdata/clip.mp4` (8 s, beginnt bei 5 s im Original).
 //! Mit 1 s Abstand hat die Anfrage 8 Frames, mit 0,5 s etwa 16; der Versatz +5 s bleibt gefunden.
-//! Ohne `ffmpeg` oder ohne die Testvideos überspringt sich der Test.
+//! Braucht kein ffmpeg (die CLI nutzt die reine Rust-Kette); ohne die Testvideos überspringt sich der Test.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn ready() -> bool {
-    let ffmpeg = Command::new("ffmpeg")
-        .arg("-version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
     let videos = Path::new("testdata/orig.mp4").exists() && Path::new("testdata/clip.mp4").exists();
-    if !(ffmpeg && videos) {
-        eprintln!("ffmpeg oder testdata/{{orig,clip}}.mp4 fehlt, übersprungen");
+    if !videos {
+        eprintln!("testdata/{{orig,clip}}.mp4 fehlt, übersprungen");
     }
-    ffmpeg && videos
+    videos
 }
 
 fn run(args: &[&str]) -> String {

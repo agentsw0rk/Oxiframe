@@ -1,13 +1,15 @@
 //! Zeitbasis-Tests (F5/F6/F7): Wie verhalten sich Hashing und Alignment, wenn die Zeitachse eines
 //! Videos nicht der einfachen Annahme "Frame-Nummer / mittlere Bildrate" entspricht?
 //!
-//! `hash_video` nimmt die Zeit aus den Zeitstempeln (PTS, von `ffmpeg` im selben Lauf geliefert,
+//! `hash_video` (reine Rust-Kette) nimmt die Zeit aus den Zeitstempeln (PTS aus dem Demuxer,
 //! Frame 0 = 0 s); nur wenn sie unbrauchbar sind, gilt `Frame-Nummer / Bildrate`.
 //! Die Tests erzeugen mit `ffmpeg` ein Basisvideo (6 verschiedene Szenen zu je 20 s, 320x240, 25 fps)
 //! und Varianten davon, hashen beide (1 Frame/s) und prüfen `align` (Anfrage = Variante, Ziel =
 //! Basis): erwartet ein durchgehendes Segment mit Versatz ca. 0 und Grenzen auf 2 s genau.
 //!
-//! Ohne `ffmpeg`/`ffprobe` im PATH überspringen sich die Tests. Die Videos liegen in
+//! ffmpeg dient hier nur als Werkzeug, um die Clips zu erzeugen (die CLI braucht es nicht). Ohne `ffmpeg`/`ffprobe`
+//! im PATH überspringen sich die Tests mit Hinweis; die Ablehnung nicht unterstützter Container prüft zusätzlich
+//! `golden_avi_is_rejected_by_name` ohne ffmpeg am eingecheckten Golden-Clip. Die Videos liegen in
 //! `$TMPDIR/oxiframe-time-base` und werden wiederverwendet.
 
 use std::path::{Path, PathBuf};
@@ -224,21 +226,6 @@ fn make_videos(dir: &Path) {
         a.extend(x264);
         let out = p("jump.mkv");
         a.push(&out);
-        ffmpeg(&a);
-    }
-    // Rohes H.264 ohne Container-Zeitstempel und AVI mit B-Frames.
-    if !ready("raw.h264") {
-        let mut a = vec!["-i", &base];
-        a.extend(x264);
-        let out = p("raw.h264");
-        a.extend(["-f", "h264", &out]);
-        ffmpeg(&a);
-    }
-    if !ready("bf.avi") {
-        let mut a = vec!["-i", &base];
-        a.extend(x264);
-        let out = p("bf.avi");
-        a.extend(["-bf", "2", &out]);
         ffmpeg(&a);
     }
     if !ready("offset.mkv") {
@@ -465,14 +452,49 @@ fn timestamp_oddities_give_one_segment() {
     }
 }
 
-/// Schritt 4 (`docs/plan-ohne-ffmpeg.md`): Die CLI hasht nur noch mit der reinen Rust-Kette. Ein roher Elementarstrom
-/// (ohne Container-Zeitstempel) und AVI (B-Frames) lehnt sie benannt ab, statt mit ffmpeg zu raten; Schritt 7 räumt auf.
+/// Die CLI hasht nur mit der reinen Rust-Kette (`docs/plan-ohne-ffmpeg.md`). Ein roher Elementarstrom (ohne
+/// Container-Zeitstempel) und AVI (B-Frames) werden benannt abgelehnt (`unsupported:container`), statt zu raten.
+/// ffmpeg erzeugt hier nur zwei kleine Clips (3 s) als Werkzeug; ohne ffmpeg überspringt sich der Test.
 #[test]
 fn raw_h264_and_avi_are_rejected_by_name() {
-    let Some(s) = setup() else { return };
-    for name in ["raw.h264", "bf.avi"] {
-        let error = hash_video(&s.dir.join(name), Sampling::default()).expect_err(name);
-        let text = format!("{error:#}");
-        assert!(text.contains("unsupported:container"), "{name}: {text}");
+    if !have("ffmpeg") {
+        eprintln!("ffmpeg nicht gefunden (nur zum Erzeugen der Clips), übersprungen");
+        return;
     }
+    let dir = std::env::temp_dir().join("oxiframe-time-base-reject");
+    std::fs::create_dir_all(&dir).expect("Ordner anlegen");
+    let src = "mandelbrot=size=320x240:rate=25";
+    let x264 = [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+    ];
+    let raw = dir.join("raw.h264");
+    let avi = dir.join("bf.avi");
+    let (raw_s, avi_s) = (raw.to_string_lossy(), avi.to_string_lossy());
+    let mut a = vec!["-t", "3", "-f", "lavfi", "-i", src];
+    a.extend(x264);
+    a.extend(["-f", "h264", &raw_s]);
+    ffmpeg(&a);
+    let mut a = vec!["-t", "3", "-f", "lavfi", "-i", src];
+    a.extend(x264);
+    a.extend(["-bf", "2", &avi_s]);
+    ffmpeg(&a);
+    for path in [raw, avi] {
+        let error = hash_video(&path, Sampling::default()).expect_err("abgelehnt");
+        let text = format!("{error:#}");
+        assert!(text.contains("unsupported:container"), "{path:?}: {text}");
+    }
+}
+
+/// Wie oben, aber ohne ffmpeg: der eingecheckte Golden-Clip `reject_mpeg4.avi` (MPEG-4 ASP in AVI).
+#[test]
+fn golden_avi_is_rejected_by_name() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/clips/reject_mpeg4.avi");
+    let error = hash_video(&path, Sampling::default()).expect_err("abgelehnt");
+    let text = format!("{error:#}");
+    assert!(text.contains("unsupported:container"), "{text}");
 }

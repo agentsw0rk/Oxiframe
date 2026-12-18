@@ -3,6 +3,8 @@
 # Ausgaben (tests/golden/expected) mit einer Referenz-Binärdatei. Siehe tests/golden/README.md und
 # docs/plan-ohne-ffmpeg.md, Abschnitt 3.3.
 #
+# Entwicklungswerkzeug: ffmpeg (und x264/x265) wird nur zum Erzeugen der Clips gebraucht; die Tests selbst laufen ohne.
+#
 # Aufruf: scripts/make-golden.sh [--force] [--expected REF_BIN] [--chain CHAIN_BIN] [--work DIR]
 #
 #   (ohne Option)      Clips in einem Arbeitsordner erzeugen, mit tests/golden/SHA256SUMS vergleichen, fehlende

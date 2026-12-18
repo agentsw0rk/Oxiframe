@@ -1,6 +1,7 @@
 #!/bin/sh
 # Erzeugt grosse HEVC-Testclips (libx265) aus vorhandenen H.264-Annex-B-Quellen fuer
 # `OXIFRAME_HEVC_CLIPS=<ziel> cargo test --release -p oxiframe-video --test hevc_bitexact -- --nocapture`.
+# Entwicklungswerkzeug: ffmpeg erzeugt hier nur Testclips (die CLI `oxiframe` braucht kein ffmpeg).
 # Aufruf: scripts/hevc-clips.sh <Quelle.h264> <Ziel-Verzeichnis> <Name> <Bilder>
 set -eu
 src=$1; dst=$2; name=$3; n=$4

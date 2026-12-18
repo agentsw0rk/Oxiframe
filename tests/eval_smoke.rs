@@ -3,11 +3,10 @@
 //! Film `orig` (und `other`, dessen Hold-out das ganze Video ist) im Index; Anfragen: `clip.mp4`
 //! (Ausschnitt 5..13 s), `reenc.mkv` (stark komprimiert), `crop.mp4`, `flip.mp4`, dazu `other.mp4` als Negativ. Manifest und TSVs entstehen in `$TMPDIR/oxiframe-eval-smoke-*`.
 //!
-//! Ohne `ffmpeg`/`ffprobe` im PATH oder ohne die Testvideos überspringt sich der Test (die Videos
-//! erzeugt `scripts/run-tests.sh video`).
+//! Braucht kein ffmpeg (die Kette ist reines Rust); ohne die Testvideos überspringt sich der Test (die Videos
+//! erzeugt `scripts/run-tests.sh video`, nur dafür braucht es ffmpeg).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::Result;
 use oxiframe::align::AlignConfig;
@@ -21,14 +20,6 @@ use oxiframe::hash::hash_video;
 use oxiframe::index::IndexBuilder;
 use oxiframe::ingest::Sampling;
 
-fn have(tool: &str) -> bool {
-    Command::new(tool)
-        .arg("-version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
 const MANIFEST: &str = "clip\tkind\tfilm\tstart\tlen\ttempo\ttransform\tgroup\temb\n\
     clip.mp4\tpos\torig\t5\t8\t1\tcopy\tg1\t0\n\
     reenc.mkv\tpos\torig\t0\t20\t1\tcrf38\tg2\t0\n\
@@ -40,10 +31,6 @@ const MANIFEST: &str = "clip\tkind\tfilm\tstart\tlen\ttempo\ttransform\tgroup\te
 const CLIPS: [&str; 5] = ["clip.mp4", "reenc.mkv", "crop.mp4", "flip.mp4", "other.mp4"];
 
 fn setup(name: &str) -> Result<Option<PathBuf>> {
-    if !have("ffmpeg") || !have("ffprobe") {
-        eprintln!("ffmpeg/ffprobe nicht gefunden, eval-Smoke-Test übersprungen");
-        return Ok(None);
-    }
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
     let needed = ["orig.mp4", "other.mp4"];
     if !needed.iter().chain(&CLIPS).all(|f| data.join(f).exists()) {

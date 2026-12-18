@@ -215,56 +215,37 @@ fn cli_hash_image_equals_pdqhash_on_random_images() {
     assert_eq!(bad, 0, "Abweichungen bei {count} Zufallsbildern");
 }
 
-/// Echte Frames: `ffmpeg` liefert RGB24-Frames aus den Testvideos (wie die CLI sie bekommt), jeder
-/// wird mit `hash_image` und mit `pdqhash` gehasht. Übersprungen, wenn ffmpeg oder ein Video fehlt.
+/// Echte Frames: Die Videokette (`for_each_frame`, ohne ffmpeg) liefert RGB24-Frames (jeden 10. bei 25 Bildern/s)
+/// aus den eingecheckten Golden-Clips und den Testvideos in `testdata/`; jeder wird mit `hash_image` und mit
+/// `pdqhash` gehasht. Fehlende Testvideos werden übersprungen, die Golden-Clips sind immer da.
 #[test]
 fn cli_hash_image_equals_pdqhash_on_real_frames() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    use oxiframe::ingest::{Decode, Sampling, for_each_frame};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let paths = [
+        root.join("tests/golden/clips/h264_b3.mp4"),
+        root.join("tests/golden/clips/h264_odd.mp4"),
+        root.join("testdata/orig.mp4"),
+        root.join("testdata/crop.mp4"),
+        root.join("testdata/clip.mp4"),
+    ];
     let mut checked = 0;
-    for name in ["orig.mp4", "crop.mp4", "clip.mp4"] {
-        let path = root.join(name);
+    for path in paths {
         if !path.exists() {
             continue;
         }
-        let Ok(probe) = std::process::Command::new("ffprobe")
-            .args([
-                "-v",
-                "error",
-                "-select_streams",
-                "v:0",
-                "-show_entries",
-                "stream=width,height",
-            ])
-            .args(["-of", "csv=p=0"])
-            .arg(&path)
-            .output()
-        else {
-            continue;
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let sampling = Sampling {
+            seconds_per_hash: 0.4,
+            downsample: None,
         };
-        let probe = String::from_utf8_lossy(&probe.stdout).trim().to_owned();
-        let Some((w, h)) = probe.split_once(',') else {
-            continue;
-        };
-        let (w, h): (u32, u32) = (w.parse().unwrap(), h.parse().unwrap());
-        let Ok(out) = std::process::Command::new("ffmpeg")
-            .args(["-nostdin", "-v", "error", "-i"])
-            .arg(&path)
-            .args(["-vf", "select=not(mod(n\\,10))", "-vsync", "vfr"])
-            .args(["-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
-            .output()
-        else {
-            continue;
-        };
-        if !out.status.success() {
-            continue;
-        }
-        let frame_len = (w * h * 3) as usize;
-        for raw in out.stdout.chunks_exact(frame_len) {
-            let img = RgbImage::from_raw(w, h, raw.to_vec()).unwrap();
-            let got = hash_image(&img).unwrap();
-            assert_eq!(got, reference(img), "{name}");
+        let mut on_frame = |f: oxiframe::ingest::Frame| {
+            let got = hash_image(&f.image).unwrap();
+            assert_eq!(got, reference(f.image), "{name}");
             checked += 1;
-        }
+        };
+        for_each_frame(&path, sampling, Decode::fixed(1), Some(&mut on_frame)).unwrap();
     }
+    assert!(checked > 0, "keine echten Frames geprüft");
     eprintln!("echte Frames geprüft: {checked}");
 }

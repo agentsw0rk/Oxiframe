@@ -1,7 +1,7 @@
 //! SigLIP-Embeddings gegen lokale Testvideos in `testdata/`.
 //!
 //! Läuft nur, wenn `OXIFRAME_SIGLIP_DIR` auf einen Ordner mit `model.safetensors`
-//! zeigt und `ffmpeg`/`ffprobe` installiert sind. Fehlende Videos werden übersprungen.
+//! zeigt (ffmpeg wird nicht gebraucht). Fehlende Videos werden übersprungen.
 
 use std::path::Path;
 

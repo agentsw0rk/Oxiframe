@@ -3,7 +3,15 @@
 Stand 2026-12-15, Branch `wasm-core`. Das ist ein Konzept mit kleinen Messungen. Im Repo wurde nur diese Datei angelegt.
 Messwerkzeuge, Testclips und Logs liegen unter `/work/study/formats/` (siehe Abschnitt 12).
 
-**Referenz** ist immer `oxiframe hash` (CLI, `src/ingest.rs`). Die CLI ruft ffmpeg mit `-cpuflags 0` auf,
+> **Hinweis (Stand nach Schritt 6 des [Plans ohne ffmpeg](plan-ohne-ffmpeg.md)):** Die CLI `oxiframe` nutzt seit Schritt 4 selbst die
+> Videokette `oxiframe-video`; die hier genannten Ablehnungen (`unsupported:<grund>`) betreffen deshalb **auch die CLI** (Meldung mit Grund,
+> Exit-Code 3, Zusammenfassung je Grund bei `index build`). Ein Format, das hier nicht nachgebaut wird, ist für die CLI nicht mehr hashbar.
+> Mit „Referenz `oxiframe hash`“ ist im Folgenden die frühere ffmpeg-CLI gemeint, heute das Dev-Crate `crates/oxiframe-ffmpeg-ref` (und die
+> Goldens unter `tests/golden/`). Die Reihenfolge der nächsten Etappen nach Nutzen für die CLI steht in
+> [plan-ohne-ffmpeg.md](plan-ohne-ffmpeg.md) Abschnitt 4 (H.264 in TS/M2TS ist inzwischen erledigt, Etappe 6; dann NTSC-Soft-Telecine im PS,
+> AVI-Demux mit MPEG-4 ASP, AV1 nach Bestand, VC-1 nur bei nachgewiesenem Bedarf; das ist eine Empfehlung, kein Beschluss).
+
+**Referenz** war bei Erstellung dieses Plans `oxiframe hash` (CLI, `src/ingest.rs`). Die damalige CLI rief ffmpeg mit `-cpuflags 0` auf,
 mit `-map 0:v:0 -fps_mode passthrough` und dem Filter `select='not(mod(n,N))',scale=iw:ih:flags=lanczos,format=rgb24`.
 Installiert ist **ffmpeg 8.1.2-2ubuntu2** (libswscale 9.5.102). Zum Nachlesen lag der Quelltext von ffmpeg 8.1.2
 unter `/work/study/formats/ffmpeg-src/` (nur gelesen). Die Binärdateien `oxiframe` und `oxiframe-video` stammen vom
