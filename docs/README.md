@@ -18,7 +18,7 @@ Die Dokumentation ist nach vier Fragen gegliedert. Den Einstieg gibt die [README
 | [wasm-kern.md](wasm-kern.md) | Der WASM-Kern `oxiframe-core`/`oxiframe-wasm` nach ahornblatt Tool-ABI v1: JSON-Format, Messwerte, nötige Limits, `hash_frames` |
 | [kalibrierung.md](kalibrierung.md) | Messung der Schwellen auf einem Korpus aus vier Blender-Filmen (PDQ und Embeddings) |
 | [ahornblatt-anpassungen.md](ahornblatt-anpassungen.md) | Liste der nötigen Änderungen in ahornblatt für ein Oxiframe-WASM-Tool (Grenzen, Dateizugriff, Auslieferung, Index) |
-| [plan-video-embeddings.md](plan-video-embeddings.md) | Plan einer Machbarkeitsstudie: Video-Embeddings je Segment (X-CLIP u. a.) gegen SigLIP je Frame; Stufe A und B erledigt (Lizenz bedingt; X-CLIP B/32 läuft als Versuchscrate in candle und stimmt mit dem Testvektor der Transformers überein; kein Abbruchkriterium erfüllt), Stufen C bis E offen |
+| [plan-video-embeddings.md](plan-video-embeddings.md) | Plan einer Machbarkeitsstudie: Video-Embeddings je Segment (X-CLIP u. a.) gegen SigLIP je Frame; Stufe A bis C erledigt (Lizenz bedingt; X-CLIP B/32 läuft als Versuchscrate in candle und stimmt mit dem Testvektor der Transformers überein; Stufe C: Segmentindex und Phase gemessen, Abbruchkriterium Phase nicht erfüllt, B0 gegen X-CLIP auf den Testclips nicht entscheidbar), Stufen D und E offen |
 | [plan-performance.md](plan-performance.md) | Plan zur Laufzeit-Performance (Aussage „20-fach“ eines ffmpeg-Entwicklers): belegte Zahlen, Lesarten der Aussage, Parallelisierungs-Analyse mit Amdahl-Rechnung, Hebel unter Bitgleichheit, Messplan, Stufen, Fragen; nicht begonnen |
 
 ## Hintergrund (historisch, bleibt unverändert)

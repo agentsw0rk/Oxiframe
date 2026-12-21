@@ -165,8 +165,11 @@ X-CLIP je Segment.
 - **Kalibrierkorpus** (`scripts/make-corpus.sh`, Seed 1, Teilmenge `emb=1`): 240 Positive (6 Basis-Clips je Film zu 6, 15 oder 30 s, 10
   Varianten: copy, eq, pal, crop10, scale50, crop20, crf35, hflip, logo, combo_b), 48 `samefilm`, 6 `synthetic`, Filmindex aus vier
   Blender-Filmen (Tears of Steel, Elephants Dream, Big Buck Bunny, Sintel). Liegt lokal unter `testdata/corpus/`, nicht im Git.
-- **Testclips im Repo** (`testdata/`): `orig.mp4`, `clip.mp4`, `crop.mp4`, `flip.mp4`, `reenc.mkv`, `other.mp4` für schnelle
-  Rauchtests der Kategorien Crop, Reenc, Flip und fremd.
+- **Testclips** (`testdata/`, **nicht im Repo**: `.gitignore` schließt `/testdata/*` aus, im Git liegt nur `.gitkeep`): `orig.mp4`, `clip.mp4`, `crop.mp4`,
+  `flip.mp4`, `reenc.mkv`, `other.mp4` für schnelle Rauchtests der Kategorien Crop, Reenc, Flip und fremd. `scripts/run-tests.sh` (`ensure_videos`) erzeugt sie bei Bedarf mit ffmpeg [gelesen]: `orig` aus der Quelle `mandelbrot`,
+  `other` aus `life` (je 320×240, 20 s), `clip` = 8 s ab 5 s aus `orig`, `flip` = hflip, `crop` = 80 % Zuschnitt, `reenc` = H.264 mit crf 38. Die Clips unter `/work/oxiframe/testdata` (Stufen B und C) stimmen damit nicht überein [gemessen]:
+  640×360, `crop.mp4` 384×216, `reenc.mkv` HEVC 320×180; ihr Erzeugungsbefehl ist nicht belegt (nicht geprüft). Die Clips im Arbeitsbaum von `main` (`testdata/`) haben die Maße des Skripts (320×240, `crop` 256×192) [gemessen].
+  Alle sind synthetisch (Mandelbrot-Zoomfahrt, Game of Life; bei den Clips unter `/work/oxiframe/testdata` am Standbild gesehen), kein Realmaterial. `scripts/make-golden.sh` gibt es in diesem Zweig nicht.
 
 **Grenzen der Datenbasis.**
 
@@ -629,7 +632,164 @@ Laden ohne Text), die nur bei gesetztem `OXIFRAME_XCLIP_DIR` laufen und sich son
 
 Gesamtlauf `cargo test --release --workspace --no-fail-fast` mit `testdata` aus `/work/oxiframe/testdata`: 373 bestanden, 0 fehlgeschlagen, 8 ignoriert (davor 357; 16 neue Tests des Crates, die Modelltests ohne `OXIFRAME_XCLIP_DIR` überspringen sich). Mit den kleineren Clips des Arbeitsverzeichnisses schlug `query_sampling` fehl (Versatz +5,1 statt +5,0 s), unabhängig von diesem Crate.
 
-### Stufe C: noch nicht begonnen
+### Stufe C: Segmentierung und Index-Raster (Stand 2026-12-21)
+
+Ort: Versuchscrate `crates/oxiframe-xclip`. Neu: `examples/segments.rs` (Messprogramm, alle Pfade als Argumente), in `src/segment.rs` die Rechenfunktionen `segment_starts`, `index_bytes_per_vector`, `index_bytes_per_second`, `index_file_size`
+(3 Rechentests), `tests/segment_index.rs` (2 Tests ohne Modell: Index mit 512 Dimensionen, Größenrechnung, `query_video_aligned` bei Abstand H). Weder CLI noch andere Crates noch das Indexformat wurden geändert,
+keine neue Abhängigkeit. Aufruf: `OXIFRAME_XCLIP_DIR=... OXIFRAME_SIGLIP_DIR=... segments <phase|copies|foreign|align|bench|all> <testdata> <blender-ordner|-> <ausgabeordner>`; berechnete Vektoren stehen in
+`<ausgabeordner>/vectors.txt` (hier `/tmp/claude-0/s/334558198878/scratchpad/c/`, nicht im Repo).
+
+**Datenbasis [gemessen].** Testclips aus `/work/oxiframe/testdata` (nicht im Git): `orig.mp4` (H.264, 640×360, 25 Bilder/s, 20 s), `clip.mp4` (8 s, ab 5 s aus `orig.mp4`), `flip.mp4` (20 s), `crop.mp4` (384×216, 20 s), `reenc.mkv`
+(HEVC, 320×180), `other.mp4` (20 s). Der Bildinhalt ist synthetisch (Standbild angesehen): `orig` ist eine Mandelbrot-Zoomfahrt, `other` ein schwarzweißes Game-of-Life-Muster. Blender-Filme aus `/work/oxiframe/testdata/blender` als
+fremde Videos: Big Buck Bunny (1080p), Sintel (1920×818), Tears of Steel (1280×534), je 20 Segmente ab 30 s im Abstand 25 s, dazu jeder 8. Frame der Datei (ein Teil der Big-Buck-Bunny-Segmente der gestauchten Variante stammt aus einem früheren
+Lauf mit jedem 4. Frame; die Frame-Wahl ist der nächste vorhandene Frame, also bis etwa 0,1 s neben dem Zielzeitpunkt). **Elephants Dream wurde von der Videokette abgelehnt** (`unsupported:frame_rate_unreliable`), es bleiben 3 Filme,
+davon 2 animiert (Big Buck Bunny, Sintel). Segmentzeitstempel = Segmentanfang aus den PTS, 8 Frames gleichmäßig `Anfang + i·L/8`. Grenzen: die Testclips sind eine einzige glatte Zoomfahrt (benachbarte Segmente ähneln sich stark), `other` ist
+fast schwarz; die Blender-Segmente sind wenige und zeitlich dünn gestreut; keine Handy-, Stream- oder Screenrecordings.
+
+**Vorverarbeitung.** (a) Stauchen auf 224×224 in der Videokette (wie bisher); (b) PIL-Bilinear auf die kurze Seite 224 und Zuschnitt in der Mitte aus den Originalframes (der Code aus Stufe B; bei den Filmen auf dem Originalframe gerechnet).
+B0 nutzt wie `src/embed.rs` immer die gestauchten Frames (SigLIP ist auf Stauchung trainiert); B0 hat deshalb keine Crop-Variante.
+
+#### 1. Kopien gegen fremdes Video, phasengleich (Segmente bei Vielfachen von L, je Video 10, 5, 2 Segmente)
+
+| L (s) | Merkmal | flip min bis max | crop min bis max | reenc min bis max | `other` größter Wert (alle Paare) | Trennabstand |
+|---|---|---|---|---|---|---|
+| 2 | X-CLIP gestaucht | 0,973 bis 0,991 | 0,856 bis 0,956 | 0,860 bis 0,978 | 0,720 | +0,137 |
+| 2 | X-CLIP Crop | 0,958 bis 0,993 | 0,897 bis 0,959 | 0,854 bis 0,943 | 0,724 | +0,130 |
+| 2 | B0 | 0,989 bis 0,998 | 0,965 bis 0,981 | 0,921 bis 0,964 | 0,711 | +0,209 |
+| 4 | X-CLIP gestaucht | 0,976 bis 0,993 | 0,926 bis 0,955 | 0,881 bis 0,975 | 0,681 | +0,200 |
+| 4 | X-CLIP Crop | 0,968 bis 0,993 | 0,928 bis 0,962 | 0,874 bis 0,938 | 0,712 | +0,162 |
+| 4 | B0 | 0,993 bis 0,997 | 0,972 bis 0,981 | 0,928 bis 0,963 | 0,712 | +0,216 |
+| 8 | X-CLIP gestaucht | 0,991 bis 0,995 | 0,959 bis 0,960 | 0,960 bis 0,977 | 0,688 | +0,271 |
+| 8 | X-CLIP Crop | 0,988 bis 0,994 | 0,956 bis 0,957 | 0,920 bis 0,927 | 0,709 | +0,211 |
+| 8 | B0 | 0,994 bis 0,998 | 0,979 bis 0,983 | 0,945 bis 0,958 | 0,703 | +0,242 |
+
+Trennabstand = kleinster Kopienwert (flip, crop, reenc) minus größter `other`-Wert. Der Center-Crop ist auf diesen Clips nicht besser als das Stauchen: kleinerer Trennabstand bei allen L, bei Re-Encode niedriger, nur bei `crop.mp4` und L = 2
+höher (Minimum 0,897 gegen 0,856). Kosten der Crop-Vorverarbeitung: 0,022 s je Segment bei 640×360 [gemessen]. Die Werte für `crop.mp4` sind außerdem durch die Zoomfahrt verzerrt (ein Ausschnitt einer Zoomfahrt ähnelt einem späteren Zeitpunkt, siehe 4).
+
+#### 2. Phase: `clip.mp4` gegen den passenden Ausschnitt in `orig.mp4`, Versatz d in 0,25-s-Schritten
+
+Anfrage: Segmente von `clip.mp4` bei c = 0, 1, … (7, 5 und 1 Segment für L = 2, 4, 8), Ziel: `orig.mp4` bei 5 + c + d, beide Vorzeichen von d. Zelle: Mittel (Minimum) über c und beide Vorzeichen. Alle Zeilen d = 0 bis L/2 stehen in den Rohdaten; hier eine Auswahl:
+
+| L | d (s) | X-CLIP gestaucht | X-CLIP Crop | B0 |
+|---|---|---|---|---|
+| 2 | 0 | 0,999 (0,998) | 0,999 (0,998) | 0,999 (0,999) |
+| 2 | 0,5 | 0,995 (0,988) | 0,996 (0,994) | 0,998 (0,997) |
+| 2 | 1,0 | 0,985 (0,975) | 0,988 (0,980) | 0,996 (0,994) |
+| 4 | 0 | 0,999 (0,999) | 0,999 (0,999) | 0,999 (0,999) |
+| 4 | 1,0 | 0,994 (0,991) | 0,994 (0,991) | 0,998 (0,997) |
+| 4 | 2,0 | 0,981 (0,959) | 0,983 (0,972) | 0,994 (0,991) |
+| 8 | 0 | 0,999 (0,999) | 0,999 (0,999) | 0,999 (0,999) |
+| 8 | 2,0 | 0,988 (0,987) | 0,989 (0,989) | 0,997 (0,996) |
+| 8 | 4,0 | 0,957 (0,953) | 0,964 (0,960) | 0,989 (0,988) |
+
+Kleinster Wert bei allen |d| bis H/2 (das ist der Phasenfehler des Index): X-CLIP gestaucht 0,988 (L 2, H 1), 0,975 (2, 2), 0,991 (4, 2), 0,959 (4, 4), 0,987 (8, 4), 0,953 (8, 8); X-CLIP Crop 0,994, 0,980, 0,991, 0,972, 0,989, 0,960;
+B0 0,997, 0,994, 0,996, 0,991, 0,996, 0,988. Der Kosinus fällt mit dem Versatz langsam; der Verlust wächst mit L und H und ist bei B0 am kleinsten. Vorbehalt: diese Kopie stammt aus einer glatten Zoomfahrt (siehe Datenbasis); in einer Szene
+mit Schnitten oder schneller Bewegung wäre der Verlust größer (nicht geprüft). Das 0,25-s-Raster ist durch die 25 Bilder/s genau auf Frames abgebildet; Zwischenwerte (Versatz zwischen zwei Frames) wurden nicht gemessen.
+
+#### 3. Fremde Videos (Näherung der Schwelle für FPR cross)
+
+Alle Paare aus verschiedenen Videos: `orig` gegen `other` (Segmente im Abstand L/2), alle gegen die 3 Filme, Film gegen Film. L = 2: 3841, L = 4: 2361, L = 8: 1696 Paare.
+
+| L | Merkmal | `orig` gegen `other` max | Film gegen `orig`/`other` max | Film gegen Film max | alle fremd max | alle fremd 99,9 % | gleiches Video (`orig`, Abstand ab L) max |
+|---|---|---|---|---|---|---|---|
+| 2 | X-CLIP gestaucht | 0,720 | 0,536 | 0,604 | 0,720 | 0,711 | 0,978 |
+| 2 | X-CLIP Crop | 0,724 | 0,579 | 0,631 | 0,724 | 0,723 | 0,982 |
+| 2 | B0 | 0,712 | 0,701 | 0,850 | 0,850 | 0,821 | 0,994 |
+| 4 | X-CLIP gestaucht | 0,682 | 0,517 | 0,549 | 0,682 | 0,679 | 0,964 |
+| 4 | X-CLIP Crop | 0,713 | 0,574 | 0,566 | 0,713 | 0,707 | 0,968 |
+| 4 | B0 | 0,712 | 0,704 | 0,831 | 0,831 | 0,824 | 0,989 |
+| 8 | X-CLIP gestaucht | 0,688 | 0,548 | 0,593 | 0,688 | 0,685 | 0,908 |
+| 8 | X-CLIP Crop | 0,709 | 0,577 | 0,624 | 0,709 | 0,708 | 0,927 |
+| 8 | B0 | 0,703 | 0,748 | 0,835 | 0,835 | 0,834 | 0,973 |
+
+Die letzte Spalte ist keine Fremdmessung: sie zeigt, wie ähnlich verschiedene Stellen derselben Zoomfahrt sind (`samefilm`-Verwechslung, H1). Sie liegt für alle Merkmale über dem größten Fremdwert; mit einer Schwelle über dem Fremdmaximum
+wären diese Verwechslungen auf diesem Clip nicht trennbar (die Zoomfahrt ist kein `samefilm`-Material, H1 bleibt für Stufe D offen). B0 ist bei den Blender-Filmen auffällig ähnlich (0,83 bis 0,85 zwischen verschiedenen Filmen); die Ursache wurde nicht untersucht.
+
+#### 4. Index (`OXIEMB01`, int8) und `query_video_aligned`
+
+**Befund Dimension.** `EmbIndexWriter` und `EmbIndex` nehmen **keine** feste Länge 768 an: `create` erlaubt 1 bis 65 536, `add_video` prüft gegen die angegebene `dim`; `DIMENSIONS = 768` gilt nur für `Embedder` und die CLI. Ein Index mit `dim` 512 und eigener
+`model_id` lässt sich also ohne Änderung am Hauptcrate schreiben, laden, per `verify` prüfen und durchsuchen; `check_model` lehnt eine fremde `model_id` ab (im Test geprüft). B0 hat dagegen 768 Dimensionen (Mittel von SigLIP-Vektoren) und damit 784 Byte je Vektor.
+Index je (L, H, Merkmal): `orig.mp4` mit Segmenten bei Vielfachen von H (Ablenker: die 3 Filme mit je 20 Segmenten im Abstand 25 s, `other.mp4` nicht im Index); Anfragen: `clip.mp4` (8 s), `flip.mp4`, `crop.mp4`, `reenc.mkv`, `orig.mp4`
+je als 12-s-Ausschnitt ab 5 s und ab 6,5 s (Anfragezeit ab 0, erwarteter Versatz 5 s bzw. 6,5 s; `clip.mp4`: 5 s), dazu `other.mp4` ab 5 s und 6,5 s als Negative: 9 positive, 2 negative Anfragen. Schwelle = größter Fremdwert aus 3 plus 0,005
+(zweite Schwelle: 99,9-%-Wert, sie liefert dieselben Treffer bis auf 1 Fehlalarm bei X-CLIP Crop, L = 8, wo der 99,9-%-Wert 0,708 knapp unter dem Fremdmaximum 0,709 liegt). `AlignConfig`: `offset_tolerance` = H (Abtastabstand), `max_gap` = max(5, 2H),
+`min_matches` 2 bei H <= 2, sonst 1 (der Standardwert 3 ist mit 8-s-Anfragen und H >= 2 nicht erreichbar: eine 8-s-Anfrage hat bei H = 4 nur 1 bis 2 Segmente; mit `min_matches` 1 statt 2 änderte sich bei H <= 2 die Zahl richtiger Treffer nicht).
+
+| L | H | Merkmal | richtig (davon Versatzfehler <= H/2) | Versatzfehler Median / max (s) | Segmente je Treffer | Dichte | Fehlalarm `other` |
+|---|---|---|---|---|---|---|---|
+| 2 | 1 | X-CLIP gestaucht | 7/9 (7) | 0,0 / 0,5 | 1,6 | 0,86 | 0/2 |
+| 2 | 1 | X-CLIP Crop | 7/9 (7) | 0,0 / 0,5 | 1,6 | 0,87 | 0/2 |
+| 2 | 1 | B0 | 7/9 (6) | 0,5 / 1,0 | 1,7 | 0,76 | 0/2 |
+| 2 | 2 | X-CLIP gestaucht | 7/9 (7) | 1,0 / 1,0 | 1,3 | 0,86 | 0/2 |
+| 2 | 2 | X-CLIP Crop | 7/9 (7) | 1,0 / 1,0 | 1,4 | 0,85 | 0/2 |
+| 2 | 2 | B0 | 7/9 (7) | 1,0 / 1,0 | 1,9 | 0,91 | 0/2 |
+| 4 | 2 | X-CLIP gestaucht | 7/9 (7) | 1,0 / 1,0 | 1,1 | 0,88 | 0/2 |
+| 4 | 2 | X-CLIP Crop | 7/9 (7) | 1,0 / 1,0 | 1,1 | 0,92 | 0/2 |
+| 4 | 2 | B0 | 7/9 (7) | 1,0 / 1,0 | 1,3 | 0,88 | 0/2 |
+| 4 | 4 | X-CLIP gestaucht | 9/9 (8) | 1,5 / 3,0 | 1,1 | 0,96 | 0/2 |
+| 4 | 4 | X-CLIP Crop | 9/9 (7) | 1,5 / 3,0 | 1,4 | 0,93 | 0/2 |
+| 4 | 4 | B0 | 9/9 (7) | 1,5 / 3,0 | 1,1 | 1,00 | 0/2 |
+| 8 | 4 | X-CLIP gestaucht | 9/9 (8) | 1,5 / 3,0 | 1,2 | 1,00 | 0/2 |
+| 8 | 4 | X-CLIP Crop | 9/9 (6) | 1,5 / 3,0 | 1,1 | 1,00 | 0/2 |
+| 8 | 4 | B0 | 9/9 (7) | 1,5 / 3,0 | 1,0 | 1,00 | 0/2 |
+| 8 | 8 | X-CLIP gestaucht | 9/9 (9) | 3,0 / 3,0 | 1,0 | 1,00 | 0/2 |
+| 8 | 8 | X-CLIP Crop | 9/9 (9) | 3,0 / 3,0 | 1,0 | 1,00 | 0/2 |
+| 8 | 8 | B0 | 9/9 (9) | 3,0 / 3,0 | 1,0 | 1,00 | 0/2 |
+
+„richtig“ = bestes Video ist `orig.mp4` und das Segment mit den meisten Treffern hat einen Versatzfehler <= H. Befunde [gemessen]:
+- Die Stelle in `orig.mp4` wird in allen Konfigurationen gefunden, der Versatz stimmt aber nur auf etwa H/2 genau (bei H = 1 bis 0,5 s, bei H = 8 bis 3 s): Anfrage- und Indexsegmente liegen nicht phasengleich, das Alignment kann nur Indexabstände wiedergeben.
+  Segmente je Treffer 1,0 bis 1,9 und Dichte 0,76 bis 1,0: die Treffer bilden bei grobem Raster kurze Abschnitte, keine lange Diagonale.
+- `crop.mp4` fehlt bei H <= 2 mit allen Merkmalen (Versatzfehler +3,0 bis +4,0 s, also falsche Stelle): die Zuschnitt-Kopie einer Zoomfahrt ähnelt einem späteren Zeitpunkt der Fahrt. Bei H >= 4 zählt dieser Fall nur wegen der Toleranz H als richtig (Fehler 3,0 s gegen H/2 = 2 s bei H = 4). Das ist ein Artefakt des Testclips, kein Merkmal der Modelle; es zeigt aber, dass Crop-Kopien einer Zoomfahrt im Segmentindex die Stelle nicht eindeutig ergeben.
+- `other.mp4` ergibt bei beiden Schwellen kein Treffer-Video (0/2 bei Schwelle Fremdmaximum plus 0,005); es steht nicht im Index, also ist das die Prüfung gegen die Ablenker (3 Filme) und `orig.mp4`.
+- X-CLIP und B0 liefern dieselbe Zahl richtiger Treffer; B0 hat bei L = 2, H = 1 einen größeren Versatzfehler (Median 0,5 gegen 0,0 s), bei L = 4, 8 gleich.
+
+**Indexgröße** (int8, nur `orig.mp4`, 19,96 s, Datei einschließlich Kopf 64 Byte und Videoliste 24 Byte):
+
+| L | H | Segmente | X-CLIP Datei (Byte) | X-CLIP Byte je s Film | Vektoren Byte je s (528/H) | B0 Datei (Byte) | B0 Byte je s |
+|---|---|---|---|---|---|---|---|
+| 2 | 1 | 19 | 10 120 | 507,0 | 528 | 14 984 | 750,7 |
+| 2 | 2 | 10 | 5368 | 268,9 | 264 | 7928 | 397,2 |
+| 4 | 2 | 9 | 4840 | 242,5 | 264 | 7144 | 357,9 |
+| 4 | 4 | 5 | 2728 | 136,7 | 132 | 4008 | 200,8 |
+| 8 | 4 | 4 | 2200 | 110,2 | 132 | 3224 | 161,5 |
+| 8 | 8 | 2 | 1144 | 57,3 | 66 | 1656 | 83,0 |
+
+Die Rechnung des Plans stimmt: 528 Byte je Vektor (512 + 16), bei H = 2 s 264 Byte je Sekunde Film, am Index nachgeprüft (10 Vektoren mal 528 plus 88 Byte Kopf und Liste gleich 5368). Dateigröße je Sekunde weicht ab, weil nur Segmente zählen, die ganz in den Film passen
+(L = 4 bei 20 s: 9 statt 10). Bei SigLIP je Frame mit 1 Bild/s sind es 784 Byte je Sekunde, für B0 mit H = 2 s 392.
+
+#### 5. Rechenzeit je Sekunde Film
+
+Median über 5 Läufe nach einem Aufwärmlauf, 6 Kerne (Standard), nur Modell (Dekodieren gleich für alle Verfahren und nicht eingerechnet); Last (`uptime`, Lastmittel 1 Minute) 2,17 vor und 3,29 nach dem Lauf (die Maschine ist nicht leer).
+X-CLIP B/32: 0,492 s je Segment im Stapel von 5 (Läufe 2,462 2,464 2,449 2,381 2,484 s für 5), 0,671 s für ein einzelnes Segment; SigLIP B/16 mit 8 Frames (ein B0-Segment): 1,598 s, also 0,200 s je Frame; Crop-Vorverarbeitung 0,022 s je Segment (640×360).
+
+| H (s) | X-CLIP gestaucht | X-CLIP Crop | B0 (8 SigLIP-Frames je Segment) | SigLIP je Frame, 1 Bild/s |
+|---|---|---|---|---|
+| 1 | 0,492 s | 0,514 s | 1,598 s | 0,200 s |
+| 2 | 0,246 s | 0,257 s | 0,799 s | |
+| 4 | 0,123 s | 0,128 s | 0,399 s | |
+| 8 | 0,062 s | 0,064 s | 0,200 s | |
+
+Der Planwert „etwa 0,45 s je Sekunde Video bei H = 2 s“ (Abschnitt 6, geschätzt) ist damit auf der Maschine 0,25 s [gemessen]. B0 kostet bei gleichem H das 3,2-Fache von X-CLIP, weil es 8 SigLIP-Frames je Segment rechnet; Frames, die benachbarte Segmente teilen,
+wurden nicht wiederverwendet (bei L > H wäre das möglich und würde B0 verbilligen; nicht gemessen). Das Dekodieren der langen Filme (einkernig, mehrere Minuten je Film) ist nicht Teil dieser Zahlen.
+
+#### 6. Abbruchkriterien der Stufe C
+
+**(i) Ähnlichkeit einer exakten Kopie bei Versatz H/2 unter der Schwelle für FPR cross <= 1e-3: nicht erfüllt, auf dieser Datenbasis.** Der kleinste Kosinus bei |Versatz| <= H/2 liegt bei X-CLIP gestaucht zwischen 0,953 und 0,991, bei X-CLIP Crop zwischen 0,960 und 0,994, bei B0 zwischen 0,988 und 0,997, in
+allen 18 Kombinationen (L, H, Merkmal) über dem größten Fremdwert (Abstand 0,145 bis 0,309; B0 knapper als X-CLIP, 0,145 bis 0,165 gegen 0,251 bis 0,309) und über dem 99,9-%-Wert. **Die Näherung ist schwach:** (1) das Fremdmaximum aus 1696 bis 3841 Paaren ist kein
+FPR 1e-3 mit Wilson-Grenze; die Paare sind zudem stark abhängig (wenige Videos, je Film 20 Segmente), die effektive Stichprobe ist klein; (2) die Fremdseite besteht aus 2 synthetischen Clips und 3 Filmen (2 animiert); (3) die Kopienseite (Phase) stammt von einer einzigen glatten
+Zoomfahrt; (4) die Schwelle des Kalibrierkorpus (240 Positive, `samefilm`, mehr Filme) kommt erst in Stufe D. Das Ergebnis heißt: das Kriterium löst auf diesen Daten nicht aus, es ist aber keine Entlastung für Szenen mit Schnitten oder schneller Bewegung. Auffällig
+bleibt, dass das gleiche Video an anderer Stelle (Spalte „gleiches Video“, 0,908 bis 0,994) über dem Fremdmaximum liegt; ob das bei echtem `samefilm`-Material trennbar ist, entscheidet Stufe D (H1).
+
+**(ii) B0 auf den Testclips nicht schlechter als X-CLIP: nicht entscheidbar auf den Testclips, Stufe D nötig.** Trennabstand (Abschnitt 1): B0 +0,209 / +0,216 / +0,242 gegen X-CLIP gestaucht +0,137 / +0,200 / +0,271 für L = 2 / 4 / 8, also B0 besser bei L = 2 und 4 (+0,072; +0,016), schlechter bei L = 8 (−0,029).
+Gegen die Blender-Filme dreht sich das Bild: B0 hat dort Fremdwerte bis 0,85 (X-CLIP bis 0,72), der Abstand der Kopien zum Fremdmaximum ist bei B0 kleiner (Abschnitt 6 (i)). Das Alignment ergibt gleiche Trefferzahlen (7/9 und 9/9); B0 hat bei L = 2, H = 1 einen größeren
+Versatzfehler. Die Unterschiede sind klein und gemischt und beruhen auf 5 synthetischen Videos (bei L = 8 nur 2 Segmente je Video); formal wäre „B0 nicht schlechter“ nach dem Trennabstand bei zwei von drei Längen erfüllt, ich werte das nicht als erfülltes
+Abbruchkriterium, weil die Gegenrichtung (Blender-Fremdwerte) und die kleine Stichprobe dagegen sprechen. Die Entscheidung, ob die Studie hier endet, liegt beim Auftraggeber; der Plan sieht dafür Stufe D vor, die B0 und X-CLIP auf dem Kalibrierkorpus gegeneinander misst.
+
+**Zu den Hypothesen.** H1 (`samefilm`): auf den Testclips nicht prüfbar. H8 (gleicher Speicher): der Index braucht bei H = 2 s 264 Byte je Sekunde gegen 784 bei SigLIP mit 1 Bild/s; ein Clip-Recall bei gleichem Budget wurde nicht gemessen (nur 9 positive Anfragen, Stufe D).
+Eine Aussage über H2 bis H7 folgt erst aus Stufe D.
+
+**Was nicht geprüft ist.** Phase auf bewegten Realszenen und mit Schnitten; Versatz zwischen zwei Frames; Recall und FPR auf dem Kalibrierkorpus; Rechenzeit unter 1 Thread; Wiederverwendung gemeinsamer Frames bei B0; B/16; WASM; die Ursache der hohen B0-Werte zwischen
+verschiedenen Filmen; Elephants Dream (von der Videokette abgelehnt); der Versatz wurde mit beiden Vorzeichen, aber nur an einer Kopie (`clip.mp4`) gemessen.
+
 
 ### Stufe D: noch nicht begonnen
 
