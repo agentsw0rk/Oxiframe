@@ -354,4 +354,175 @@ Abgerufen am 2026-12-18, nur Seitentext und Metadaten, nichts heruntergeladen au
 
 ## 10. Ergebnis
 
-noch nicht begonnen
+### Stufe A: Recherche und Lizenz (Stand 2026-12-21)
+
+Methode: nur Seitentext, JSON-Metadaten, Quelltext als Text und ein Range-Request auf die Kopfzeile der Gewichtsdatei (70 840 Byte von 786 MB).
+Nichts ausgeführt, nichts installiert, kein Modell geladen. Zusätzlich wurde die Annotationsdatei `train.csv` von Kinetics-400 (10,5 MB, Text)
+für eine Zählung gelesen. Rohdaten (nicht im Repo): `/tmp/claude-0/s/334558198878/scratchpad/xclip-header/` (`header.json`,
+`tensors.tsv` mit allen 593 Namen, Formen und Datentypen von B/32, `tensors16.tsv` für B/16, `grouped.tsv` mit Schichtindex zusammengefasst).
+Das Verzeichnis ist flüchtig und gehört nicht zum Ergebnis; die Zahlen unten stehen vollständig hier.
+
+**Abbruchkriterium Stufe A: nicht erfüllt.**
+
+- Lizenz: Für Modell und Trainingsdaten wurde keine belegte Einschränkung gefunden, die einen der denkbaren Anwendungsfälle ausschließt
+  (Modelllizenz MIT, Kinetics-Annotationen CC BY 4.0, für die Videos selbst keine Lizenzaussage). Das ist ein Befund aus Fundstellen, kein
+  Rechtsgutachten; offen sind vor allem die Nutzungsbedingungen von YouTube und die unverbindlichen, aber deutlichen Hinweise der Modellkarte von
+  OpenAI CLIP, aus dem X-CLIP initialisiert wird (siehe 1.). Der Hauptanwendungsfall ist weiterhin nicht festgelegt ([Work.md](../Work.md) Abschnitt 11);
+  die Aussage gilt deshalb nur unter dem Vorbehalt, dass die offenen Punkte bei der Festlegung nachgeprüft werden.
+- Architektur: Alle nötigen Operationen hat candle 0.11.1 (siehe 4.). Es wird kein `conv3d` und keine nicht vorhandene Operation gebraucht; der Nachbau
+  ist Komposition aus Vorhandenem, aber nicht durch Wiederverwendung der öffentlichen Typen möglich (Teile von `models::clip` sind privat).
+
+#### 1. Lizenz von Modell und Trainingsdaten
+
+| Gegenstand | Befund | Quelle |
+|---|---|---|
+| Modell X-CLIP B/32 (`microsoft/xclip-base-patch32`) | Lizenz MIT (Metadaten und Kopf der Modellkarte), nicht gated. Hinweis der Karte: „The team releasing X-CLIP did not write a model card for this model so this model card has been written by the Hugging Face team.“ Trainingsangabe: „trained fully-supervised on Kinetics-400“, 8 Frames, 224×224. [gelesen] | `huggingface.co/api/models/microsoft/xclip-base-patch32`, `…/resolve/main/README.md` |
+| Modell X-CLIP B/16, 8 Frames (`microsoft/xclip-base-patch16`) | Lizenz MIT, nicht gated; Karte wortgleich zu B/32 mit „patch resolution of 16“, „trained fully-supervised on Kinetics-400“. [gelesen] | API und `README.md` des Repos |
+| Modell X-CLIP B/16, 32 Frames (`…-zero-shot`) | Lizenz MIT; Karte: „trained on Kinetics-400“, 32 Frames. Die Zero-Shot-Ergebnisse (HMDB-51, UCF-101, Kinetics-600) betreffen die Auswertung, nicht das Training. [gelesen] | API und `README.md` |
+| Code und Gewichte, Original | `microsoft/VideoX`, Datei `LICENSE`: MIT-Lizenz, „Copyright (c) Microsoft Corporation“; sie gilt für das ganze VideoX-Repo. Der erste Satz der Datei nennt „2D-TAN: Learning 2D Temporal Localization Networks for Moment Localization with Natural Language“ (Kopfzeile des Gesamtrepos, für X-CLIP ohne Bedeutung). [gelesen] Die Gewichte liegen als Release-Dateien im Repo `nbl97/X-CLIP_Model_Zoo` (Verweis im README von X-CLIP); eine eigene Lizenzdatei dieses Repos wurde nicht gelesen. | `raw.githubusercontent.com/microsoft/VideoX/master/LICENSE`, `…/X-CLIP/README.md` |
+| Paper | arXiv 2208.02816 (Ni et al., ECCV 2022 Oral), Paper unter CC BY 4.0; „Code and models are available at https://aka.ms/X-CLIP“. Die Lizenz des Papers sagt nichts über die Gewichte. [gelesen] | `arxiv.org/abs/2208.02816` |
+| **Vorgeschaltetes Modell: OpenAI CLIP** | X-CLIP wird aus vortrainierten CLIP-Gewichten initialisiert (`xclip.py` lädt über `clip._download(clip._MODELS[name])`; README von X-CLIP: „The pretrained CLIP will be automatically downloaded“). Welches CLIP genau (vermutlich ViT-B/32 bzw. B/16 von OpenAI) wurde nicht geprüft. Lizenz von OpenAI CLIP: MIT, „Copyright (c) 2021 OpenAI“. Die **Modellkarte** von CLIP (nicht Teil der Lizenz) sagt: „**Any** deployed use case of the model - whether commercial or not - is currently out of scope“; „Certain use cases which would fall under the domain of surveillance and facial recognition are always out-of-scope“; zu den Trainingsdaten: „We do not intend for this dataset to be used as the basis for any commercial or deployed model and will not be releasing the dataset.“ Die Trainingsdaten (Bild-Text-Paare aus dem Netz, u. a. YFCC100M) sind nicht veröffentlicht. [gelesen, `openai/CLIP`, `model-card.md` und `LICENSE`] Ob diese Hinweise für Ableitungen verbindlich sind: nicht geprüft. | `github.com/openai/CLIP` (`model-card.md`, `LICENSE`), `microsoft/VideoX` `X-CLIP/models/xclip.py`, `X-CLIP/README.md` |
+| Trainingsdaten Kinetics-400 | Sammlung von **Links** auf YouTube-Videos, je etwa 10 s lange Ausschnitte; laut Paper „Each clip lasts around 10s and is taken from a different YouTube video“ (arXiv 1705.06950). [gelesen] Die Annotationen stehen laut der archivierten DeepMind-Seite (Stand 2023-09-21, nur über Zweitquelle gelesen) unter „Creative Commons Attribution 4.0 International License“ (Google Inc.); die Seite sage nicht, wie das für die Videos gilt (Dritte, YouTube-Uploads). Die Originalseite `deepmind.com/research/open-source/kinetics` leitet am 2026-12-21 auf `deepmind.google/` weiter (HTTP 302, [gelesen]); die eigene Prüfung der DeepMind-Seite war daher nicht möglich. Das GitHub-Repo `cvdfoundation/kinetics-dataset` (hostet die Videos) enthält keine Lizenzdatei und im README keine Lizenzaussage [gelesen]. Eine Aussage von VideoMAE-Nutzern, ein Paper nenne CC BY-NC 4.0 für Kinetics-400, ist ein ungeklärter Widerspruch (Issue `MCG-NJU/VideoMAE#107`, ohne Antwort) und für X-CLIP nicht belegt. | `arxiv.org/abs/1705.06950`; `computervisiononline.com/explains/kinetics/` (Zweitquelle); `github.com/cvdfoundation/kinetics-dataset`; `github.com/MCG-NJU/VideoMAE/issues/107` |
+| Anteil Creative-Commons-Videos | Die Annotationsdatei `https://s3.amazonaws.com/kinetics/400/annotations/train.csv` hat die Spalte `is_cc`. Von 246 534 Trainingszeilen haben 7 595 (3,1 %) `is_cc = 1`, 238 939 `is_cc = 0`. [gemessen, Zählung der Datei; die Bedeutung der Spalte (YouTube-CC-Kennzeichnung) ist hier nicht belegt, nur abgeleitet aus dem Namen] Das Modell wurde nach den vorliegenden Angaben auf den Trainingsdaten insgesamt trainiert, nicht nur auf diesem Teil. | `s3.amazonaws.com/kinetics/400/annotations/train.csv`, `…/readme.md` |
+| Weitergabe der Gewichte | Die MIT-Lizenz erlaubt Nutzung, Kopie, Änderung und Weitergabe, auch kommerziell. Oxiframe verteilt die Gewichte nicht: nur ein Skript mit SHA-256 lädt sie von Hugging Face (Vorbild `scripts/fetch-model.sh`). Zu Weitergabe oder Nutzung eines auf Videos Dritter trainierten Modells gibt keine der gelesenen Quellen eine Einschränkung an. Ob eine Rechtslage (Urheberrecht, Datenbankrecht, YouTube-Nutzungsbedingungen, Text und Data Mining) trotzdem Pflichten erzeugt: **nicht geprüft**. | eigene Bewertung der oben gelesenen Quellen |
+
+**Bewertung je denkbarem Hauptanwendungsfall.** Befund, keine Rechtsberatung. „Einschränkung“ heißt nur: in den gelesenen Quellen belegt.
+
+| Fall | Einschränkung (z. B. nicht kommerziell) belegt? | Offen |
+|---|---|---|
+| Duplikate finden | Nein. MIT für X-CLIP, kein „NC“ bei Modell oder Annotationen. Zum Vergleich: VideoMAE ist CC-BY-NC-4.0 (Abschnitt 3). | Hinweis der CLIP-Karte „deployed use out of scope“ (unverbindlich); YouTube-Bedingungen nicht geprüft. |
+| Rechte / Lizenz (Rechteinhaber, Content-Abgleich) | Nein. Kommerzieller Einsatz wird von MIT nicht ausgeschlossen. | Das Modell wurde auf Videos Dritter ohne Lizenz der Videos trainiert; ob das den Einsatz in einem rechtlich relevanten Abgleich beeinflusst, nicht geprüft. Hinweis der CLIP-Karte wie oben, hier wegen kommerziellem Einsatz am ehesten einschlägig. |
+| Forensik | Nein für die Lizenz. Die CLIP-Karte nennt „surveillance and facial recognition“ als „always out-of-scope“. | Ob Kopienabgleich von Videos darunter fällt, nicht geprüft; die Aussage ist ein Hinweis der Karte, keine Lizenzbedingung. Beweiskraft, Reproduzierbarkeit (Determinismus über CPUs, Abschnitt 7) und Datenschutz sind eigene Fragen. |
+| Suche (inhaltlich, auch Text zu Video) | Nein. Der Textzweig von X-CLIP gehört zu denselben MIT-Gewichten. | Hinweis der CLIP-Karte zu ungetesteten, unbeschränkten Einsätzen; für Suche in einer festen Sammlung wäre eine eigene Prüfung nach der Karte „in-domain testing“. Text zu Video ist nicht Teil der Studie (Abschnitt 1). |
+
+Gesamtbild: Es gibt keinen belegten „nicht kommerziell“-Ausschluss für X-CLIP. Der größte offene Punkt ist rechtlich, nicht lizenztechnisch (Daten Dritter ohne Lizenz der
+Videos, Hinweise der CLIP-Karte). SigLIP (Apache-2.0) hat dieselbe Art von Frage zu seinen Trainingsdaten (WebLI); sie wurde hier nicht geprüft und
+gehört vor einem Einsatz in Produktion für beide Modelle geklärt.
+
+#### 2. Architektur aus dem Quelltext
+
+Gelesen: `modeling_x_clip.py` (huggingface/transformers, `main`, 1231 Zeilen) und `X-CLIP/models/{xclip,cct,mit,prompt}.py` (microsoft/VideoX, `master`);
+beides nur als Text. Die Gewichtsnamen im Header stimmen mit den Klassen der Transformers-Datei überein. [gelesen]
+
+Konfiguration B/32 (`config.json`, [gelesen]): Vision `hidden_size` 768, 12 Schichten, 12 Köpfe, MLP 3072, `patch_size` 32, `image_size` 224, `num_frames` 8, Aktivierung
+`quick_gelu`, `layer_norm_eps` 1e-5; MIT `mit_hidden_size` 512, `mit_intermediate_size` 2048, `mit_num_hidden_layers` 1, `mit_num_attention_heads` 8;
+`projection_dim` 512; Prompt-Generator `prompt_layers` 2, `prompt_num_attention_heads` 8, `prompt_alpha` 0,1.
+
+**Was über CLIP hinausgeht** (CLIP-ViT mit denselben Namen: `embeddings`, `pre_layernorm`, `encoder.layers.N.{self_attn,layer_norm1,mlp,layer_norm2}`, `post_layernorm`, `visual_projection`):
+
+1. **Cross-Frame Communication** in jeder der 12 Bildschicht-Blöcke (`XCLIPVisionEncoderLayer`, im Original `CrossFramelAttentionBlock`): Aus dem CLS-Token jedes
+   Frames entsteht per `message_fc` (768×768) ein „Message-Token“. Die 8 Message-Token eines Videos gehen durch `message_ln` und `message_attn` (volle
+   Selbstaufmerksamkeit über die 8 Frames, 12 Köpfe, ohne Maske) mit Residual. Das Ergebnis wird als 51. Token an die 50 Token des Frames angehängt, die
+   normale Selbstaufmerksamkeit (`layer_norm1`, `self_attn`) läuft über 51 Token, danach wird das Message-Token wieder abgeschnitten, es folgen `layer_norm2` und MLP.
+   `drop_path_rate` ist 0.
+2. **Multi-frame Integration Transformer (MIT)** (`XCLIPMultiframeIntegrationTransformer`): Eingabe sind die 8 projizierten CLS-Vektoren (8×512). Gerechnet wird
+   `x + position_embedding` (Parameter 1×8×512), dann **eine** normale Encoder-Schicht (Vor-LayerNorm, 8 Köpfe, MLP 2048, QuickGELU, keine Maske), dann
+   `+ x` (Residual auf die Eingabe vor der Positionseinbettung), dann **Mittelwert über die 8 Frames**. [gelesen] Der Header zeigt genau eine MIT-Schicht
+   (`mit.encoder.layers.0.*`); das Original-`build_model` hat `mit_layers=4` als Vorgabe, die Konfiguration setzt 1 (VideoX `cct.py`/`xclip.py`).
+3. **Prompt-Generator** (`XCLIPPromptGenerator`, Original `VideoSpecificPrompt`): `prompts_visual_layernorm` (768) und `prompts_visual_projection` (768×512) auf die
+   Patch-Token der letzten Bildschicht (ohne CLS, vor `post_layernorm`), Mittelwert über die Frames; zwei Querattention-Blöcke (512, 8 Köpfe, Schlüssel und Werte
+   ohne Bias, `proj` mit Bias, MLP 512 zu 2048 zu 512) lassen die **Texteinbettungen** auf diese Bildmerkmale schauen; Ausgabe `alpha * text` (Parameter 512).
+   **Er wirkt nur auf die Text-Seite.**
+
+**Wie `video_embeds` entsteht** (`get_video_features` und `forward`): `pixel_values` [B, 8, 3, 224, 224] werden zu [B·8, 3, 224, 224] gemischt; Patch-Einbettung (Conv2d 3→768,
+Kern 32, Schritt 32, ohne Bias), CLS-Token davor, + Positionseinbettung (50×768), `pre_layernorm`, 12 Blöcke mit Cross-Frame-Kommunikation, CLS-Token, `post_layernorm`,
+`visual_projection` (768→512, ohne Bias), Umformen zu [B, 8, 512], MIT (Mittelwert über Frames) → **512-dimensionaler Videovektor**. `get_video_features` gibt ihn
+unnormiert zurück, `forward` normiert ihn auf Länge 1. Der Videovektor hängt **nicht** vom Text ab; für ihn werden Textzweig und Prompt-Generator nicht gebraucht.
+Beides wird nur für die Logits des Referenztests (Stufe B) gebraucht. [gelesen]
+
+**Eingabe und Vorverarbeitung** [gelesen: `preprocessor_config.json`, Modellkarte]: 8 Frames, Verkleinerung der kurzen Seite auf 224 (`resample` 2, in PIL bilinear; nur
+die Zahl ist gelesen, die Zuordnung ist [geschätzt]), Center-Crop 224×224, ImageNet-Mittelwert (0,485; 0,456; 0,406) und Streuung (0,229; 0,224; 0,225), also
+`(p/255 - mittel)/streuung` (das Skalieren auf 0 bis 1 ist in der Konfiguration nicht aufgeführt und hier nicht im Quelltext des Prozessors geprüft; nicht geprüft). Die Trainingsvorverarbeitung
+(`datasets/build.py`) und die Frameauswahl der Validierung wurden nicht gelesen. Gegenüber Oxiframe (Stauchen auf 224×224, `p/127,5 - 1`) sind Seitenverhältnis,
+Zuschnitt und Normierung verschieden (Stufe C).
+
+**Dimensionen B/32:** 224/32 = 7, also 49 Patch-Token + CLS = 50 Token je Frame (51 mit Message-Token); Bildraum 768, Videovektor 512. B/16: 196 + 1 = 197 Token.
+B/16 und B/32 unterscheiden sich im Header **nur** in `patch_embedding.weight` (768×3×16×16 statt 768×3×32×32), `position_embedding.weight` (197×768 statt 50×768) und
+`position_ids`; sonst sind alle 593 Namen und Formen gleich (Vergleich `tensors.tsv` gegen `tensors16.tsv`). [gemessen] Ein Code deckt beide ab.
+
+#### 3. Kopf von `model.safetensors` (B/32)
+
+Länge der JSON-Kopfzeile: 70 832 Byte (erste 8 Byte, little-endian) [gemessen]; Datei 786 414 772 Byte = 8 + 70 832 + 786 343 932 Byte Tensordaten (Summe der
+Offsets) [gemessen, stimmt]. `__metadata__`: `format = pt`. **593 Tensoren: 591 F32, 2 I64** (`text_model.embeddings.position_ids` 1×77, `vision_model.embeddings.position_ids` 1×50;
+beides Puffer, für den Nachbau nicht nötig). Keine F16- oder Quantisierungsdatentypen.
+
+Gruppiert (Schichtindex N; Bytes sind Tensordaten):
+
+| Präfix | Tensoren | Bytes | Inhalt |
+|---|---|---|---|
+| `vision_model.embeddings` | 4 | | `class_embedding` 768; `patch_embedding.weight` 768×3×32×32; `position_embedding.weight` 50×768; `position_ids` I64 1×50 |
+| `vision_model.pre_layernorm`, `post_layernorm` | 4 | | je `weight`, `bias` 768 |
+| `vision_model.encoder.layers.N` (N = 0 bis 11) | 12 × 28 = 336 | | je Schicht: `layer_norm1/2` (768); `self_attn.{q,k,v,out}_proj` weight 768×768, bias 768; `mlp.fc1` 3072×768 und Bias 3072, `mlp.fc2` 768×3072 und Bias 768; **`message_fc`** weight 768×768, bias 768; **`message_ln`** (768); **`message_attn.{q,k,v,out}_proj`** weight 768×768, bias 768 |
+| `vision_model` gesamt | 344 | 491 640 208 | |
+| `visual_projection.weight` | 1 | 1 572 864 | 512×768 (Linear ohne Bias, PyTorch-Form [aus, ein]) |
+| `mit.position_embedding` | 1 | | 1×8×512 |
+| `mit.encoder.layers.0` | 16 | | `layer_norm1/2` 512; `self_attn.{q,k,v,out}_proj` 512×512 und Bias 512; `mlp.fc1` 2048×512, `mlp.fc2` 512×2048 mit Bias |
+| `mit` gesamt | 17 | 12 625 920 | |
+| `prompts_visual_layernorm`, `prompts_visual_projection` | 3 | 1 579 008 | LayerNorm 768; Parameter 768×512 |
+| `prompts_generator` | 29 | 25 212 928 | `alpha` 512; `layernorm` 512; `decoder.{0,1}`: `cross_attn.{q,k,v}_proj.weight` 512×512 (ohne Bias), `cross_attn.proj` 512×512 mit Bias, `norm1`, `norm3`, `mlp.0` (2048×512) und `mlp.2` (512×2048) mit Bias |
+| `text_model` | 197 | 252 664 424 | 12 Schichten à 16 Tensoren; `token_embedding.weight` 49408×512; `position_embedding.weight` 77×512; `final_layer_norm` 512; `position_ids` I64 1×77 |
+| `text_projection.weight`, `logit_scale` | 2 | 1 048 580 | 512×512; Skalar (F32, Form leer) |
+
+Der **Videozweig allein** (`vision_model`, `visual_projection`, `mit`) belegt 505 838 992 Byte (rund 506 MB, 64 % der Datei) [gemessen, Summe der Offsets]. Der Rest
+(Text, Prompt-Generator, `logit_scale`) wird für den Videovektor nicht gebraucht, aber für den Logit-Test in Stufe B.
+
+**SHA-256** [gelesen, Hugging-Face-Metadaten]: `curl -sIL …/resolve/main/model.safetensors` liefert `x-linked-etag` =
+`abf286e8cdd0612761c3e42d3a55eca998382dfa67a04a0f3fdcdfa4f150cdbb`, `x-linked-size` 786 414 772, `x-repo-commit` `a2e27a78a2b5d802e894b8a1ef14f3a8ce490963`;
+die API (`?blobs=true`) nennt dieselbe Summe in `lfs.sha256`. Das stimmt mit dem Wert in Stufe A (oben im Plan) **überein**. Die Datei selbst wurde nicht geladen, die Summe ist also
+weiter nicht gegen die Bytes geprüft. Methodenkontrolle: dieselbe Abfrage liefert für `google/siglip-base-patch16-224` `2c63cb7d1f2e95ba501893cbb8faeb4ea9a3af295498d35097126228659c2af8`, genau
+`SUM_MODEL` in `scripts/fetch-model.sh`. Für B/16 (8 Frames): `b5db836d57b7e22001cb2bab581719e910b4c571d926fe839b5d07bc0ba2d03e`, 779 789 644 Byte, Repo-Stand `d6184e3fd8780d04c85d0f1eabe5f94bf44d98f6`
+(API und `x-linked-etag` stimmen überein).
+
+Die vollständige Namensliste: `tensors.tsv` (B/32) und `tensors16.tsv` (B/16) im oben genannten Scratch-Verzeichnis. Nicht ins Repo.
+
+#### 4. Operationen in candle 0.11.1
+
+Gelesen im Cargo-Register (`candle-core`, `candle-nn`, `candle-transformers` 0.11.1):
+
+| Bedarf | candle | Befund |
+|---|---|---|
+| Patch-Einbettung | `candle_nn::conv2d_no_bias` mit `Conv2dConfig { stride: patch_size }` | vorhanden; genutzt von `models::clip::vision_model`. Kein `conv3d` nötig, X-CLIP rechnet je Frame mit Conv2d. |
+| LayerNorm (eps 1e-5) | `candle_nn::layer_norm` | vorhanden. |
+| QuickGELU | `clip::text_model::Activation::QuickGelu` (`x * sigmoid(1,702 x)`) | öffentlich und gleich zu Transformers `quick_gelu`. |
+| Attention (Mehrkopf, q/k/v/out mit Bias, Softmax, Skalierung `head_dim^-0.5`) | `matmul`, `candle_nn::ops::softmax` | vorhanden; `ClipAttention` rechnet so, ist aber **privat**. |
+| Linear mit/ohne Bias | `candle_nn::linear`, `linear_no_bias` | vorhanden (`q/k/v_proj` im Prompt-Generator ohne Bias). |
+| Parameter-Broadcasting (`mit.position_embedding` 1×8×512, `alpha`, `class_embedding`) | `Tensor::broadcast_add`, `broadcast_mul`, `broadcast_as`, `expand`; rohe Parameter über `VarBuilder::get` | vorhanden; das CLIP-Modell nutzt es für Klassen- und Positionseinbettung. |
+| Reshape, Narrow, Cat, Mittelwert | `reshape`, `narrow`, `Tensor::cat`, `mean` / `mean_keepdim` | vorhanden. |
+| Reiner Parameter `prompts_visual_projection` (768×512, Matrixmultiplikation) | `broadcast_matmul` | vorhanden. |
+| Laden | `VarBuilder::from_buffered_safetensors` (wie `Embedder::load`) | vorhanden; die I64-`position_ids` müssen nicht gelesen werden. |
+| `.npy` für den Referenztest | `candle_core::npy` (`Tensor::read_npy`) | vorhanden. |
+
+**Taugt `candle_transformers::models::clip` als Grundlage?** Teilweise, als Vorlage und für Teile, nicht als Ganzes:
+
+- Brauchbar: `ClipEncoder::new(vs, &EncoderConfig::Vision(ClipVisionConfig { … }))` ist öffentlich und passt für den **MIT-Block** (eine Schicht mit 512/8/2048,
+  Namen `layers.0.{self_attn,layer_norm1,mlp,layer_norm2}`); mit `vs.pp("mit").pp("encoder")`. `ClipVisionConfig` hat öffentliche Felder. `Activation::QuickGelu` ist öffentlich.
+  Ob die Gewichtsform der Linear-Schichten (PyTorch [aus, ein]) stimmt: gleiche Konvention wie bei CLIP, in Stufe B zu prüfen.
+- Nicht brauchbar ohne Änderung: `ClipVisionTransformer` hat private Felder und erwartet `pre_layrnorm` (so heißt der Tensor in OpenAI-CLIP-Dateien; X-CLIP nutzt `pre_layernorm`);
+  `ClipVisionEmbeddings`, `ClipAttention`, `ClipEncoderLayer` sind privat. Die Cross-Frame-Schicht (Message-Token anhängen, über 51 Token attendieren, abschneiden) lässt sich
+  nicht in `ClipEncoderLayer` einhängen.
+
+**Neu zu bauen** (grobe Menge [geschätzt]: einige hundert Zeilen): (1) Vision-Einbettung mit X-CLIP-Namen; (2) Vision-Block mit Message-Token (`message_fc`, `message_ln`,
+`message_attn` über die Frames, Anhängen, Attention über 51 Token, Abschneiden), 12-mal; (3) CLS, `post_layernorm`, `visual_projection`; (4) MIT-Hülle (Position,
+Encoder-Schicht, Residual, Mittelwert über Frames); (5) für den Referenztest zusätzlich Textzweig (CLIP-Text-Transformer; `clip::text_model::ClipTextTransformer` ist in der Form
+verwandt, aber Namensräume und Kopf prüfen), Prompt-Generator (Querattention ohne Bias, LayerNorm, MLP, `alpha`) und Logit-Rechnung; (6) Vorverarbeitung (kurze Seite
+verkleinern, Center-Crop, ImageNet-Normierung) in der Videokette. Keine neue Rechenoperation, kein `conv3d`, keine Operation außerhalb von candle.
+
+#### 5. Folgerungen für die Pläne und Korrekturen am Plan
+
+- **Videovektor ohne Text:** Für die Studie genügt der Videozweig (506 MB); Text und Prompt-Generator (rund 280 MB) gehören nur zum Logit-Referenztest in Stufe B. Das war im Plan
+  angelegt, ist jetzt belegt.
+- **Dateigröße** (Abschnitt 6 des Plans): 786 MB Datei, davon 64 % Videozweig; beim Laden könnte man die nicht gebrauchten Tensoren überspringen. [geschätzt, Stufe B]
+- **Herkunft der Trainingsdaten** (Plan Abschnitt 7, Zeile „Lizenz und Trainingsdaten“): „Kinetics-400, Herkunft nicht geprüft“ ist jetzt geprüft: YouTube-Videos Dritter,
+  Annotationen CC BY 4.0 (Zweitquelle), Videolizenz nicht ausgesprochen; dazu die Vorbelastung durch OpenAI CLIP (unverbindliche Hinweise der CLIP-Karte). Im Plan sonst keine falsche Aussage gefunden und
+  deshalb **keine Korrektur** am Plantext außerhalb dieses Abschnitts vorgenommen.
+- **Offen, nicht geprüft:** Bedeutung von `is_cc`; YouTube-Nutzungsbedingungen; Rechtslage für auf Videos Dritter trainierte Modelle (EU, DE: Urheberrecht, Text und Data Mining); Verbindlichkeit der CLIP-Karte
+  für Ableitungen; Lizenz der Gewichte in `nbl97/X-CLIP_Model_Zoo`; genaue Vorverarbeitung im Prozessor (`VideoMAEFeatureExtractor`, Skalierung 1/255); Trainingsvorverarbeitung und Frameauswahl der Validierung;
+  ob die X-CLIP-Gewichte aus CLIP B/32 und B/16 von OpenAI stammen; Zahlenvergleich der HF-Gewichte gegen die Original-`.pth`; Lizenzfragen zu SigLIP-Daten; B/16-Header im Detail (nur Namen und Formen verglichen).
+
+### Stufe B: noch nicht begonnen
+
+### Stufe C: noch nicht begonnen
+
+### Stufe D: noch nicht begonnen
+
+### Stufe E: noch nicht begonnen
