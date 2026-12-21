@@ -34,10 +34,7 @@ use crate::once::OnceLock;
 
 use super::scalar::{self, hv_sample, v_sample};
 
-pub use super::scalar::{
-    deblock_chroma_lines, deblock_luma_lines, load_edge_lines_v, load_edge_lines_v8,
-    store_edge_lines_v, store_edge_lines_v8, weighted_bi, weighted_bi_implicit, weighted_uni,
-};
+pub use super::scalar::{weighted_bi, weighted_bi_implicit, weighted_uni};
 
 /// Detected CPU capability level, in ascending order. `Scalar` is only
 /// produced by the test-only force-scalar switch.
@@ -624,6 +621,451 @@ unsafe fn avx512_avg_bytes(a: &[u8], b: &[u8], out: &mut [u8], n: usize) {
     sse_avg_tail(a, b, out, i, n);
 }
 
+// ---------------------------------------------------------------------------
+// H.264 deblocking (16 lines across one edge, 8-bit)
+// ---------------------------------------------------------------------------
+//
+// SSE2 only (x86-64 baseline, no runtime check): one 128-bit register holds
+// sample k of all 16 lines, so a wider vector has nothing to add. Per-line
+// decisions are lane masks, as in the NEON and WASM kernels. Bit-exact with
+// `scalar::deblock_*_lines`; inputs the kernels do not model (thresholds
+// beyond u8, negative tC0) go to the scalar reference.
+
+/// Per-lane `a < b` for unsigned bytes (0xFF where true).
+#[inline(always)]
+unsafe fn lt_u8(a: __m128i, b: __m128i) -> __m128i {
+    let ge = _mm_cmpeq_epi8(_mm_subs_epu8(b, a), _mm_setzero_si128());
+    _mm_xor_si128(ge, _mm_set1_epi8(-1))
+}
+
+/// `|a - b|` per unsigned byte lane.
+#[inline(always)]
+unsafe fn absdiff_u8(a: __m128i, b: __m128i) -> __m128i {
+    _mm_or_si128(_mm_subs_epu8(a, b), _mm_subs_epu8(b, a))
+}
+
+/// `(a & m) | (b & !m)`.
+#[inline(always)]
+unsafe fn select(m: __m128i, a: __m128i, b: __m128i) -> __m128i {
+    _mm_or_si128(_mm_and_si128(m, a), _mm_andnot_si128(m, b))
+}
+
+/// `(a + b) >> 1` per u8 lane, without rounding.
+#[inline(always)]
+unsafe fn halfsum_u8(a: __m128i, b: __m128i) -> __m128i {
+    // a + b = 2 (a & b) + (a ^ b); the shifted half cannot cross byte lanes
+    // once the low bit of every byte is cleared first
+    let x = _mm_and_si128(_mm_xor_si128(a, b), _mm_set1_epi8(-2));
+    _mm_add_epi8(_mm_and_si128(a, b), _mm_srli_epi16(x, 1))
+}
+
+#[inline(always)]
+unsafe fn ld_lines(s: &[[u8; 16]; 8], k: usize) -> __m128i {
+    _mm_loadu_si128(s[k].as_ptr() as *const __m128i)
+}
+
+#[inline(always)]
+unsafe fn st_lines(s: &mut [[u8; 16]; 8], k: usize, v: __m128i) {
+    _mm_storeu_si128(s[k].as_mut_ptr() as *mut __m128i, v)
+}
+
+/// Delta of the normal filter on i16 lanes:
+/// `clamp((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, -tc, tc)`.
+#[inline(always)]
+unsafe fn normal_delta(p0: __m128i, q0: __m128i, p1: __m128i, q1: __m128i, tc: __m128i) -> __m128i {
+    let d = _mm_add_epi16(
+        _mm_slli_epi16(_mm_sub_epi16(q0, p0), 2),
+        _mm_sub_epi16(p1, q1),
+    );
+    let d = _mm_srai_epi16(_mm_add_epi16(d, _mm_set1_epi16(4)), 3);
+    _mm_min_epi16(_mm_max_epi16(d, _mm_sub_epi16(_mm_setzero_si128(), tc)), tc)
+}
+
+/// Luma deblocking of 16 lines across one edge; see
+/// `scalar::deblock_luma_lines`.
+#[inline(never)]
+pub fn deblock_luma_lines(
+    s: &mut [[u8; 16]; 8],
+    bs: &[i8; 16],
+    tc0: &[i8; 16],
+    alpha: i32,
+    beta: i32,
+) {
+    if level() == SimdLevel::Scalar || (alpha as u32) > 255 || (beta as u32) > 255 {
+        return scalar::deblock_luma_lines(s, bs, tc0, alpha, beta);
+    }
+    // SAFETY: SSE2 is part of the x86-64 baseline. Every load and store is
+    // an unaligned 16-byte access to one fixed-size row of `s`, `bs` or `tc0`.
+    unsafe {
+        let zero = _mm_setzero_si128();
+        let bsv = _mm_loadu_si128(bs.as_ptr() as *const __m128i);
+        let tc0v = _mm_loadu_si128(tc0.as_ptr() as *const __m128i);
+        if _mm_movemask_epi8(tc0v) != 0 {
+            return scalar::deblock_luma_lines(s, bs, tc0, alpha, beta);
+        }
+        let (p3, p2, p1, p0) = (
+            ld_lines(s, 0),
+            ld_lines(s, 1),
+            ld_lines(s, 2),
+            ld_lines(s, 3),
+        );
+        let (q0, q1, q2, q3) = (
+            ld_lines(s, 4),
+            ld_lines(s, 5),
+            ld_lines(s, 6),
+            ld_lines(s, 7),
+        );
+        let alpha_v = _mm_set1_epi8(alpha as u8 as i8);
+        let beta_v = _mm_set1_epi8(beta as u8 as i8);
+
+        // Line test: bS > 0, |p0 - q0| < alpha, |p1 - p0| < beta, |q1 - q0| < beta
+        let mut filt = _mm_cmpgt_epi8(bsv, zero);
+        filt = _mm_and_si128(filt, lt_u8(absdiff_u8(p0, q0), alpha_v));
+        filt = _mm_and_si128(filt, lt_u8(absdiff_u8(p1, p0), beta_v));
+        filt = _mm_and_si128(filt, lt_u8(absdiff_u8(q1, q0), beta_v));
+        if _mm_movemask_epi8(filt) == 0 {
+            return;
+        }
+        let ap = lt_u8(absdiff_u8(p2, p0), beta_v);
+        let aq = lt_u8(absdiff_u8(q2, q0), beta_v);
+        let strong = _mm_and_si128(filt, _mm_cmpeq_epi8(bsv, _mm_set1_epi8(4)));
+        let normal = _mm_andnot_si128(strong, filt);
+
+        // --- Normal filter (bS 1..3) ---
+        let avg = _mm_avg_epu8(p0, q0);
+        let np1 = _mm_min_epu8(
+            _mm_max_epu8(halfsum_u8(p2, avg), _mm_subs_epu8(p1, tc0v)),
+            _mm_adds_epu8(p1, tc0v),
+        );
+        let nq1 = _mm_min_epu8(
+            _mm_max_epu8(halfsum_u8(q2, avg), _mm_subs_epu8(q1, tc0v)),
+            _mm_adds_epu8(q1, tc0v),
+        );
+        // tc = tc0 + ap + aq in i16 (masks are -1 per 16-bit lane once
+        // unpacked with themselves)
+        let tc = |hi: bool| {
+            let un = |a: __m128i, b: __m128i| {
+                if hi {
+                    _mm_unpackhi_epi8(a, b)
+                } else {
+                    _mm_unpacklo_epi8(a, b)
+                }
+            };
+            _mm_sub_epi16(_mm_sub_epi16(un(tc0v, zero), un(ap, ap)), un(aq, aq))
+        };
+        let (tc_lo, tc_hi) = (tc(false), tc(true));
+        let dl = normal_delta(widen8(p0), widen8(q0), widen8(p1), widen8(q1), tc_lo);
+        let dh = normal_delta(
+            widen8_hi(p0),
+            widen8_hi(q0),
+            widen8_hi(p1),
+            widen8_hi(q1),
+            tc_hi,
+        );
+        let np0 = _mm_packus_epi16(
+            _mm_add_epi16(widen8(p0), dl),
+            _mm_add_epi16(widen8_hi(p0), dh),
+        );
+        let nq0 = _mm_packus_epi16(
+            _mm_sub_epi16(widen8(q0), dl),
+            _mm_sub_epi16(widen8_hi(q0), dh),
+        );
+
+        // --- Strong filter (bS 4), sums in u16 ---
+        let small = _mm_set1_epi8(((alpha >> 2) + 2) as u8 as i8);
+        let gap = lt_u8(absdiff_u8(p0, q0), small);
+        let sp = _mm_and_si128(gap, ap);
+        let sq = _mm_and_si128(gap, aq);
+        let strong_side = |a3: __m128i,
+                           a2: __m128i,
+                           a1: __m128i,
+                           a0: __m128i,
+                           b0: __m128i,
+                           b1: __m128i|
+         -> [__m128i; 4] {
+            let half = |hi: bool| {
+                let w = |v: __m128i| if hi { widen8_hi(v) } else { widen8(v) };
+                let (a3, a2, a1, a0, b0, b1) = (w(a3), w(a2), w(a1), w(a0), w(b0), w(b1));
+                let a1a0b0 = _mm_add_epi16(_mm_add_epi16(a1, a0), b0);
+                // (a2 + 2 (a1 + a0 + b0) + b1 + 4) >> 3
+                let x0 = _mm_add_epi16(
+                    _mm_add_epi16(a2, _mm_slli_epi16(a1a0b0, 1)),
+                    _mm_add_epi16(b1, _mm_set1_epi16(4)),
+                );
+                // (a2 + a1 + a0 + b0 + 2) >> 2
+                let x1 = _mm_add_epi16(_mm_add_epi16(a2, a1a0b0), _mm_set1_epi16(2));
+                // (2 a3 + 3 a2 + a1 + a0 + b0 + 4) >> 3
+                let x2 = _mm_add_epi16(
+                    _mm_add_epi16(
+                        _mm_slli_epi16(a3, 1),
+                        _mm_mullo_epi16(a2, _mm_set1_epi16(3)),
+                    ),
+                    _mm_add_epi16(a1a0b0, _mm_set1_epi16(4)),
+                );
+                // (2 a1 + a0 + b1 + 2) >> 2
+                let w0 = _mm_add_epi16(
+                    _mm_add_epi16(_mm_slli_epi16(a1, 1), a0),
+                    _mm_add_epi16(b1, _mm_set1_epi16(2)),
+                );
+                [
+                    _mm_srli_epi16(x0, 3),
+                    _mm_srli_epi16(x1, 2),
+                    _mm_srli_epi16(x2, 3),
+                    _mm_srli_epi16(w0, 2),
+                ]
+            };
+            let (l, h) = (half(false), half(true));
+            core::array::from_fn(|k| _mm_packus_epi16(l[k], h[k]))
+        };
+        let [sp0, sp1, sp2, wp0] = strong_side(p3, p2, p1, p0, q0, q1);
+        let [sq0, sq1, sq2, wq0] = strong_side(q3, q2, q1, q0, p0, p1);
+
+        // --- Select ---
+        let out_p0 = select(normal, np0, select(strong, select(sp, sp0, wp0), p0));
+        let out_q0 = select(normal, nq0, select(strong, select(sq, sq0, wq0), q0));
+        let out_p1 = select(
+            _mm_and_si128(normal, ap),
+            np1,
+            select(_mm_and_si128(strong, sp), sp1, p1),
+        );
+        let out_q1 = select(
+            _mm_and_si128(normal, aq),
+            nq1,
+            select(_mm_and_si128(strong, sq), sq1, q1),
+        );
+        let out_p2 = select(_mm_and_si128(strong, sp), sp2, p2);
+        let out_q2 = select(_mm_and_si128(strong, sq), sq2, q2);
+        st_lines(s, 1, out_p2);
+        st_lines(s, 2, out_p1);
+        st_lines(s, 3, out_p0);
+        st_lines(s, 4, out_q0);
+        st_lines(s, 5, out_q1);
+        st_lines(s, 6, out_q2);
+    }
+}
+
+/// Chroma deblocking of 16 lines across one edge; see
+/// `scalar::deblock_chroma_lines`.
+#[inline(never)]
+pub fn deblock_chroma_lines(
+    s: &mut [[u8; 16]; 8],
+    bs: &[i8; 16],
+    tc0: &[i8; 16],
+    alpha: i32,
+    beta: i32,
+) {
+    if level() == SimdLevel::Scalar || (alpha as u32) > 255 || (beta as u32) > 255 {
+        return scalar::deblock_chroma_lines(s, bs, tc0, alpha, beta);
+    }
+    // SAFETY: as in `deblock_luma_lines`.
+    unsafe {
+        let zero = _mm_setzero_si128();
+        let bsv = _mm_loadu_si128(bs.as_ptr() as *const __m128i);
+        let tc0v = _mm_loadu_si128(tc0.as_ptr() as *const __m128i);
+        if _mm_movemask_epi8(tc0v) != 0 {
+            return scalar::deblock_chroma_lines(s, bs, tc0, alpha, beta);
+        }
+        let (p1, p0, q0, q1) = (
+            ld_lines(s, 2),
+            ld_lines(s, 3),
+            ld_lines(s, 4),
+            ld_lines(s, 5),
+        );
+        let alpha_v = _mm_set1_epi8(alpha as u8 as i8);
+        let beta_v = _mm_set1_epi8(beta as u8 as i8);
+        let mut filt = _mm_cmpgt_epi8(bsv, zero);
+        filt = _mm_and_si128(filt, lt_u8(absdiff_u8(p0, q0), alpha_v));
+        filt = _mm_and_si128(filt, lt_u8(absdiff_u8(p1, p0), beta_v));
+        filt = _mm_and_si128(filt, lt_u8(absdiff_u8(q1, q0), beta_v));
+        if _mm_movemask_epi8(filt) == 0 {
+            return;
+        }
+        let strong = _mm_and_si128(filt, _mm_cmpeq_epi8(bsv, _mm_set1_epi8(4)));
+        let half = |hi: bool| {
+            let w = |v: __m128i| if hi { widen8_hi(v) } else { widen8(v) };
+            let (wp1, wp0, wq0, wq1) = (w(p1), w(p0), w(q0), w(q1));
+            let wtc = _mm_add_epi16(w(tc0v), _mm_set1_epi16(1));
+            let d = normal_delta(wp0, wq0, wp1, wq1, wtc);
+            let np0 = _mm_add_epi16(wp0, d);
+            let nq0 = _mm_sub_epi16(wq0, d);
+            // Strong: (2 p1 + p0 + q1 + 2) >> 2 and (2 q1 + q0 + p1 + 2) >> 2
+            let two = _mm_set1_epi16(2);
+            let sp0 = _mm_srli_epi16(
+                _mm_add_epi16(
+                    _mm_add_epi16(_mm_slli_epi16(wp1, 1), wp0),
+                    _mm_add_epi16(wq1, two),
+                ),
+                2,
+            );
+            let sq0 = _mm_srli_epi16(
+                _mm_add_epi16(
+                    _mm_add_epi16(_mm_slli_epi16(wq1, 1), wq0),
+                    _mm_add_epi16(wp1, two),
+                ),
+                2,
+            );
+            [np0, nq0, sp0, sq0]
+        };
+        let (l, h) = (half(false), half(true));
+        let [np0, nq0, sp0, sq0] = core::array::from_fn(|k| _mm_packus_epi16(l[k], h[k]));
+        let out_p0 = select(filt, select(strong, sp0, np0), p0);
+        let out_q0 = select(filt, select(strong, sq0, nq0), q0);
+        st_lines(s, 3, out_p0);
+        st_lines(s, 4, out_q0);
+    }
+}
+
+/// Transpose 16 rows of 8 bytes (low half of each vector; high halves are
+/// ignored) into 8 vectors of 16 lanes: result `k` holds byte `k` of rows 0..16.
+#[inline(always)]
+unsafe fn transpose16x8(r: [__m128i; 16]) -> [__m128i; 8] {
+    let u: [__m128i; 8] = core::array::from_fn(|j| _mm_unpacklo_epi8(r[2 * j], r[2 * j + 1]));
+    // 16-bit interleave: columns 0..4 (a) and 4..8 (b) of four rows
+    let a: [__m128i; 4] = core::array::from_fn(|j| _mm_unpacklo_epi16(u[2 * j], u[2 * j + 1]));
+    let b: [__m128i; 4] = core::array::from_fn(|j| _mm_unpackhi_epi16(u[2 * j], u[2 * j + 1]));
+    // 32-bit interleave: eight rows of two columns (lo: 0/1, hi: 2/3)
+    let (a0l, a0h) = (
+        _mm_unpacklo_epi32(a[0], a[1]),
+        _mm_unpackhi_epi32(a[0], a[1]),
+    );
+    let (a1l, a1h) = (
+        _mm_unpacklo_epi32(a[2], a[3]),
+        _mm_unpackhi_epi32(a[2], a[3]),
+    );
+    let (b0l, b0h) = (
+        _mm_unpacklo_epi32(b[0], b[1]),
+        _mm_unpackhi_epi32(b[0], b[1]),
+    );
+    let (b1l, b1h) = (
+        _mm_unpacklo_epi32(b[2], b[3]),
+        _mm_unpackhi_epi32(b[2], b[3]),
+    );
+    [
+        _mm_unpacklo_epi64(a0l, a1l),
+        _mm_unpackhi_epi64(a0l, a1l),
+        _mm_unpacklo_epi64(a0h, a1h),
+        _mm_unpackhi_epi64(a0h, a1h),
+        _mm_unpacklo_epi64(b0l, b1l),
+        _mm_unpackhi_epi64(b0l, b1l),
+        _mm_unpacklo_epi64(b0h, b1h),
+        _mm_unpackhi_epi64(b0h, b1h),
+    ]
+}
+
+/// Inverse of [`transpose16x8`]: 8 vectors of 16 lanes into 8 vectors where
+/// vector `j` holds row `2j` in its low half and row `2j + 1` in its high half.
+#[inline(always)]
+unsafe fn transpose8x16(c: [__m128i; 8]) -> [__m128i; 8] {
+    // Byte pairs (c[2j][i], c[2j+1][i]): lo for rows 0..8, hi for rows 8..16
+    let (p0l, p0h) = (_mm_unpacklo_epi8(c[0], c[1]), _mm_unpackhi_epi8(c[0], c[1]));
+    let (p1l, p1h) = (_mm_unpacklo_epi8(c[2], c[3]), _mm_unpackhi_epi8(c[2], c[3]));
+    let (p2l, p2h) = (_mm_unpacklo_epi8(c[4], c[5]), _mm_unpackhi_epi8(c[4], c[5]));
+    let (p3l, p3h) = (_mm_unpacklo_epi8(c[6], c[7]), _mm_unpackhi_epi8(c[6], c[7]));
+    // Four columns of rows 0..4, 4..8, 8..12, 12..16
+    let q0 = _mm_unpacklo_epi16(p0l, p1l);
+    let q1 = _mm_unpackhi_epi16(p0l, p1l);
+    let q2 = _mm_unpacklo_epi16(p0h, p1h);
+    let q3 = _mm_unpackhi_epi16(p0h, p1h);
+    let q4 = _mm_unpacklo_epi16(p2l, p3l);
+    let q5 = _mm_unpackhi_epi16(p2l, p3l);
+    let q6 = _mm_unpacklo_epi16(p2h, p3h);
+    let q7 = _mm_unpackhi_epi16(p2h, p3h);
+    [
+        _mm_unpacklo_epi32(q0, q4),
+        _mm_unpackhi_epi32(q0, q4),
+        _mm_unpacklo_epi32(q1, q5),
+        _mm_unpackhi_epi32(q1, q5),
+        _mm_unpacklo_epi32(q2, q6),
+        _mm_unpackhi_epi32(q2, q6),
+        _mm_unpacklo_epi32(q3, q7),
+        _mm_unpackhi_epi32(q3, q7),
+    ]
+}
+
+/// See `scalar::load_edge_lines_v`: 16 rows of 8 bytes, transposed.
+#[inline(never)]
+pub fn load_edge_lines_v(plane: &[u8], base: usize, stride: usize) -> [[u8; 16]; 8] {
+    assert!(base + 15 * stride + 8 <= plane.len());
+    let mut s = [[0u8; 16]; 8];
+    // SAFETY: SSE2 is baseline; the assert covers the 8 bytes read from each
+    // of the 16 rows; stores are 16 bytes into the rows of `s`.
+    unsafe {
+        let p = plane.as_ptr().add(base);
+        let r: [__m128i; 16] =
+            core::array::from_fn(|i| _mm_loadl_epi64(p.add(i * stride) as *const __m128i));
+        let t = transpose16x8(r);
+        for k in 0..8 {
+            _mm_storeu_si128(s[k].as_mut_ptr() as *mut __m128i, t[k]);
+        }
+    }
+    s
+}
+
+/// See `scalar::store_edge_lines_v`.
+#[inline(never)]
+pub fn store_edge_lines_v(plane: &mut [u8], base: usize, stride: usize, s: &[[u8; 16]; 8]) {
+    assert!(base + 15 * stride + 8 <= plane.len());
+    // SAFETY: SSE2 is baseline; loads are 16 bytes from the rows of `s`; the
+    // assert covers the 8 bytes written to each of the 16 rows.
+    unsafe {
+        let c: [__m128i; 8] =
+            core::array::from_fn(|k| _mm_loadu_si128(s[k].as_ptr() as *const __m128i));
+        let t = transpose8x16(c);
+        let p = plane.as_mut_ptr().add(base);
+        for j in 0..8 {
+            _mm_storel_epi64(p.add(2 * j * stride) as *mut __m128i, t[j]);
+            _mm_storel_epi64(
+                p.add((2 * j + 1) * stride) as *mut __m128i,
+                _mm_unpackhi_epi64(t[j], t[j]),
+            );
+        }
+    }
+}
+
+/// See `scalar::load_edge_lines_v8`: 8 rows of 8 bytes, transposed (lanes
+/// 8..16 are zero).
+#[inline(never)]
+pub fn load_edge_lines_v8(plane: &[u8], base: usize, stride: usize) -> [[u8; 16]; 8] {
+    assert!(base + 7 * stride + 8 <= plane.len());
+    let mut s = [[0u8; 16]; 8];
+    // SAFETY: as in `load_edge_lines_v`, for 8 rows.
+    unsafe {
+        let p = plane.as_ptr().add(base);
+        let r: [__m128i; 16] = core::array::from_fn(|i| {
+            if i < 8 {
+                _mm_loadl_epi64(p.add(i * stride) as *const __m128i)
+            } else {
+                _mm_setzero_si128()
+            }
+        });
+        let t = transpose16x8(r);
+        for k in 0..8 {
+            _mm_storeu_si128(s[k].as_mut_ptr() as *mut __m128i, t[k]);
+        }
+    }
+    s
+}
+
+/// See `scalar::store_edge_lines_v8`.
+#[inline(never)]
+pub fn store_edge_lines_v8(plane: &mut [u8], base: usize, stride: usize, s: &[[u8; 16]; 8]) {
+    assert!(base + 7 * stride + 8 <= plane.len());
+    // SAFETY: as in `store_edge_lines_v`, for the 8 rows of lanes 0..8.
+    unsafe {
+        let c: [__m128i; 8] =
+            core::array::from_fn(|k| _mm_loadu_si128(s[k].as_ptr() as *const __m128i));
+        let t = transpose8x16(c);
+        let p = plane.as_mut_ptr().add(base);
+        for j in 0..4 {
+            _mm_storel_epi64(p.add(2 * j * stride) as *mut __m128i, t[j]);
+            _mm_storel_epi64(
+                p.add((2 * j + 1) * stride) as *mut __m128i,
+                _mm_unpackhi_epi64(t[j], t[j]),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -793,6 +1235,111 @@ mod tests {
                 out
             });
             cmp("bi_pred_avg", n, &x, &y);
+        }
+    }
+
+    /// Deblocking kernels against the scalar reference on random lines and
+    /// parameters: smooth data (so the filters fire), pure noise, extremes.
+    #[test]
+    fn differential_deblock_lines() {
+        let mut rng = Rng(0x5eed_deb1);
+        let iters: u32 = std::env::var("DEBLOCK_ITERS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(200_000);
+        for it in 0..iters {
+            let mut s = [[0u8; 16]; 8];
+            let mode = rng.next_u32() % 4;
+            for i in 0..16 {
+                let base = rng.byte_biased() as i32;
+                let spread = [2, 6, 24, 255][(rng.next_u32() % 4) as usize];
+                let step = (rng.next_u32() % 9) as i32 - 4;
+                for (k, row) in s.iter_mut().enumerate() {
+                    let jitter = (rng.next_u32() % (spread as u32 + 1)) as i32 - spread / 2;
+                    let v = match mode {
+                        0 => rng.byte_biased() as i32,
+                        1 => base + jitter,
+                        2 => base + if k >= 4 { step * 3 } else { 0 } + jitter,
+                        _ => base + (k as i32) * step + jitter,
+                    };
+                    row[i] = v.clamp(0, 255) as u8;
+                }
+            }
+            let tcmax = [26u32, 26, 128, 26][(rng.next_u32() % 4) as usize];
+            let bs: [i8; 16] = core::array::from_fn(|_| match rng.next_u32() % 12 {
+                0 => 0,
+                1 => 4,
+                2 if it % 7 == 0 => (rng.next_u32() % 256) as u8 as i8,
+                _ => (rng.next_u32() % 5) as i8,
+            });
+            let neg = it % 11 == 0 && (bs[3] == 0 || bs[3] == 4);
+            let tc0: [i8; 16] = core::array::from_fn(|i| {
+                if neg && i == 3 {
+                    -1 - (rng.next_u32() % 100) as i8
+                } else if bs[i] > 0 && bs[i] < 4 {
+                    (rng.next_u32() % tcmax) as i8
+                } else if it % 5 == 0 {
+                    (rng.next_u32() % 26) as i8
+                } else {
+                    0
+                }
+            });
+            let alpha = match rng.next_u32() % 6 {
+                0 => (rng.next_u32() % 300) as i32,
+                1 => 255,
+                2 => 0,
+                _ => (rng.next_u32() % 80) as i32,
+            };
+            let beta = match rng.next_u32() % 6 {
+                0 => (rng.next_u32() % 300) as i32,
+                1 => 255,
+                2 => 0,
+                _ => (rng.next_u32() % 19) as i32,
+            };
+            let (mut a, mut b) = (s, s);
+            deblock_luma_lines(&mut a, &bs, &tc0, alpha, beta);
+            scalar::deblock_luma_lines(&mut b, &bs, &tc0, alpha, beta);
+            assert_eq!(
+                a, b,
+                "luma it={it} bs={bs:?} tc0={tc0:?} alpha={alpha} beta={beta}"
+            );
+            let (mut a, mut b) = (s, s);
+            deblock_chroma_lines(&mut a, &bs, &tc0, alpha, beta);
+            scalar::deblock_chroma_lines(&mut b, &bs, &tc0, alpha, beta);
+            assert_eq!(
+                a, b,
+                "chroma it={it} bs={bs:?} tc0={tc0:?} alpha={alpha} beta={beta}"
+            );
+        }
+    }
+
+    #[test]
+    fn differential_edge_transposes() {
+        let mut rng = Rng(0x5eed_7a45);
+        for it in 0..20_000usize {
+            let stride = 8 + (rng.next_u32() % 40) as usize;
+            let base = (rng.next_u32() % 5) as usize;
+            let plane = rng.bytes(base + 15 * stride + 8 + (it % 3));
+            assert_eq!(
+                load_edge_lines_v(&plane, base, stride),
+                scalar::load_edge_lines_v::<u8>(&plane, base, stride)
+            );
+            assert_eq!(
+                load_edge_lines_v8(&plane, base, stride),
+                scalar::load_edge_lines_v8::<u8>(&plane, base, stride)
+            );
+            let s: [[u8; 16]; 8] = core::array::from_fn(|_| {
+                let v = rng.bytes(16);
+                core::array::from_fn(|i| v[i])
+            });
+            let (mut a, mut b) = (plane.clone(), plane.clone());
+            store_edge_lines_v(&mut a, base, stride, &s);
+            scalar::store_edge_lines_v::<u8>(&mut b, base, stride, &s);
+            assert_eq!(a, b);
+            let (mut a, mut b) = (plane.clone(), plane.clone());
+            store_edge_lines_v8(&mut a, base, stride, &s);
+            scalar::store_edge_lines_v8::<u8>(&mut b, base, stride, &s);
+            assert_eq!(a, b);
         }
     }
 
