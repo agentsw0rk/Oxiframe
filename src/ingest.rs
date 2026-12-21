@@ -119,6 +119,118 @@ impl Decode {
     }
 }
 
+/// Höchstzahl gleichzeitig bearbeiteter Videos bei `index build` und `embed-index build`.
+pub const MAX_VIDEO_WORKERS: usize = 4;
+
+/// Zahl der gleichzeitig bearbeiteten Videos bei `videos` Videos: eine Thread-Zahl von 1 (ausdrücklich oder ein
+/// Kern) und ein einzelnes Video bleiben seriell; sonst `threads / 2` (jedes Video behält mindestens 2 Threads:
+/// mit einem Thread liefe es im Voll-Modus und rechnete mehr), höchstens [`MAX_VIDEO_WORKERS`]; mit der versteckten
+/// Umgebungsvariable `OXIFRAME_VIDEO_WORKERS` (Tests, Messung) überschreibbar. Die Zahl ändert nur die Zeit, nie
+/// das Ergebnis (siehe [`for_each_video`]).
+pub fn video_workers(decode: Decode, videos: usize) -> usize {
+    if decode.threads <= 1 || videos <= 1 {
+        return 1;
+    }
+    let wanted = std::env::var("OXIFRAME_VIDEO_WORKERS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or((decode.threads / 2).clamp(1, MAX_VIDEO_WORKERS));
+    wanted.clamp(1, videos)
+}
+
+impl Decode {
+    /// Die Threads auf `workers` gleichzeitig laufende Videos verteilen (aufgerundet, mindestens 1), damit die
+    /// Gesamtzahl der Arbeiter etwa gleich bleibt.
+    pub fn shared_by(self, workers: usize) -> Self {
+        Self {
+            threads: self.threads.div_ceil(workers.max(1)).max(1),
+            ..self
+        }
+    }
+}
+
+/// Weckt bei einer Panik alle wartenden Arbeiter (sie warten sonst für immer auf einen Verbraucher, der nicht mehr kommt).
+struct WakeOnPanic<'a>(&'a std::sync::Mutex<usize>, &'a std::sync::Condvar);
+
+impl Drop for WakeOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            *self.0.lock().unwrap_or_else(|e| e.into_inner()) = usize::MAX / 2;
+            self.1.notify_all();
+        }
+    }
+}
+
+/// Rechnet `work` für jedes Element von `items` auf `workers` Threads und gibt die Ergebnisse **in der Reihenfolge
+/// von `items`** an `consume` (im Aufruferthread, mit dem Index). `consume` sieht also dieselbe Folge wie in einer
+/// einfachen Schleife; nur `work` läuft gleichzeitig. Bei `workers <= 1` ist es genau diese Schleife. Die Arbeiter
+/// laufen höchstens `2 * workers` Elemente dem Verbraucher voraus (begrenzt den Speicher).
+pub fn for_each_video<T: Sync, R: Send>(
+    items: &[T],
+    workers: usize,
+    work: impl Fn(&T) -> R + Sync,
+    mut consume: impl FnMut(usize, R),
+) {
+    if workers <= 1 || items.len() <= 1 {
+        for (i, item) in items.iter().enumerate() {
+            consume(i, work(item));
+        }
+        return;
+    }
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::channel;
+    use std::sync::{Condvar, Mutex};
+    let next = AtomicUsize::new(0);
+    let consumed = Mutex::new(0usize);
+    let wake = Condvar::new();
+    let window = 2 * workers;
+    std::thread::scope(|scope| {
+        let (tx, rx) = channel::<(usize, R)>();
+        for _ in 0..workers.min(items.len()) {
+            let tx = tx.clone();
+            let (next, consumed, wake, work) = (&next, &consumed, &wake, &work);
+            scope.spawn(move || {
+                let _guard = WakeOnPanic(consumed, wake);
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    if i >= items.len() {
+                        break;
+                    }
+                    {
+                        let mut done = consumed.lock().unwrap_or_else(|e| e.into_inner());
+                        while i >= *done + window {
+                            done = wake.wait(done).unwrap_or_else(|e| e.into_inner());
+                        }
+                    }
+                    if tx.send((i, work(&items[i]))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        let _guard = WakeOnPanic(&consumed, &wake);
+        let mut buffered: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
+        let mut upcoming = 0;
+        for (i, result) in rx.iter() {
+            buffered[i] = Some(result);
+            while upcoming < items.len() {
+                let Some(ready) = buffered[upcoming].take() else {
+                    break;
+                };
+                consume(upcoming, ready);
+                upcoming += 1;
+                {
+                    // `max`: ein Abbruchstand (siehe `WakeOnPanic`) bleibt bestehen.
+                    let mut done = consumed.lock().unwrap_or_else(|e| e.into_inner());
+                    *done = (*done).max(upcoming);
+                }
+                wake.notify_all();
+            }
+        }
+    });
+}
+
 /// Ein dekodierter Frame mit seiner Nummer im Originalvideo.
 pub struct Frame {
     pub number: u64,
@@ -888,5 +1000,74 @@ mod parts_tests {
         let one = for_each_frame(&clip("h264_b3.mp4"), SAMPLING, Decode::default(), None).unwrap();
         let many = for_each_frame(&clip("h264_b3.mp4"), SAMPLING, Decode::fixed(4), None).unwrap();
         assert_eq!(json(&one.hashes), json(&many.hashes));
+    }
+}
+
+#[cfg(test)]
+mod video_workers_tests {
+    use super::*;
+
+    #[test]
+    fn results_arrive_in_item_order_for_any_worker_count() {
+        let items: Vec<u64> = (0..37).collect();
+        for workers in [1, 2, 3, 8, 64] {
+            let mut seen = Vec::new();
+            for_each_video(
+                &items,
+                workers,
+                |&n| {
+                    // Spätere Elemente fertig vor früheren: gleiche Reihenfolge muss trotzdem gelten.
+                    std::thread::sleep(std::time::Duration::from_micros((37 - n) * 50));
+                    n * n
+                },
+                |i, r| seen.push((i, r)),
+            );
+            let want: Vec<(usize, u64)> = items.iter().map(|&n| (n as usize, n * n)).collect();
+            assert_eq!(seen, want, "workers {workers}");
+        }
+    }
+
+    #[test]
+    fn empty_and_single_item() {
+        let mut calls = 0;
+        for_each_video(&[] as &[u8], 4, |_| 0u8, |_, _| calls += 1);
+        assert_eq!(calls, 0);
+        for_each_video(
+            &[7u8],
+            4,
+            |&n| n,
+            |i, r| {
+                assert_eq!((i, r), (0, 7));
+                calls += 1;
+            },
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    #[should_panic]
+    fn panic_in_a_worker_does_not_hang() {
+        let items: Vec<u32> = (0..20).collect();
+        for_each_video(
+            &items,
+            3,
+            |&n| {
+                if n == 2 {
+                    panic!("Absicht");
+                }
+                n
+            },
+            |_, _| {},
+        );
+    }
+
+    #[test]
+    fn workers_and_thread_split() {
+        let d = |t| Decode::fixed(t);
+        assert_eq!(video_workers(d(1), 10), 1);
+        assert_eq!(video_workers(d(6), 1), 1);
+        assert_eq!(d(6).shared_by(3).threads, 2);
+        assert_eq!(d(5).shared_by(2).threads, 3);
+        assert_eq!(d(1).shared_by(4).threads, 1);
     }
 }

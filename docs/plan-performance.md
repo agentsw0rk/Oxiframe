@@ -273,7 +273,7 @@ Je Ebene: Gewinn (geschätzt), Mindest-Kernzahl, Speicher, Bitgleichheits-Argume
 | 3 | **Frame-Threads im H.264-Decoder** (`rust_h264::threading::ThreadedDecoder`, vorhanden) | für Filme mit wenigen IDR (bbb30, Ein-IDR-Filme, kurze Filme unter 600 Paketen): laut Studie 2,0 bis 2,5-fach mit 4 Threads [gemessen, studie-rust-decoder.md 4, `rust_h264 t4`]; zusammen mit Teilen auf 6 Kernen bei bbb30 etwa 1,3- bis 1,7-fach [geschätzt] | ≥ 2 | eigene DPB geteilt, weniger als ein Teil je Thread (etwa 100 MiB je Thread bei 1080p) | laut Modulkommentar bitgleich zum seriellen Decoder (gleiche DPB-Reihenfolge, Zeilen-Synchronisation); **Ausnahme**: bei MB-Fehlern verdeckt er statt abzubrechen; die Kette bricht heute bei jedem Decoderfehler ab, das muss erhalten bleiben (Fehler aus dem Thread an die Kette geben). Zusammenspiel mit `SkipNonRef`, `decode_nal_with_meta` und den Etiketten nicht geprüft | M bis L | nein (braucht `std::thread`) |
 | 4 | **Slice-Threads H.264** | nur bei Strömen mit mehreren Slices je Bild (x264 Standard: ein Slice, nicht geprüft für den Bestand); bis N-fach auf Entropie und Rekonstruktion je Bild | ≥ 2 | gering | Rekonstruktion je Slice unabhängig (Intra-Prädiktion endet an Slice-Grenzen); **Entblockung läuft über Slice-Grenzen** (außer `disable_deblocking_filter_idc = 2`), muss also nach allen Slices oder zeilenweise synchronisiert folgen | L (nicht in `rust_h264` vorhanden) | nein |
 | 5 | **HEVC: Frame-Threads und WPP** (`rust_h265::Decoder::with_threads`, `wavefront.rs`) | WPP nur bei Strömen mit `entropy_coding_sync_enabled_flag` (ob x265 WPP standardmäßig setzt und wie oft es im Bestand vorkommt: Fachwissen, nicht geprüft); Frame-Threads allgemein; Gewinn nicht gemessen | ≥ 2 | DPB geteilt | Crate gibt Bitgleichheit an (Studie: 173 von 188 FATE-Vektoren bitgleich, seriell geprüft); Thread-Pfad gegen seriellen Pfad nicht geprüft | M (Kette anschließen, `hevc_frame_count`-Prüfung beibehalten) | nein |
-| 6 | **`hevc::scan` einmal statt je Teil** (`Arc<Scan>` teilen) | `hevc720.mp4`: CPU 5,1 → etwa 3,1 s bei 6 Threads; Wand gering, da 1,1 s schon nahe der Grenze; bei langen HEVC-Filmen größer | entfällt | ein Scan (je Paket ein kleiner Eintrag) | **sicher**: der Scan ist eine reine Funktion der Datei; heute wird er je Teil identisch berechnet | S bis M (Pipeline-Schnittstelle) | ja (Aufrufer übergibt den Scan oder rechnet ihn je Instanz) |
+| 6 | **`hevc::scan` einmal statt je Teil** (`Arc<Scan>` teilen) | **Stufe 1: verworfen, `hevc::scan` kostet 0,01 % der CPU (11.3).** Ursprüngliche Schätzung: `hevc720.mp4`: CPU 5,1 → etwa 3,1 s bei 6 Threads; Wand gering, da 1,1 s schon nahe der Grenze; bei langen HEVC-Filmen größer | entfällt | ein Scan (je Paket ein kleiner Eintrag) | **sicher**: der Scan ist eine reine Funktion der Datei; heute wird er je Teil identisch berechnet | S bis M (Pipeline-Schnittstelle) | ja (Aufrufer übergibt den Scan oder rechnet ihn je Instanz) |
 | 7 | **Mehrere Videos gleichzeitig** bei `index build`, `embed-index build`, `compare` (Anfrage und Ziel) | Durchsatz nahe linear in den Kernen, wenn viele Videos anstehen; auf 6 Kernen gegen heute etwa 1,2- bis 1,7-fach (füllt die Lücke der Effizienz 60 bis 87 %) [geschätzt] | ≥ 2 | Summe der Teile: bei 1080p etwa 100 MiB je Thread (bbb30: 606 MiB bei 6 Threads); Gesamtzahl der Arbeiter begrenzen statt Videos × Threads | **sicher**: `IndexBuilder::add_video` in der Reihenfolge der Kommandozeile aufrufen (Ergebnisse puffern und nach Videonummer einfügen), dann ist der Index byte-gleich | M | ja, durch den Aufrufer (Instanzen) |
 | 8 | **Teile feiner und mehr Threads**: `MAX_DEFAULT_THREADS = 8` aufheben, `K` an die Filmlänge koppeln | auf 16 bis 64 Kernen nach 3.3 (tears60: 17- bis 28-fach gegen `--threads 1`); begrenzt durch IDR-Abstand | ≥ 8 | etwa 100 MiB je Thread bei 1080p, bei 4K-HEVC Annahme etwa 4-fach | sicher (Teile sind heute schon bitgleich belegt, `tests/cli_threads.rs`) | S | ja (mehr Instanzen) |
 | 9 | **Parallele Lesezugriffe** | heute schon: je Arbeiter eine `FileSource`, `pread` | entfällt | entfällt | sicher | entfällt | Aufrufer |
@@ -500,7 +500,7 @@ Prüfung der Bitgleichheit in jeder Stufe: `cargo test --release --workspace` (G
 
 ## 9. Ergebnis
 
-Stand: **Stufe 0 gemessen** (2026-12-21, Abschnitt 10). Stufen 1 bis 4 nicht begonnen; es wurde kein Code der Kette geändert.
+Stand: **Stufe 0 gemessen** (2026-12-21, Abschnitt 10) und **Stufe 1 durchgeführt** (2026-12-21, Abschnitt 11). Von den fünf Hebeln ist nur e (mehrere Videos gleichzeitig bei `index build` und `embed-index build`) übernommen: Wand 1,78-fach (`index build`, 12 Clips) und 1,65-fach (`embed-index build`, 8 Clips), Dateien byte-gleich zum seriellen Lauf. a (LTO/`codegen-units`, höchstens 2,3 % CPU) und c (`hevc::scan` teilen, höchstens 1,1 %, `scan` hat nur 0,01 % der CPU) sind verworfen, b (Puffer-Pool, Obergrenze 3,3 %) nicht umgesetzt, d (`MAX_DEFAULT_THREADS`) auf 6 Kernen nicht belegbar und unverändert. Die CPU-Zeit einzelner Videos ist durch Stufe 1 **nicht** gesunken (Ziel 5 bis 15 % verfehlt); 20-fach bleibt ungeprüft. Die Kette `hash` ist unverändert (Hashes und Fehlercodes gleich: `scripts/compare-films.sh` 3 von 3 gleich). `cargo test --release --workspace --no-fail-fast`: 382 bestanden, 1 Fehler (`query_sampling`, bekannt: Versatz +5,1 statt +5,0, abhängig vom Inhalt von `testdata`, nicht angefasst). Stufen 2 bis 4 nicht begonnen.
 
 ## 10. Stufe 0: Messung (2026-12-21)
 
@@ -638,4 +638,133 @@ des CPU-Anstiegs 3,08 s → 5,35 s bei 6 Threads), die Summe aller 24 Teile ist 
 3. **YUV → RGB ist bei jedem Frame 13,4 %** (1.7: 1 bis 2 %), PDQ 20,0 %; zusammen ein Drittel der Zeit: für die Betriebsart „jeder Frame“ liegen PDQ-SIMD (4.6) und der RGB-Pfad deutlich höher als im Plan. Bei 1 Hash/s sind beide unter 5 %, also bedeutungslos.
 4. **Speicher** (`memset`/`memcpy`/`malloc`) 4,8 bis 5,5 % bei H.264 (im geschätzten Bereich 3 bis 8 %), 18,3 % beim MPEG-2-Clip.
 5. **Ursache von a bei `bbb30.mp4` ist die IDR-Dichte** (8 von 24 Teilen belegt): ein Hebel „Teile an die tatsächlichen IDR-Grenzen anpassen / Referenzbilder vor IDR überspringen (4.3, Stufe 3)“ ist belegt; mehr Threads helfen dort nicht.
-6. **HEVC `hevc::scan` je Teil** kostet rund 0,12 bis 0,17 s CPU je Teil (rund 3 s bei 24 Teilen): Stufe-1-Hebel „Scan teilen“ bestätigt; bei 6 Threads ist HEVC CPU-seitig 1,7-fach teurer als einkernig.
+6. **HEVC `hevc::scan` je Teil** kostet rund 0,12 bis 0,17 s CPU je Teil (rund 3 s bei 24 Teilen): Stufe-1-Hebel „Scan teilen“ bestätigt; bei 6 Threads ist HEVC CPU-seitig 1,7-fach teurer als einkernig. **Widerlegt in Stufe 1 (Abschnitt 11.3): `hevc::scan` hat 0,01 % der CPU, der geteilte Scan brachte höchstens 1,1 %; die Ursache bleibt offen.**
+
+## 11. Stufe 1: billige Hebel (2026-12-21)
+
+Alle Zahlen sind **[gemessen]**, am 2026-12-21 auf demselben Rechner (6 Kerne), je Wert Median aus 5 Läufen nach einem verworfenen
+Vorlauf (`scripts/perf-stage0.sh`, `/usr/bin/time`; CPU = user + sys). Die Maschine war **nicht** leer (fremde Dauerprozesse,
+`uptime` je Reihe unten); Vergleiche liefen deshalb unmittelbar hintereinander mit derselben Methode, die Spannweiten der Läufe
+liegen meist unter 2 %, die Last kann aber die Wandzeit bei 6 Threads leicht anheben. Ausgangspunkt ist `main` (`c3c2a8e`),
+Release-Build, `CARGO_TARGET_DIR=/work/ahornblatt-target`. Abbruchregel je Hebel (Abschnitt 6): unter 3 % CPU-Gewinn wird verworfen
+und zurückgenommen. **Bitgleichheit** blieb Randbedingung; verworfen heißt hier: Code nicht übernommen.
+
+Ergebnis in einem Satz: **übernommen ist nur der Hebel e (mehrere Videos gleichzeitig bei `index build` und `embed-index build`)**;
+a, b und c sind verworfen bzw. nicht umgesetzt, d ist auf diesem Rechner nicht belegbar. Die CPU-Zeit der Kette einzelner Videos
+ändert sich durch Stufe 1 nicht (Ziel „CPU 5 bis 15 % weniger“ **nicht** erreicht).
+
+### 11.1 Hebel a: Release-Profil (LTO, `codegen-units = 1`) [verworfen]
+
+Vier Binärdateien aus demselben Quellstand, nur das Release-Profil über Umgebungsvariablen verändert, je eigenes Zielverzeichnis
+(`CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`, nur `CODEGEN_UNITS=1`, nur `LTO=thin`;
+`cargo build --release -p oxiframe`, `CARGO_BUILD_JOBS=2`). `uptime` zu Beginn der Reihen (Basis, fat+cgu1, cgu1, thin):
+`20:30:35 load 1.59 2.75 2.78`, `20:33:21 3.51 2.80 2.77`, `20:36:02 3.83 2.87 2.77`, `20:38:44 3.71 2.83 2.75`.
+Befehl je Variante: `THREADS_LIST="1 6" scripts/perf-stage0.sh BIN raw.tsv 5 tears60.mov hevc720.mp4` und
+`THREADS_LIST=6 scripts/perf-stage0.sh BIN raw.tsv 5 bbb30.mp4`, Auswertung `--median`.
+
+CPU-Zeit in s (Wand in s in Klammern), Änderung gegen die Basis:
+
+| Messung | Basis | fat LTO + cgu 1 | nur cgu 1 | nur thin LTO |
+|---|---|---|---|---|
+| `tears60.mov`, 1 Thread | 18,06 (18,07) | 17,36 (17,37) **−3,9 %** | 17,67 (17,68) −2,2 % | 17,90 (17,90) −0,9 % |
+| `tears60.mov`, 6 Threads | 9,95 (1,86) | 9,69 (1,82) −2,6 % | 9,79 (1,83) −1,6 % | 9,97 (1,89) +0,2 % |
+| `bbb30.mp4`, 6 Threads | 12,50 (3,42) | 12,27 (3,38) −1,8 % | 12,44 (3,41) −0,5 % | 12,35 (3,41) −1,2 % |
+| `hevc720.mp4`, 1 Thread | 3,08 (3,08) | 3,13 (3,14) +1,6 % | 3,06 (3,07) −0,6 % | 3,11 (3,12) +1,0 % |
+| `hevc720.mp4`, 6 Threads | 5,36 (1,01) | 5,39 (1,01) +0,6 % | 5,30 (0,99) −1,1 % | 5,36 (1,03) 0,0 % |
+| Summe der fünf CPU-Werte | 48,95 | 47,84 **−2,3 %** | 48,26 −1,4 % | 48,69 −0,5 % |
+
+Nur ein einzelner Wert (`tears60.mov`, 1 Thread, fat + cgu 1) liegt über 3 %; die Summe liegt bei −2,3 %, HEVC wird mit fat LTO
+nicht schneller. Die Basis-Läufe schwanken zwischen den Reihen um bis zu 0,7 % (`tears60.mov` 1 Thread: Stufe 0 17,94 s, jetzt 18,06 s).
+**Verworfen** (unter 3 % CPU im Mittel, `Cargo.toml` unverändert). Nebenbefunde, nicht Teil des Kriteriums: die Binärdatei wird mit fat LTO kleiner
+(10,9 → 7,8 MiB; cgu 1: 9,3; thin: 9,6); die Bauzeit eines kalten Builds (`-j 2`, je ein Lauf unter Fremdlast) war 245 s (Basis),
+221 s (fat + cgu 1), 238 s (cgu 1), 171 s (thin), also keine messbare Verteuerung; Testzeiten und die WASM-Builds wurden mit diesen Profilen **nicht** gemessen
+(die WASM-Builds nutzen schon das Profil `wasm` mit `lto = true`, `codegen-units = 1`). Die Schätzung 0 bis 10 % aus 4.7 ist damit am unteren Ende bestätigt (2 bis 4 %).
+
+### 11.2 Hebel b: Puffer-Pool und Kopien je Bild [nicht umgesetzt]
+
+Eine Obergrenze wurde gemessen, kein Code geändert. `perf record -F 300 --call-graph dwarf` auf `tears60.mov`, `--threads 1`
+(Basisbinärdatei): `memset` 1,76 %, `calloc` 0,70 %, `memmove` 0,64 %, `malloc` 0,15 % + `_int_malloc` 0,05 %, zusammen **3,3 %**
+der CPU (die 5,5 % aus 10.2 fassen zusätzlich `memcmp` und Namensähnliches zusammen). Selbst vollständiges Beseitigen der Kopien und
+Nullungen läge damit an der 3-%-Grenze des Abbruchkriteriums, ein Pool nur einen Teil davon. Zusätzlich gelesen: Das DPB-Bild
+(`make_decoded_picture`, `Arc<DecodedPicture>`) und das Ausgabebild (`finish_output`, beschnitten und kopiert) brauchen je eigene
+Ebenen; Nicht-Referenzbilder werden ebenfalls in die DPB eingetragen (`apply_reference_marking`, Status `Unused`), die Kopie lässt
+sich also nicht einfach weglassen, und ein Pool bräuchte einen Rückgabeweg aus `SharedPlane`/`Arc`. Das wäre ein Eingriff in
+`third_party/rust_h264` (Herkunftsvertrag in `ORIGIN.md`) mit dem Risiko verdeckter Lesefehler (Nullen). Aufwand und Risiko stehen
+nicht im Verhältnis zu höchstens etwa 3 % CPU; **nicht umgesetzt**. Der Aufruf-Graph von `perf` ließ sich nicht nach Aufrufer
+aufschlüsseln (die Filter von `perf report` lieferten nur die Einträge der Aufrufer insgesamt); wie viel der 3,3 % aus den Ebenen je Bild
+und wie viel aus den MB-Feldern stammt, ist **nicht gemessen**. Bei 6 Threads (10.2: Speicher 5,7 %/6,1 %) ist die Obergrenze höher; auch das ist nicht umgesetzt und nicht gemessen.
+
+### 11.3 Hebel c: `hevc::scan` einmal statt je Teil [verworfen, Annahme widerlegt]
+
+Umgesetzt (`hevc_prescan` und `hash_track_prescanned` in `pipeline.rs`, `parts::run` rechnet den Scan einmal im Hauptthread und übergibt
+den `Arc<Scan>`; bei Fehlern des Scans und bei PS/TS wie bisher je Teil, damit Fehlerbilder und Exit-Codes gleich bleiben) und gemessen:
+`hevc720.mp4`, zwei abwechselnde Durchgänge Basis/neu, CPU in s (Wand in s):
+
+| Threads | Basis | mit geteiltem Scan | Änderung |
+|---|---|---|---|
+| 2 | 2,78 (1,50) / 2,78 (1,49) | 2,78 (1,49) / 2,77 (1,49) | 0,0 % / −0,4 % |
+| 4 | 3,98 (1,10) / 3,99 (1,12) | 3,95 (1,09) / 3,96 (1,09) | −0,8 % / −0,8 % |
+| 6 | 5,38 (1,11) / 5,35 (1,03) | 5,32 (1,03) / 5,33 (1,00) | −1,1 % / −0,4 % |
+
+`uptime` 20:42:36 `load 2.07 2.42 2.59`. Der erwartete Gewinn (5,1 → 3,1 s bei 6 Threads) bleibt aus: 0,4 bis 1,1 % **verworfen und zurückgenommen**.
+Ursache: `perf record` mit 6 Threads auf der Basisbinärdatei zeigt `oxiframe_video::hevc::scan` mit **0,01 %** der Samples (5 000). Der Scan ist
+billig; die Zuordnung in 10.4 und 10.7 Punkt 6 („rund 0,12 bis 0,17 s Scan je leerem Teil“) ist damit **widerlegt**. Woher der Anstieg der HEVC-CPU von
+3,1 s (1 Thread) auf 5,4 s (6 Threads) und die 0,10 bis 0,17 s der leeren Teile stammen, ist **nicht geklärt**; Vermutung (nicht geprüft): Vorlauf
+je Teil (HEVC beginnt an einem IRAP „mit Vorlauf“, `part_range`), also dekodierte Pakete, deren Bilder verworfen werden. Zu prüfen in Stufe 3
+(`Stats::decoded_packets` je Teil).
+
+### 11.4 Hebel d: `MAX_DEFAULT_THREADS` [keine Änderung, nicht belegbar]
+
+`Decode::choose` nimmt `available.clamp(1, 8)`; auf diesem Rechner mit 6 Kernen ist die Grenze nie wirksam (Standard = 6 Threads,
+Messwerte „Standard“ in 10.1 gleich „6“). Ohne Rechner mit mehr als 6 Kernen lässt sich nicht messen, ob 8 zu niedrig ist; die Effizienz sinkt auf 6 Kernen
+schon auf 60 bis 87 % (3.2, 10.1), bei `bbb30.mp4` begrenzt die IDR-Dichte (10.4), nicht die Threadzahl. **Nichts geändert**, **nicht gemessen** (Threads > Kerne wurde nicht
+versucht: das misst Zeitscheiben, nicht die Grenze).
+
+### 11.5 Hebel e: mehrere Videos gleichzeitig bei `index build` und `embed-index build` [übernommen]
+
+Umsetzung (`src/ingest.rs`, `src/main.rs`): `for_each_video` rechnet die Videos auf `workers` Threads (`std::thread::scope`, Arbeitsverteilung über einen
+`AtomicUsize`, höchstens `2 * workers` Videos Vorsprung) und gibt die Ergebnisse **in der Reihenfolge der Kommandozeile** an den Verbraucher: `add_video`,
+die Zeilen auf stderr (`[i/n] …`, `… indexiert`, `übersprungen: …`), Zähler und Exit-Code sind dieselben wie in der seriellen Schleife (bei `workers = 1` ist es genau
+diese Schleife). Die Threads werden geteilt (`Decode::shared_by`: `ceil(threads / workers)`), damit die Gesamtzahl der Arbeiter etwa gleich bleibt.
+Standard `workers = clamp(threads / 2, 1, 4)` (auf 6 Kernen 3 Videos zu je 2 Threads); `--threads 1` und ein einzelnes Video bleiben seriell; verstecktes
+`OXIFRAME_VIDEO_WORKERS` überschreibt (Tests, Messung). **Mindestens 2 Threads je Video**: mit 1 Thread läuft ein Video im Voll-Modus (ohne Überspringen) und braucht
+deutlich mehr CPU (siehe die Zeile W = 6). `embed-index build` gleichzeitig nur bei lauter verschiedenen Pfaden (gleiche Pfade teilten sich eine Cache-Datei).
+
+**`index build`**, 12 Videos (`tears60.mov`, `bbb30.mp4`, `hevc720.mp4`, `tears60.mkv`, `comp.mp4`, `orig30.mp4`, `flip.mp4`, `other.mp4`, `orig.mp4`, `clip.mp4`, `reenc.mkv`, `still.mp4`),
+Befehl `OXIFRAME_VIDEO_WORKERS=W oxiframe index build IDX VIDEOS…` (`/usr/bin/time`, Median aus 5, Läufe abwechselnd je W):
+
+| Gleichzeitige Videos W (Threads je Video) | Wand (s) | CPU (s) | Spitzen-RSS (MiB) | Faktor Wand |
+|---|---|---|---|---|
+| 1 (6), wie bisher | 17,35 | 47,26 | 626 | 1,00 |
+| 2 (3) | 11,60 | 45,44 | 409 | 1,50 |
+| 3 (2) | 9,78 | 45,42 | 371 | 1,77 |
+| 4 (2) | 8,93 | 46,17 | 405 | 1,94 |
+| 6 (1) | 19,63 | 73,14 | 228 | 0,88 (Voll-Modus, verworfen) |
+
+`uptime` vor der Reihe `20:45:48 load 3.33 2.86 2.73`, danach `20:51:26 5.33 4.69 3.61` (die Last danach enthält die eigenen Läufe und fremde Prozesse; die Reihe für W = 4 lief
+spät unter höherer Fremdlast). Endgültige Wahl (`threads / 2`, hier 3), Wiederholung mit der gebauten Standardeinstellung gegen W = 1 (je 5 Läufe abwechselnd, `uptime` vor `21:09:20 load 0.97 1.03 1.77`):
+**Wand 17,24 → 9,70 s (1,78-fach), CPU 46,77 → 44,92 s (−4,0 %), RSS 632 → 342 MiB.** Der Gewinn kommt aus dem Füllen der Lücken (Videos mit wenigen IDR, kurze Videos unter 600 Paketen laufen einkernig, 3.2/10.4),
+nicht aus weniger Arbeit. Die erwartete Spanne 1,2- bis 1,7-fach (3.4 Ebene 7) ist leicht übertroffen; sie gilt für diese Mischung aus Clips, nicht für Bestände aus lauter langen Filmen mit vielen IDR
+(dort ist der Gewinn kleiner, **nicht gemessen**).
+
+**`embed-index build`** (SigLIP, `--seconds-per-hash 6 --no-cache`, 8 Videos: `tears60.mov`, `bbb30.mp4`, `comp.mp4`, `orig30.mp4`, `flip.mp4`, `other.mp4`, `orig.mp4`, `clip.mp4`; Median aus 5, abwechselnd, `uptime`
+`21:11:44 load 3.66 2.20 2.10`): **Wand 24,58 → 14,92 s (1,65-fach), CPU 66,92 → 67,20 s (+0,4 %)**, RSS 1 557 MiB in beiden Fällen (Modell, Spitze durch das Modell bestimmt).
+Der Gewinn kommt nur aus dem Überlappen von Dekodieren und Einbetten; die CPU-Summe bleibt gleich.
+
+**Bitgleichheit** [gemessen]: Die Indexdateien aller Läufe (`index build` für W = 1, 2, 3, 4, 6 und Standard; `embed-index build` für 5 Wiederholungen mit Standard gegen W = 1) sind per `cmp` **byte-gleich** zum seriellen Lauf;
+auch die stderr-Ausgabe (`diff`) ist gleich. Tests: `tests/cli_index_parallel.rs` (Indexdatei, stdout, stderr und Exit-Code für 1, 2, 3 und 6 Videos gleichzeitig, `--threads 1` und 4, mit parallelen Teilen
+(`OXIFRAME_MIN_PACKETS_FOR_PARTS=1`), mit einer unlesbaren und einer fehlenden Datei in der Mitte: Exit-Code 1, gleiche Meldungsreihenfolge) und vier Modultests in `src/ingest.rs`
+(`video_workers_tests`: Reihenfolge bei vertauschter Fertigstellung, leere und einzelne Liste, Panik eines Arbeiters ohne Hängen, Threadaufteilung).
+Beim Schreiben des Panik-Tests fiel ein Fehler auf: der Verbraucher setzte den Vorsprungszähler nach einer Panik eines Arbeiters wieder zurück, die übrigen Arbeiter blieben dann für immer
+am Fenster hängen (Test hing in rund 5 % der Läufe); behoben (der Zähler wird mit `max` fortgeschrieben, ein Abbruchstand bleibt), danach 0 von 250 hängenden Läufen.
+
+**Nicht geprüft:** (1) Ob `candle` die Matrixprodukte bei gleichzeitigen Aufrufen auf anderen Rechnern oder mit anderer Threadzahl in anderer Summenreihenfolge rechnet; auf diesem Rechner waren die Vektoren in
+5 von 5 Läufen byte-gleich, das ist ein Beleg für diese Maschine, kein Beweis. (2) `compare` (Anfrage und Ziel nacheinander) wurde **nicht** parallelisiert. (3) WASM (Aufrufer führt Instanzen selbst).
+(4) Gleichzeitige Videos mit gleichem Pfad bei `embed-index build` laufen seriell (siehe oben); verschiedene Schreibweisen derselben Datei werden nicht erkannt (Folge: nur eine Warnung beim Cache-Schreiben möglich, die Vektoren bleiben gleich).
+(5) Speicher bei vielen langen 1080p-Filmen: bis zu `workers` Videos mit je 2 Threads (etwa 100 MiB je Thread), also etwa gleich viel wie bisher 1 Video mit 6 Threads (RSS sank im Test).
+
+### 11.6 Prüfungen
+
+`cargo fmt --check` ohne Befund; `cargo clippy --release --workspace --all-targets` ohne Warnungen; Clippy für `wasm32-unknown-unknown` (`oxiframe-wasm`, `oxiframe-video-wasm`) sauber;
+`scripts/compare-films.sh --threads 6` auf `tears60.mov`, `bbb30.mp4`, `hevc720.mp4` (Referenzordner `/work/perf-stage1/ref`): 3 gleich, 0 abgelehnt, 0 Abweichungen
+(die `hash`-Kette ist durch Stufe 1 unverändert, der Lauf bestätigt das). `cargo test --release --workspace`: 382 bestanden, 1 bekannter Fehler (`query_sampling`), siehe Abschnitt 9. Nicht ausgeführt: `tests/reference.rs` mit `THREATEXCHANGE_DIR`, WASM mit `scripts/wasmrun --ref`.

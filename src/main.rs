@@ -12,7 +12,9 @@ use oxiframe::embed::{
 use oxiframe::embindex::{self, Dtype, EmbIndex, EmbIndexWriter};
 use oxiframe::hash::hash_video_with;
 use oxiframe::index::{AlignedMatch, Index, IndexBuilder};
-use oxiframe::ingest::{Decode, RejectKind, Sampling, VideoRejected, reject_code};
+use oxiframe::ingest::{
+    Decode, RejectKind, Sampling, VideoRejected, for_each_video, reject_code, video_workers,
+};
 use oxiframe::matching::{MatchConfig, compare, merge_similar};
 
 #[derive(Parser)]
@@ -375,9 +377,21 @@ fn run() -> Result<()> {
         }) => {
             let mut builder = IndexBuilder::default();
             let mut skipped = Skipped::default();
-            for (i, video) in videos.iter().enumerate() {
+            // Mehrere Videos gleichzeitig; die Ergebnisse kommen in der Reihenfolge der Kommandozeile an,
+            // der Index ist byte-gleich zum seriellen Lauf.
+            let workers = video_workers(decode, videos.len());
+            let per_video = decode.shared_by(workers);
+            let hash_one = |video: &PathBuf| -> Result<_> {
+                let mut frames = hash_video_with(video, sampling, per_video)?;
+                if let Some(d) = cli.merge_distance {
+                    frames = merge_similar(&frames, d);
+                }
+                Ok(frames)
+            };
+            for_each_video(videos, workers, hash_one, |i, result| {
+                let video = &videos[i];
                 eprintln!("[{}/{}] {}", i + 1, videos.len(), video.display());
-                match hash(video) {
+                match result {
                     Ok(frames) => {
                         let n = builder.add_video(video.to_string_lossy(), &frames, *min_quality);
                         eprintln!("  {n} von {} Frames indexiert", frames.len());
@@ -386,7 +400,7 @@ fn run() -> Result<()> {
                         skipped.add(&e);
                     }
                 }
-            }
+            });
             if skipped.total == videos.len() {
                 skipped.summary();
                 bail!("kein Video konnte verarbeitet werden");
@@ -540,9 +554,26 @@ fn run_embed_index(
             let mut writer =
                 EmbIndexWriter::create(output, DIMENSIONS, dtype, embedder.model_id())?;
             let (mut skipped, mut frames_total, mut added) = (Skipped::default(), 0, 0);
-            for (i, video) in videos.iter().enumerate() {
+            // Mehrere Videos gleichzeitig (nur mit lauter verschiedenen Pfaden: gleiche Pfade teilten sich eine
+            // Cache-Datei); `add_video` folgt der Reihenfolge der Kommandozeile, die Indexdatei ist byte-gleich.
+            let distinct = videos
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == videos.len();
+            let workers = if distinct {
+                video_workers(decode, videos.len())
+            } else {
+                1
+            };
+            let per_video = decode.shared_by(workers);
+            let embed_one = |video: &PathBuf| {
+                embed_with_cache(&embedder, video, step, cache.as_deref(), per_video)
+            };
+            for_each_video(videos, workers, embed_one, |i, embedded| {
+                let video = &videos[i];
                 eprintln!("[{}/{}] {}", i + 1, videos.len(), video.display());
-                let result = embed_with_cache(&embedder, video, step, cache.as_deref(), decode)
+                let result = embedded
                     .and_then(|frames| writer.add_video(&video.to_string_lossy(), step, &frames));
                 match result {
                     Ok(n) => {
@@ -554,7 +585,7 @@ fn run_embed_index(
                         skipped.add(&e);
                     }
                 }
-            }
+            });
             if skipped.total == videos.len() {
                 skipped.summary();
                 bail!("kein Video konnte verarbeitet werden");
