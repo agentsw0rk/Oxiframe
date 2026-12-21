@@ -60,6 +60,7 @@ offener GOPs am Dateianfang und MXF ohne Index Table behandelt; `guess_correct_p
 
 | Punkt | Stand | Quelle | Status |
 |---|---|---|---|
+| Performance: Aussage eines ffmpeg-Entwicklers, 20-fach möglich | Plan mit Lesarten, Parallelisierungs-Analyse, Hebeln, Messplan und Fragen; nicht begonnen | [plan-performance.md](plan-performance.md) | offen, nicht geprüft |
 | Einkernig ist die Kette etwa 4-mal langsamer als ffmpeg; mit Threads (Standard) etwa gleich schnell (`tears60.mov` 1,9 s mit 6 Threads gegen 2,1 s ffmpeg-Referenz; `bbb30.mp4` 3,5 s gegen 3,1 s) | gemessen auf einem Rechner mit 6 Kernen, je ein Lauf, Streuung nicht bestimmt | [technik.md](technik.md) Abschnitt 1 | gemessen |
 | HEVC-Decoder 2,3- bis 2,9-mal langsamer als ffmpeg (C), einkernig | gemessen | [plan-ohne-ffmpeg.md](plan-ohne-ffmpeg.md) Abschnitt 7 | gemessen |
 | Speicher wächst mit den Threads: bei `bbb30.mp4` rund 100 MiB je Thread; WASM-Instanz 37 MiB (720p), 118 MiB (1080p) | gemessen; 4K nicht | [technik.md](technik.md) Abschnitt 1, [plan-ohne-ffmpeg.md](plan-ohne-ffmpeg.md) 2.4 | gemessen |

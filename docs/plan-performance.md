@@ -1,0 +1,502 @@
+# Plan: Laufzeit-Performance von Oxiframe (Prüfung der Aussage „mindestens 20-fach schneller“)
+
+Stand 2026-12-21. Reiner Lese-Plan: kein Code, kein Build, keine eigene Messung. Alle Zahlen stammen aus den
+genannten Dokumenten oder aus dem Code; Kennzeichnung: **[gelesen]** (Code oder Doku gelesen), **[gemessen]** (Messwert aus
+einem Dokument, mit Quelle), **[geschätzt]** (eigene Rechnung oder Schätzung in diesem Plan), **nicht geprüft**.
+
+Anlass: Ein erfahrener ffmpeg-Entwickler hat beim Durchgehen des Codes gesagt, die Performance lasse sich mindestens
+20-fach verbessern. Unbekannt ist, worauf sich die 20 beziehen (Baseline, Workload, Kernzahl, Bitgleichheit).
+Harte Randbedingung des Auftraggebers: **Die Ergebnisse bleiben bitgleich** (gleiche Frames, gleiche YUV-Pixel, gleiche
+RGB-Umrechnung wie `ffmpeg -cpuflags 0`, gleiche PDQ-Hashes wie Metas Referenz). Gelockerte Optionen sind nur Randnotiz
+(Abschnitt 4.9). Der Auftraggeber hält vieles für parallelisierbar; der Schwerpunkt liegt deshalb auf Abschnitt 3.
+
+## Inhalt
+
+0. Kurzfassung
+1. Ausgangslage mit belegten Zahlen
+2. Interpretationen von „20-fach“
+3. Parallelisierungs-Analyse (Schwerpunkt)
+4. Hebel ohne zusätzliche Kerne
+5. Messplan (ohne Python)
+6. Stufen mit Abbruchkriterien
+7. Fragen an den ffmpeg-Entwickler
+8. Risiken, offene Punkte, Entscheidungsvorlage
+9. Ergebnis
+
+## 0. Kurzfassung
+
+- **Gegen den einkernigen Voll-Lauf der eigenen Kette** (`--threads 1`, `tears60.mov` 17,7 s) ist 20-fach unter
+  Bitgleichheit **plausibel**; 9,3-fach ist schon erreicht (6 Threads: 1,9 s) [gemessen, technik.md 1]. Der Rest
+  (Faktor gut 2) braucht entweder etwa 20 bis 24 Kerne bei gleichbleibendem Reihenanteil [geschätzt, Abschnitt 3.3] oder auf
+  6 Kernen einen deutlich schnelleren Decoder (SIMD-Kerne nativ, weniger Kopien) [geschätzt, Abschnitt 3.5].
+- **Gegen die frühere ffmpeg-Referenz auf derselben Maschine** (`tears60.mov` 2,1 s Wand, 9,8 s CPU) ist 20-fach unter
+  Bitgleichheit auf 6 Kernen **nicht plausibel**: Selbst ein Decoder auf dem Niveau von ffmpeg mit SIMD bräuchte für den
+  Film einkernig 3,9 s CPU für alle Bilder [gemessen, studie-rust-decoder.md 4]; mit Überspringen und 6 Kernen ergibt das
+  rechnerisch etwa 0,35 bis 0,5 s, also 4- bis 6-fach [geschätzt].
+- **Wahrscheinlichste Lesart des Entwicklers** (nicht geprüft, Frage 7.1): einkerniger Rust-Decoder gegen ffmpeg mit SIMD und
+  Frame-Threads. Das Verhältnis ist belegt: `tears_of_steel` 17,0 s gegen 1,10 s Wand (15,5-fach), `big_buck_bunny` 29,9 s
+  gegen 2,88 s (10,4-fach) [gemessen, studie-rust-decoder.md 4]. Diese Lücke ist mit den parallelen Teilen zum großen Teil
+  schon geschlossen.
+- **Die drei größten Hebel** unter Bitgleichheit:
+  1. **Parallelität besser nutzen** (mehrere Videos gleichzeitig bei `index build`, Frame-Threads im Decoder für Filme mit
+     wenigen IDR, Teile nicht mehr auf 8 Threads begrenzt): auf 6 Kernen bei `tears60.mov` wenig (heute 87 % Effizienz),
+     bei `bbb30.mp4` bis etwa 1,5- bis 2-fach (heute 60 % Effizienz), auf 16 bis 64 Kernen 2- bis 3-fach gegen heute
+     [geschätzt].
+  2. **Native SIMD-Kerne im H.264-Decoder** (die WASM-Kerne für Entblockung, Gewichtung, Luma-Block, IDCT und Residuum gibt
+     es nativ nicht): 1,3- bis 2-fach auf die Decoder-CPU [geschätzt; in WASM brachten dieselben Kerne 2,1 bis 2,8-mal weniger
+     Fuel, gemessen].
+  3. **PDQ nativ mit x86-SIMD** (heute skalare `[f32; 4]`-Lanes, 17,7 ms je 1080p-Frame): nur bei dichter Abtastung
+     wichtig (jeder Frame: geschätzt rund ein Viertel der CPU), dort 1,2- bis 1,4-fach auf den Gesamtlauf [geschätzt].
+- **Belegt** sind Wand- und CPU-Zeiten je Threadzahl, die Fuel-Anteile des H.264-Decoders in WASM und die PDQ-Zeiten.
+  **Nicht belegt** sind die nativen Zeitanteile (Entropie, MC, Entblockung, Kopien), die Zahl der IDR in den Messclips und
+  die Ursache des Reihenanteils bei `bbb30.mp4`. Stufe 0 (Messen) ist deshalb Voraussetzung für alles Weitere.
+
+## 1. Ausgangslage mit belegten Zahlen
+
+### 1.1 Clips
+
+| Clip | Größe | Bilder | Quelle |
+|---|---|---|---|
+| `tears60.mov` | 1280×534, H.264 (CAVLC laut studie-rust-decoder-wasm-simd.md 2 für den 150-Frame-Ausschnitt), 60 s | 1441 | [gelesen] technik.md 2 (Tabelle) |
+| `bbb30.mp4` | 1920×1080, H.264, 30 s | 902 | [gelesen] technik.md 2 |
+| `hevc720.mp4` | HEVC 720p, 20 s, GOP 48 (x265 aus `bbb30.mp4`, nicht im Repo) | nicht angegeben | [gelesen] technik.md 1 |
+
+Hinweis: technik.md Abschnitt 14 (Hinweis „Historisch“) nennt `tears60.mov` „1080p“; nach Abschnitt 2 und den Studien ist es
+1280×534. Dieser Plan rechnet mit 1280×534.
+
+### 1.2 Wanduhr und CPU je Threadzahl (1 Hash je Sekunde, nativ, 6 Kerne)
+
+[gemessen] technik.md 1 („Parallele Teile und Messung“), je ein Lauf, Streuung nicht bestimmt. Ausgaben `cmp`-gleich zur
+ffmpeg-Referenz. Spalte „Faktor“ [geschätzt] = Wand bei 1 Thread / Wand.
+
+| Clip | Lauf | Wand (s) | CPU (s) | RSS (MiB) | Faktor |
+|---|---|---|---|---|---|
+| `tears60.mov` | 1 Thread (Voll-Lauf) | 17,7 | 17,7 | 39 | 1,0 |
+| | 2 Threads (Teile, `SkipNonRef`) | 4,7 | 9,1 | 56 | 3,8 |
+| | 4 | 2,5 | 9,4 | 91 | 7,1 |
+| | 6 (Standard) | 1,9 | 9,9 | 126 | 9,3 |
+| | ffmpeg-Referenz (`-cpuflags 0`, Threads) | 2,1 | 9,8 | 86 | |
+| `bbb30.mp4` | 1 Thread | 18,0 | 17,9 | 112 | 1,0 |
+| | 2 | 5,8 | 11,1 | 226 | 3,1 |
+| | 4 | 4,2 | 11,7 | 405 | 4,3 |
+| | 6 | 3,5 | 12,6 | 606 | 5,1 |
+| | ffmpeg-Referenz | 3,1 | 11,2 | 148 | |
+| `hevc720.mp4` | 1 Thread | 3,2 | 3,1 | 33 | 1,0 |
+| | 4 | 1,1 | 3,9 | 118 | 2,9 |
+| | 6 | 1,1 | 5,1 | 158 | 2,9 |
+| | ffmpeg-Referenz | 1,0 | 3,8 | | |
+
+### 1.3 Reiner Decoder gegen ffmpeg (nur Dekodieren, rohes YUV, ohne Hash)
+
+[gemessen] studie-rust-decoder.md 4, Median aus 3, CPU (user) in s, Maschine fremdbelastet.
+
+| Clip (Bilder) | ffmpeg C, 1 Thread | ffmpeg SIMD, 1 Thread | ffmpeg SIMD, alle Kerne (Wand) | `rust_h264`, 1 Thread | `rust_h264` / ffmpeg SIMD |
+|---|---|---|---|---|---|
+| tears_of_steel 1280×534 (1449) | 8,82 | 3,90 | 1,10 | 17,01 | 4,36 |
+| big_buck_bunny 1080p (1902) | 16,69 | 9,28 | 2,88 | 29,89 | 3,22 |
+| sintel 1920×818 (1487) | 19,73 | 11,85 | 3,16 | 34,96 | 2,95 |
+
+Dazu [gemessen] studie-ffmpeg-rust.md 5: 12-min-Film `tears_of_steel.mov` (17 620 Bilder, 735 Hashes): ffmpeg-Kette mit
+`-cpuflags 0` 114,4 s CPU, mit SIMD-Decoder 47,4 s (Faktor 2,4); der Skalierer (`swscale`, Tabellenpfad) liegt unter 1 %.
+SIMD-Dekodierung liefert dort auf 32 914 Bildern bitgleiches YUV; nur die SIMD-Umrechnung nach RGB weicht ab (5.3).
+HEVC: `rust_h265` einkernig 2,3- bis 2,9-mal langsamer als ffmpeg C [gemessen, plan-ohne-ffmpeg.md 7]. MPEG-2 (`xd600.mxf`,
+1080i 422P): nativ voll 11,9 ms je Bild, skip 5,7 ms je Bild; CLI-Referenz mit ffmpeg 128 s CPU gegen 178 s voll
+[gemessen, wasm-video.md 9a].
+
+Hinweis: Der SIMD-Patch (`patches/rust_h264-simd.patch`) betrifft nativ nur einen Teil. In `third_party/rust_h264/src/simd/x86.rs`
+sind Halbpel-Zeilen, Chroma-Bilinear und `bi_pred_avg` mit SSE2 bis AVX-512 (Laufzeitwahl) umgesetzt; Entblockung,
+Gewichtung, `luma_mc_block`, IDCT und Residuum-Add werden aus `scalar.rs` übernommen bzw. sind in `residual.rs` und
+`inter_pred.rs` nur für `wasm32` mit `simd128` auf die SIMD-Kerne geschaltet [gelesen].
+
+### 1.4 WASM (Fuel, ein Kern je Instanz)
+
+[gemessen] wasm-video.md 5a: `tears60.mov` voll 2,23·10¹¹ Fuel (27,9 s CPU), skip 1,14·10¹¹ (13,2 s CPU); `bbb30.mp4` voll
+2,36·10¹¹, skip 1,38·10¹¹. Überspringen spart 40 bis 60 % Fuel (wasm-video.md 5, 5b). Mehrinstanz-Betrieb durch den Aufrufer
+(`scripts/wasmrun --threads`, 16 Teile): 4 Threads 3,46-fach (tears_of_steel, 87 %) und 3,10-fach (bbb, 78 %) [gemessen,
+wasm-video.md 5c].
+
+Fuel-Anteile im skalaren H.264-Decoder (vor dem Patch) [gemessen, studie-rust-decoder-wasm-simd.md 2]:
+
+| Bereich | 640×360 CABAC | 1080p CABAC mit B | 1280×534 CAVLC |
+|---|---|---|---|
+| MC Luma | 34,4 % | 18,2 % | 38,8 % |
+| Gewichtung / Bi-Mittelung | 11,7 % | 21,2 % | 4,0 % |
+| MC Chroma | 10,9 % | 6,1 % | 7,2 % |
+| Entblockung (Kantenfilter + Bs/Rahmen) | 16,8 % | 18,7 % | 19,5 % |
+| IDCT, Dequantisierung, Residuum-Add | 3,5 % | 5,1 % | 9,0 % |
+| Entropie (Residual + Syntax/MV) | 9,6 % | 9,3 % | 7,5 % |
+| Intra | 0,1 % | 1,5 % | 1,1 % |
+| Glue (MB, Chroma, `run_slice`) | 11,7 % | 17,8 % | 12,7 % |
+
+Nach dem Patch bleibt fast nur Kontrollfluss (Restprofil 8 der Studie: `run_slice` 14 %, MB-Glue 11 %, MV-Prädiktion 7 %,
+Skip-MB 7,4 % usw.).
+
+PDQ in WASM: 48 Fuel je Pixel, 1080p 100 M Fuel je Frame [gemessen, wasm-kern.md 9]. Bei `bbb30.mp4` voll (2,36·10¹¹ Fuel,
+31 Hashes) ist PDQ rund 3,1·10⁹ Fuel, also etwa 1,3 % [geschätzt].
+
+### 1.5 PDQ und dichte Abtastung (nativ)
+
+- PDQ-Port je Frame (i5-8500, skalare Lanes): 640×360 1,25 ms, 1280×720 5,9 ms, 1920×1080 17,7 ms [gemessen, wasm-kern.md 9].
+- Jeder Frame hashen (`--seconds-per-hash 0`), noch mit der früheren ffmpeg-Kette: `tears60.mov` 11,6 s Wand / 19,1 s CPU,
+  `bbb30.mp4` 31,6 s / 34,7 s [gemessen, technik.md 2]. Mit der heutigen Rust-Kette ist jeder Frame nicht gemessen.
+- Kalibrierung: Filmindex mit 1 s Abstand über 4 Filme 133 s Wand / 443 s CPU, mit jedem Frame 44 min CPU [gemessen,
+  kalibrierung.md 11.1; Zeitpunkt und Kette dort nicht eindeutig angegeben, nicht geprüft].
+
+### 1.6 Embeddings
+
+SigLIP (`candle` 0.11, `Device::Cpu`, f32, Stapel 16, `src/embed.rs`): etwa 0,45 s je Frame [gemessen, technik.md 7 und 8,
+synthetische Videos]. Das ist um ein Vielfaches mehr als das Dekodieren eines gewählten Frames (heute etwa 9,9 s CPU für
+61 Hashes bei `tears60.mov`, also 0,16 s CPU je gewähltem Frame einschließlich der übersprungenen Zwischenbilder
+[geschätzt]). Das Embedding läuft im Hauptthread im `on_frame`-Rückruf (`embed_video_with`) [gelesen].
+
+### 1.7 Wo geht die Zeit hin
+
+| Anteil | 1 Hash/s (Standard) | jeder Frame | Beleg |
+|---|---|---|---|
+| Demux, Lesen (`pread` je Paket, Puffer wiederverwendet) | klein | klein | [gelesen] `decoder.rs::load`; nativ nicht gemessen; WASM: Teile erhöhen gelesene Bytes nur um 1,5 bis 2,6 % (wasm-video.md 5c) |
+| `hevc::scan` je Teil (nur HEVC) | spürbar: CPU 3,1 → 5,1 s bei 6 Threads | ebenso | [gemessen] technik.md 1, Ursache nicht einzeln gemessen |
+| Entropie (CABAC/CAVLC) | etwa 7 bis 10 % des Decoders | ebenso | [gemessen] nur WASM-Fuel; nativ nicht geprüft |
+| Bewegungskompensation inkl. Gewichtung | etwa 50 bis 60 % des Decoders (skalar) | ebenso | [gemessen] WASM-Fuel; nativ nicht geprüft |
+| Entblockung | etwa 17 bis 20 % | ebenso | [gemessen] WASM-Fuel; nativ nicht geprüft |
+| IDCT, Dequantisierung, Residuum | 3,5 bis 9 % | ebenso | [gemessen] WASM-Fuel |
+| Glue, Kontrollfluss | 12 bis 18 % | ebenso | [gemessen] WASM-Fuel |
+| Speicher: Nullen und Kopieren der Ebenen je Bild | geschätzt 3 bis 8 % | ebenso | [gelesen] Code (4.4), [geschätzt] Anteil |
+| YUV → RGB (Tabellenpfad) | unter 1 % | 1 bis 2 % | [gemessen] studie-ffmpeg-rust.md 5.2 für ffmpeg; Rust-Port nicht einzeln gemessen |
+| Lanczos-Skalierer (`--downsample`, Embeddings 224×224) | nicht gemessen | nicht gemessen | nicht geprüft |
+| PDQ | etwa 1,5 % (61 × geschätzt 4,4 ms bei 1280×534) | etwa 25 % (1441 × 4,4 ms ≈ 6,3 s neben 17,7 s Dekodieren) | [geschätzt] aus wasm-kern.md 9 (5,9 ms bei 720p, nach Pixeln umgerechnet) |
+| SigLIP (nur Embedding-Befehle) | dominiert (0,45 s je Frame) | dominiert | [gemessen] technik.md 7 |
+
+Die nativen Anteile des Decoders sind **nicht belegt**; die WASM-Fuel-Anteile sind nur ein Hinweis (andere Kostenrelationen,
+vor dem Patch). Messung: Stufe 0 (Abschnitt 5).
+
+## 2. Interpretationen von „20-fach“
+
+Die Tabelle rechnet je Lesart mit den Zahlen aus Abschnitt 1. „Bitgleich erreichbar“ meint: ohne Lockerung der
+Randbedingung, mit den Hebeln aus Abschnitt 3 und 4.
+
+| # | Baseline | Workload | Ziel bei 20-fach | Heute | Bitgleich erreichbar? |
+|---|---|---|---|---|---|
+| A | eigene Kette, `--threads 1` (Voll-Lauf) | `tears60.mov`, 1 Hash/s | 0,89 s | 1,9 s (9,3-fach) | **plausibel**: mit etwa 20 bis 24 Kernen allein durch Teile (3.3), oder auf 6 Kernen mit Decoder-Hebeln, die die CPU um etwa das 2-Fache senken (3.5) |
+| A' | wie A | `bbb30.mp4` | 0,9 s | 3,5 s (5,1-fach) | **unplausibel ohne neue Parallelitätsebene**: der Reihenanteil (etwa 2,3 s, 3.3) begrenzt Teile auf rund 7,7-fach; mit Frame-Threads im Decoder oder mehr IDR-Grenzen offen |
+| B | ffmpeg-Referenz (`-cpuflags 0`, Threads), gleiche Maschine | 1 Hash/s | 0,1 s (`tears60.mov`) | 2,1 s → 1,9 s | **nicht plausibel**: ein Decoder auf ffmpeg-SIMD-Niveau braucht 3,9 s CPU für alle 1449 Bilder; mit Überspringen und 6 Kernen etwa 0,35 bis 0,5 s, also 4- bis 6-fach [geschätzt] |
+| C | ffmpeg C, 1 Thread, nur Dekodieren (8,82 s) | Dekodieren `tears_of_steel` 1449 Bilder | 0,44 s | Kette 1,9 s (mit Hashen) | **grenzwertig**: SIMD-Niveau (2,3-fach) × 6 Kerne (etwa 5-fach) × Überspringen (etwa 1,9-fach) ergibt rechnerisch etwa 22-fach, setzt aber einen Decoder auf ffmpeg-SIMD-Niveau voraus |
+| D | `rust_h264` 1 Thread gegen ffmpeg SIMD alle Kerne | nur Dekodieren | | 15,5-fach (tears), 10,4-fach (bbb) | Das ist eine **Messung der Lücke**, kein Ziel; wahrscheinlich die Grundlage der Aussage (Frage 7.1) |
+| E | einkernig, ein Video nach dem anderen | Bestand vieler Videos (`index build`) | 20-fach Durchsatz | Videos nacheinander, je Video Teile | **plausibel ab etwa 24 Kernen** durch mehrere Videos gleichzeitig (3.4, Ebene 7); auf 6 Kernen nicht |
+| F | eigene Kette einkernig | jeder Frame (`--seconds-per-hash 0`) | | nicht gemessen | Überspringen bringt hier nichts (jedes Bild ist gewählt); PDQ wird groß; auf 6 Kernen etwa 6- bis 9-fach [geschätzt], 20-fach erst mit mehr Kernen |
+| G | heutige Kette | Embeddings (SigLIP) | | 0,45 s je Frame | bitgleich nur durch Parallelität über Videos oder Frames, wenn `candle` die Summenreihenfolge nicht von der Threadzahl abhängig macht (nicht geprüft); ein anderes GEMM, int8 oder GPU ändern die Vektoren |
+| H | WASM, eine Instanz | 1 Hash/s | | Fork: 2,1 bis 2,8-mal weniger Fuel gemessen | in einer Instanz **nicht plausibel** (Restprofil fast nur Glue, Studie 8); nur Mehrinstanz-Betrieb durch den Aufrufer |
+
+Gelockerte Lesarten (Hardware-Dekodierung, Dekodieren auf kleinerer Auflösung, nur I-Bilder, DC-only, ohne Entblockung) würden
+20-fach und mehr leicht ermöglichen, ändern aber Pixel und damit Hashes. Sie sind ausgeschlossen (Randnotiz 4.9).
+
+## 3. Parallelisierungs-Analyse (Schwerpunkt)
+
+### 3.1 Was heute parallel läuft und was einkernig [gelesen]
+
+**Parallel:**
+
+- **Teile je IDR** (`src/ingest.rs`, Modul `parts`): `K = PARTS_PER_THREAD · threads = 4 · threads` Teile, `threads`
+  Arbeiter in `std::thread::scope`, Arbeitsverteilung über `AtomicU32` (aufsteigende Teilnummer), je Arbeiter eine eigene
+  `FileSource` (`pread`), gemeinsamer `&Track`. Jeder Teil läuft im Modus `Mode::SkipNonRef` (`run_part`). Grenzen setzt
+  `decoder.part_range` (H.264 an IDR, HEVC an IRAP mit Vorlauf, MPEG-2 mit Vorlauf).
+- **Bilder für `on_frame`** (Embeddings, `--downsample`-Bilder): je Teil ein `sync_channel(IMAGES_PER_PART = 2)`, der
+  Hauptthread liest in Teilreihenfolge; Arbeiter dürfen höchstens `window = 2 · threads` Teile vorauslaufen.
+- **Standard-Threads**: `min(Kerne, 8)` (`MAX_DEFAULT_THREADS`), über 1920×1080 höchstens 4 (`MAX_THREADS_LARGE_FRAMES`).
+- **`eval`**: Clips parallel (`-j`, `src/eval.rs` mit `std::thread::scope`), je Clip einkernig (`Decode::default()`).
+- **Embedding-Index-Suche**: Threads über Videos (`src/embindex.rs`, ab 2·10⁷ Arbeitseinheiten).
+- **`candle`**: hängt laut `Cargo.lock` an `gemm` und `rayon`; wie viele Threads die Matrixprodukte nutzen, ist nicht geprüft.
+- **WASM**: keine Threads im Modul; Mehrinstanz-Betrieb durch den Aufrufer (`scripts/wasmrun --threads`, wasm-video.md 5c).
+
+**Einkernig:**
+
+- `--threads 1`, Filme unter `MIN_PACKETS_FOR_PARTS = 600` Paketen, Filme mit nur einem IDR (ein nicht leerer Teil).
+- Bibliotheksaufrufe `hash_video`, `embed_video` (Standard `Decode::default()`, also 1 Thread), damit auch `eval` je Clip.
+- Rückfall: scheitert ein Teil, läuft der ganze Film noch einmal einkernig im Voll-Modus (`parts::fallback`).
+- Öffnen und Demux (`demux::open_with`) einmal im Hauptthread; bei PS/TS ist das ein Durchlauf über die Datei.
+- `hevc::scan` läuft in **jedem** Teil über **alle** Pakete (`hash_track_inner`, Zweig `Codec::Hevc`); bei 24 Teilen also
+  24-mal. Ebenso liest `check_rank_based` bei Feldbildern die ganze Pakettabelle je Teil.
+- In jedem Decoder ist das Dekodieren eines Teils seriell: `rust_h264` über `OrderedDecoder` (der vorhandene
+  `ThreadedDecoder` in `third_party/rust_h264/src/threading.rs` wird nicht benutzt), `rust_h265` ohne `with_threads`
+  (absichtlich, `hevc.rs` Kopf), `filmcraft-mpeg2v` ohne `rayon` (entfernt, ORIGIN.md Punkt 2).
+- Hashen, YUV→RGB und Skalieren laufen im selben Thread wie das Dekodieren des Teils (`emit` in `pipeline.rs`).
+- `index build` und `embed-index build`: Videos nacheinander (`src/main.rs`, Schleifen `for (i, video) in videos.iter()`),
+  je Video Teile. `compare`: Anfrage und Ziel nacheinander.
+- Embedding im Hauptthread (`on_frame`), Alignment (`oxiframe-core/src/align.rs`) und Index-Anfrage ohne eigene Threads.
+
+### 3.2 Warum 1 → 2 Threads superlinear ist (3,8-fach statt höchstens 2-fach)
+
+`--threads 1` ruft `run_full` mit `Mode::Full` auf (`run_chain` in `src/ingest.rs`); ab 2 Threads laufen die Teile in
+`Mode::SkipNonRef`. Damit fallen nicht gewählte Nicht-Referenzbilder weg: `tears60.mov` dekodiert im Überspring-Modus
+562 von 1449 Paketen (wasm-video.md 5) [gemessen]. Die CPU-Zeit halbiert sich (17,7 → 9,1 s). Bezogen auf diese CPU ist
+2 Threads nahezu ideal: 9,1 / 2 = 4,55 s gegen 4,7 s gemessen (97 %) [geschätzt]. Die Spalte „Faktor“ in 1.2 vermischt also
+zwei Hebel: **Überspringen (etwa 1,9-fach) und Teile**. Effizienz der Teile allein (CPU / (N · Wand)):
+
+| Clip | N = 2 | N = 4 | N = 6 |
+|---|---|---|---|
+| `tears60.mov` | 97 % | 94 % | 87 % |
+| `bbb30.mp4` | 96 % | 70 % | 60 % |
+| `hevc720.mp4` | | 89 % | 77 % (CPU steigt durch `hevc::scan` je Teil) |
+
+[geschätzt aus 1.2]. Die CPU-Summe steigt mit N (tears 9,1 → 9,9 s; bbb 11,1 → 12,6 s). Mögliche Ursachen: Speicherbandbreite
+und Cache (jeder Teil hat eigene DPB, RSS wächst um etwa 100 MiB je Thread bei bbb), Turbo-Takt, Vorlauf je Teil. Nicht
+gemessen.
+
+### 3.3 Amdahl-Rechnung mit den belegten Zahlen
+
+Modell [geschätzt]: Wand(N) = a + b / N für N ≥ 2 (Teile im Überspring-Modus); a ist der nicht parallele Anteil (Öffnen,
+größter Teil, Ungleichheit, Zusammensetzen), b die parallele Arbeit. Aus N = 2 und N = 6 bestimmt, mit N = 4 geprüft:
+
+| Clip | a | b | Vorhersage N = 4 (gemessen) | Grenze Wand N → ∞ | Faktor gegen `--threads 1` bei N = 16 / 64 / ∞ |
+|---|---|---|---|---|---|
+| `tears60.mov` | 0,5 s | 8,4 s | 2,6 s (2,5 s) | 0,5 s | 17 / 28 / 35 |
+| `bbb30.mp4` | 2,35 s | 6,9 s | 4,1 s (4,2 s) | 2,35 s | 6,6 / 7,4 / 7,7 |
+
+Folgerungen [geschätzt, Annahmen: Modell gilt über N = 6 hinaus, `--threads N` ausdrücklich gesetzt (sonst höchstens 8),
+genug IDR für 4·N Teile, keine Bandbreitengrenze, je ein Lauf als Grundlage]:
+
+- `tears60.mov` erreicht 20-fach gegen `--threads 1` bei etwa N = 22 bis 24 (0,5 + 8,4 / 24 = 0,85 s).
+- `bbb30.mp4` erreicht mit Teilen allein höchstens etwa 7,7-fach. Der Reihenanteil a = 2,35 s spricht für wenige, ungleich
+  lange Teile; 902 Pakete auf 24 Teile und vermutlich wenige IDR (Fachwissen, nicht am Clip geprüft: x264 setzt IDR
+  standardmäßig höchstens alle 250 Bilder und an Szenenwechseln; die IDR-Zahl von `bbb30.mp4` ist **nicht geprüft**). Der größte Teil bestimmt die Wanduhr.
+- Für 2-Stunden-Filme ist a relativ kleiner (viele IDR), die Effizienz liegt dann eher bei den WASM-Messungen (78 bis 87 %
+  bei N = 4) [gemessen, wasm-video.md 5c].
+
+### 3.4 Weitere Parallelitätsebenen
+
+Je Ebene: Gewinn (geschätzt), Mindest-Kernzahl, Speicher, Bitgleichheits-Argument, Aufwand, WASM.
+
+| # | Ebene | Gewinn (geschätzt) | Kerne | Speicher | Bitgleichheit | Aufwand | WASM |
+|---|---|---|---|---|---|---|---|
+| 1 | **Pipeline Dekodieren → YUV→RGB/Skalieren → PDQ in getrennten Threads** je Teil | 1 Hash/s: unter 3 % (Umrechnen und PDQ sind dort klein); jeder Frame: bis etwa 1,3-fach im einkernigen Fall; mit Teilen auf voll belegten Kernen fast 0 (die Arbeit verschiebt sich nur) | ≥ 2, lohnt nur bei freien Kernen | ein bis zwei YUV-Bilder je Stufe (1080p etwa 3 MiB je Bild) | **sicher**: jede Stufe ist eine reine Funktion eines Bildes; Reihenfolge über Bildnummer `n` (wie heute `hashed.sort_by_key`) | S bis M | nein (keine Threads) |
+| 2 | **PDQ- und Skalierer-Pässe in Streifen** (Zeilen beim Filter entlang x, Spalten entlang y) | wie 1; sinnvoll nur für einkernige Läufe mit dichter Abtastung | ≥ 2 | gering | **sicher, wenn jede Zeile/Spalte vollständig in einem Thread gerechnet wird**: `pdq_fast.rs` rechnet je Zeile/Spalte eine eigene sequentielle f32-Summe; Zeilen sind voneinander unabhängig. Nicht erlaubt: eine Summe über Threads aufteilen. Der Median und die 16×16-DCT bleiben seriell | M | nein |
+| 3 | **Frame-Threads im H.264-Decoder** (`rust_h264::threading::ThreadedDecoder`, vorhanden) | für Filme mit wenigen IDR (bbb30, Ein-IDR-Filme, kurze Filme unter 600 Paketen): laut Studie 2,0 bis 2,5-fach mit 4 Threads [gemessen, studie-rust-decoder.md 4, `rust_h264 t4`]; zusammen mit Teilen auf 6 Kernen bei bbb30 etwa 1,3- bis 1,7-fach [geschätzt] | ≥ 2 | eigene DPB geteilt, weniger als ein Teil je Thread (etwa 100 MiB je Thread bei 1080p) | laut Modulkommentar bitgleich zum seriellen Decoder (gleiche DPB-Reihenfolge, Zeilen-Synchronisation); **Ausnahme**: bei MB-Fehlern verdeckt er statt abzubrechen; die Kette bricht heute bei jedem Decoderfehler ab, das muss erhalten bleiben (Fehler aus dem Thread an die Kette geben). Zusammenspiel mit `SkipNonRef`, `decode_nal_with_meta` und den Etiketten nicht geprüft | M bis L | nein (braucht `std::thread`) |
+| 4 | **Slice-Threads H.264** | nur bei Strömen mit mehreren Slices je Bild (x264 Standard: ein Slice, nicht geprüft für den Bestand); bis N-fach auf Entropie und Rekonstruktion je Bild | ≥ 2 | gering | Rekonstruktion je Slice unabhängig (Intra-Prädiktion endet an Slice-Grenzen); **Entblockung läuft über Slice-Grenzen** (außer `disable_deblocking_filter_idc = 2`), muss also nach allen Slices oder zeilenweise synchronisiert folgen | L (nicht in `rust_h264` vorhanden) | nein |
+| 5 | **HEVC: Frame-Threads und WPP** (`rust_h265::Decoder::with_threads`, `wavefront.rs`) | WPP nur bei Strömen mit `entropy_coding_sync_enabled_flag` (ob x265 WPP standardmäßig setzt und wie oft es im Bestand vorkommt: Fachwissen, nicht geprüft); Frame-Threads allgemein; Gewinn nicht gemessen | ≥ 2 | DPB geteilt | Crate gibt Bitgleichheit an (Studie: 173 von 188 FATE-Vektoren bitgleich, seriell geprüft); Thread-Pfad gegen seriellen Pfad nicht geprüft | M (Kette anschließen, `hevc_frame_count`-Prüfung beibehalten) | nein |
+| 6 | **`hevc::scan` einmal statt je Teil** (`Arc<Scan>` teilen) | `hevc720.mp4`: CPU 5,1 → etwa 3,1 s bei 6 Threads; Wand gering, da 1,1 s schon nahe der Grenze; bei langen HEVC-Filmen größer | entfällt | ein Scan (je Paket ein kleiner Eintrag) | **sicher**: der Scan ist eine reine Funktion der Datei; heute wird er je Teil identisch berechnet | S bis M (Pipeline-Schnittstelle) | ja (Aufrufer übergibt den Scan oder rechnet ihn je Instanz) |
+| 7 | **Mehrere Videos gleichzeitig** bei `index build`, `embed-index build`, `compare` (Anfrage und Ziel) | Durchsatz nahe linear in den Kernen, wenn viele Videos anstehen; auf 6 Kernen gegen heute etwa 1,2- bis 1,7-fach (füllt die Lücke der Effizienz 60 bis 87 %) [geschätzt] | ≥ 2 | Summe der Teile: bei 1080p etwa 100 MiB je Thread (bbb30: 606 MiB bei 6 Threads); Gesamtzahl der Arbeiter begrenzen statt Videos × Threads | **sicher**: `IndexBuilder::add_video` in der Reihenfolge der Kommandozeile aufrufen (Ergebnisse puffern und nach Videonummer einfügen), dann ist der Index byte-gleich | M | ja, durch den Aufrufer (Instanzen) |
+| 8 | **Teile feiner und mehr Threads**: `MAX_DEFAULT_THREADS = 8` aufheben, `K` an die Filmlänge koppeln | auf 16 bis 64 Kernen nach 3.3 (tears60: 17- bis 28-fach gegen `--threads 1`); begrenzt durch IDR-Abstand | ≥ 8 | etwa 100 MiB je Thread bei 1080p, bei 4K-HEVC Annahme etwa 4-fach | sicher (Teile sind heute schon bitgleich belegt, `tests/cli_threads.rs`) | S | ja (mehr Instanzen) |
+| 9 | **Parallele Lesezugriffe** | heute schon: je Arbeiter eine `FileSource`, `pread` | entfällt | entfällt | sicher | entfällt | Aufrufer |
+| 10 | **MPEG-2 Slice-Zeilen parallel** (`rayon` war im Original vorhanden) | bis etwa N-fach je Bild, MPEG-2 hat je Makroblockzeile ein Slice [Fachwissen, nicht geprüft am Code] | ≥ 2 | gering | laut ORIGIN.md „Ergebnis ist ohnehin gleich“; nicht geprüft | M (Threads ohne neue Abhängigkeit oder `rayon` wieder aufnehmen, Entscheidung) | nein |
+| 11 | **Embedding parallel zum Dekodieren** | heute schon teilweise: Arbeiter laufen bis zu `2 · threads` Teile voraus, während der Hauptthread einbettet; SigLIP dominiert (0,45 s je Frame) | entfällt | Fenster wie heute | Vektoren gleich, solange `candle` gleich rechnet | entfällt | entfällt |
+
+### 3.5 Wie weit kommt man mit Parallelität allein, und was ist zusätzlich nötig
+
+**6 Kerne** [geschätzt]: `tears60.mov` ist mit 87 % Effizienz schon nahe am Ende; mehr Parallelität bringt dort höchstens
+etwa 1,15-fach (1,9 → 1,65 s), zusammen 10,7-fach gegen `--threads 1`. `bbb30.mp4` könnte mit Frame-Threads (Ebene 3) von
+3,5 s auf etwa 2,1 bis 2,7 s kommen (6,7- bis 8,6-fach). **20-fach ist auf 6 Kernen allein durch Parallelität nicht
+erreichbar.**
+
+**16 und 64 Kerne** (nur `tears60.mov`-Modell aus 3.3, Annahmen dort): 17-fach bei 16, 28-fach bei 64 Kernen gegen
+`--threads 1`. Bei `bbb30.mp4` ohne neue Ebene 6,6- bzw. 7,4-fach; mit Frame-Threads unbekannt (nicht gemessen).
+
+**Was zusätzlich nötig wäre** für 20-fach auf 6 Kernen (gegen `--threads 1`, `tears60.mov`): Wand 0,89 s statt 1,9 s, also
+die CPU-Summe von 9,9 s auf etwa 4,6 s senken (Faktor 2,1) [geschätzt]. Möglich als Produkt aus
+
+| Hebel (Abschnitt 4) | Faktor auf die CPU (geschätzt) |
+|---|---|
+| native SIMD-Kerne im H.264-Decoder (4.1) | 0,5 bis 0,77 |
+| Kopien und Nullen je Bild vermeiden (4.4) | 0,92 bis 0,97 |
+| Build: LTO, `codegen-units = 1` (4.7) | 0,9 bis 1,0 |
+| Referenzbilder hinter dem letzten gewählten Bild vor einem IDR überspringen (4.3) | 0,8 bis 1,0 (hängt am IDR-Abstand) |
+| zusammen | 0,33 bis 0,75 |
+
+Mit der günstigen Seite der Spanne ist 20-fach auf 6 Kernen erreichbar, mit der ungünstigen nicht (etwa 12-fach). Das ist
+eine Spanne aus Schätzungen; die Decoder-Gewinne müssen erst gemessen werden (Stufe 2). Gegen die ffmpeg-Referenz (Lesart B)
+bliebe es in jedem Fall bei etwa 1,5- bis 3-fach auf 6 Kernen [geschätzt].
+
+## 4. Hebel ohne zusätzliche Kerne
+
+### 4.1 SIMD im H.264-Decoder (nativ)
+
+- **Wo**: `third_party/rust_h264/src/simd/x86.rs` (vorhanden: Halbpel-Zeilen, `chroma_bilinear_block`, `bi_pred_avg`, SSE2 bis
+  AVX-512 mit `is_x86_feature_detected!`); fehlend nativ: `deblock_luma_lines`, `deblock_chroma_lines`, `weighted_*`,
+  `luma_mc_block`, `inverse_dct_4x4/8x8`, `add_residual_row`, `put_pred_residual_row` (die WASM-Fassungen stehen in
+  `simd/wasm.rs`) [gelesen].
+- **Gewinn**: 1,3- bis 2-fach auf die Decoder-CPU [geschätzt]. Begründung: In WASM brachten diese Kerne zusammen mit den
+  Zeilenkernen 2,1 bis 2,8-mal weniger Fuel und 1,7 bis 2,25-mal weniger Zeit (studie-rust-decoder-wasm-simd.md 6); nativ
+  sind die Zeilenkerne schon SIMD, also bleibt weniger übrig. Obergrenze: `rust_h264` ist 2,95 bis 4,36-mal langsamer als
+  ffmpeg SIMD (1.3).
+- **Bitgleichheit**: Ganzzahl-Arithmetik; die Kerne müssen gegen `scalar.rs` bitgleich sein. Das Prüfgerüst gibt es
+  (`kernels_match_scalar` in `simd/mod.rs`, WASM-Selbsttest `simd/selftest.rs`). Risiko gering bis mittel (Randfälle der
+  Clip-Funktionen).
+- **Aufwand**: M (eine bis zwei Wochen, Vorlage ist der WASM-Kern). **WASM**: dort schon vorhanden.
+- Alternative: portable `std::simd` (Feature `portable-simd`, nur nightly) für beide Ziele; nicht empfohlen (Nightly).
+
+### 4.2 Entropie-Decoder (CABAC/CAVLC)
+
+Etwa 7 bis 10 % des Fuels [gemessen, WASM]. Sequentiell, nicht SIMD-tauglich (Studie 8). Möglich ist nur engere Bit-Lesung
+(Puffer mit 64 Bit, weniger Grenzprüfungen): 1,0- bis 1,05-fach auf den Gesamtlauf [geschätzt]. Bitgleich (Syntax ist
+normativ). Aufwand M. Niedrige Priorität.
+
+### 4.3 Überspringen (bitgleich)
+
+- **Heute**: `SkipNonRef` überspringt nicht gewählte Bilder, deren Slices alle `nal_ref_idc == 0` haben (`decoder.rs`,
+  `H264Decoder::decode`); HEVC nur `*_N`-Bilder der höchsten zeitlichen Schicht (`scan.skippable`); MPEG-2 reine B-Bilder
+  [gelesen].
+- **Neu, bitgleich möglich**: Referenzbilder, die kein gewähltes Bild mehr braucht, also alle Bilder zwischen dem letzten
+  gewählten Bild und dem nächsten IDR (beziehungsweise dem Ende des Teils). Ein IDR leert die DPB, danach greift kein Bild
+  mehr auf sie zu. Bei MPEG-2 analog bis zur nächsten geschlossenen GOP. Gewinn hängt an IDR-Abstand G und Abtastabstand N:
+  etwa N / (2·G) der Bilder, also bei G = 48 und N = 24 bis 25 %, bei G = 250 etwa 5 % [geschätzt].
+- **Risiko**: Das Weglassen von Referenzbildern erzeugt Lücken in `frame_num`; der Decoder füllt sie (`dpb.rs`, Erzeugen
+  nicht benutzter Bilder) oder meldet Fehler. Das Ausgabeverhalten (Umordnungspuffer) vor dem IDR muss gleich bleiben. Die
+  vorhandene Prüfung „alle gewählten Bilder ausgegeben“ (`pipeline.rs`) führt bei Fehlern zu `decode:` statt zu falschen
+  Hashes. Aufwand M. WASM: ja.
+- **Nicht bitgleich** und daher ausgeschlossen: nur I-Bilder, Entblockung abschalten (auch bei Nicht-Referenzbildern, die
+  gewählt sind, ändert das die Pixel).
+
+### 4.4 Speicher, Allokationen und Kopien je Bild [gelesen]
+
+- `rust_h264`, `decode_slice`/`run_slice`: je Bild neue, mit Nullen gefüllte Ebenen (`vec![0u8; …]` für Y, U, V) und rund
+  20 Felder je Makroblock (`nc_luma`, `mv_store_l0`, `mb_info` usw.).
+- `make_decoded_picture`: kopiert die Ebenen für die DPB (`ps.frame.y.clone()` usw.), auch wenn das Bild danach nur
+  ausgegeben wird.
+- Ausgabe: das `Frame` wird zu `Decoded`; bei 10 Bit H.264 wandelt `to_decoded` jede Ebene (`samples_10bit`) für **jedes**
+  ausgegebene Bild, auch wenn es nicht gewählt ist.
+- Pipeline: bei Beschnitt, allgemeinem Pfad und Skalierung kopiert `region` die Ebenen je gewähltem Bild; mit `on_frame`
+  kopiert der Teil jedes Bild (`rgb.to_vec()`) in den Kanal.
+- **Gewinn**: 3 bis 8 % CPU [geschätzt: bei 1080p etwa 6 MB Schreiben und Kopieren je Bild neben etwa 15,7 ms Dekodieren je
+  Bild (29,89 s / 1902 Bilder, 1.3)]; mit vielen Threads eher mehr, weil Speicherbandbreite geteilt wird (CPU-Summe steigt mit
+  N, 3.2). Puffer-Pool für Ebenen und MB-Felder, Ausgabe als Verweis statt Kopie, 10-Bit-Wandlung nur für gewählte Bilder.
+- **Bitgleichheit**: sicher, solange jeder Puffer vor dem Lesen vollständig beschrieben wird (das Nullen kann Lesefehler
+  verdecken: Test mit vorbelegtem Muster wie bei PDQ, wasm-kern.md 9 Punkt 5). Aufwand S bis M. WASM: ja (dort kostet
+  `memory.fill` 1 Fuel je Byte, wasm-kern.md 9).
+
+### 4.5 YUV→RGB und Lanczos-Skalierer
+
+- Tabellenpfad (`yuv.rs`) und allgemeiner Pfad (`swscale.rs`) sowie `scale.rs` (horizontal `h_scale`, vertikal `v_sum`) sind
+  Ganzzahl-Arithmetik; die Filterkoeffizienten entstehen einmal je Film (`init_filter`, eigenes `sin_det`) [gelesen].
+- Gewinn bei 1 Hash/s unter 1 % (1.7); bei jedem Frame und bei `--downsample`/224×224 nicht gemessen.
+- Ganzzahl-SIMD mit gleicher Rundung ist bitgleich möglich (die Abweichung von ffmpegs SIMD-Pfad liegt an anderen
+  Filtertabellen und Rundungen, studie-ffmpeg-rust.md 4.3, nicht an SIMD an sich). Aufwand M. WASM: ja (simd128).
+  Priorität erst nach Messung.
+
+### 4.6 PDQ
+
+- `crates/oxiframe-core/src/pdq_fast.rs`: Lanes als `v128` nur bei `wasm32` + `simd128`, sonst `[f32; 4]` [gelesen]. Ob LLVM die
+  Lanes nativ in SSE-Befehle übersetzt, ist nicht geprüft.
+- Explizite x86-Kerne (`_mm_add_ps`, `_mm_mul_ps`, `_mm_div_ps`; je Lane genau eine IEEE-Operation, kein FMA) sind bitgleich zum
+  Port; mit AVX 8 Lanes. Gewinn auf PDQ 1,5- bis 3-fach [geschätzt]; auf den Gesamtlauf bei jedem Frame 1,1- bis 1,3-fach,
+  bei 1 Hash/s unter 1 % [geschätzt].
+- **Risiko**: FMA-Kontraktion darf nicht entstehen (Rust kontrahiert nicht von selbst; `target-cpu=native` erlaubt FMA-Befehle,
+  aber nur bei ausdrücklicher Verwendung). Prüfung wie in wasm-kern.md 9 („Prüfung der Bitgleichheit“, 5 000 Zufallsbilder,
+  echte Frames, Byte-Stellen). Aufwand S bis M.
+
+### 4.7 Compiler und Build
+
+- `Cargo.toml`: für native Release-Builds kein `lto`, kein `codegen-units` gesetzt (nur das Profil `wasm` hat `lto = true`,
+  `codegen-units = 1`, `opt-level = 3`) [gelesen]. Gewinn 0 bis 10 % [geschätzt]. Bitgleich (ganzzahlige Rechnung unverändert,
+  f32-Reihenfolge bleibt; Rust ordnet Gleitkomma nicht um). Aufwand S, Bauzeit steigt.
+- `target-cpu=native`: nicht für verteilte Binaries; `rust_h264` wählt SIMD-Stufen schon zur Laufzeit. PGO: nur mit eigener
+  Entscheidung (zusätzliche Werkzeuge `llvm-profdata`, nicht installiert prüfen), Gewinn 5 bis 15 % [geschätzt].
+
+### 4.8 Container und IO
+
+- Lesen je Paket über `pread` in einen wiederverwendeten Puffer (`H264Decoder::load`), je Arbeiter eine `FileSource` [gelesen].
+  mmap brächte nativ wenig (Seitencache), Gewinn unter 2 % [geschätzt]. WASM: nicht anwendbar (Import `read_at`).
+- `hevc::scan` je Teil: siehe 3.4 Ebene 6. Demux einmal je Film (MP4/MKV/MXF Tabelle; PS/TS Durchlauf, ab 256 MiB mit
+  gespeichertem Index für WASM).
+
+### 4.9 Randnotiz: gelockerte Optionen (ausgeschlossen)
+
+Hardware-Dekodierung (VAAPI, NVDEC), Dekodieren mit verkleinerter IDCT oder nur DC-Koeffizienten, Skalieren vor dem
+Dekodieren, Weglassen der Entblockung, nur I-Bilder, SIMD-Umrechnung nach RGB wie ffmpeg ohne `-cpuflags 0`, anderes GEMM für
+SigLIP: alle ändern Pixel, Hashes oder Vektoren. Sie würden 20-fach und mehr leicht ermöglichen, stehen aber gegen die
+Randbedingung und werden hier nicht weiter verfolgt.
+
+## 5. Messplan (ohne Python)
+
+**Metriken:** Wanduhr (s), CPU = user + sys (s), Bilder je Sekunde (dekodierte Pakete / CPU-s und gewählte Bilder / Wand-s),
+Spitzen-RSS (MiB), in WASM Fuel (exakt) und Fuel je Bild. Hauptgröße für Hebel ohne Threads: CPU; für Parallelität: Wand.
+
+**Bedingungen:** leere Maschine (`/proc/loadavg` unter 0,5 vor jedem Lauf, sonst warten); die Messung eines anderen Agenten
+nicht stören; je Variante 5 Läufe, Median und Spannweite; warmer Seitencache (ein Vorlauf verworfen); gleiche Binärdatei und
+`CARGO_TARGET_DIR` je Vergleich.
+
+**Clips:** `tears60.mov` (1280×534, H.264), `bbb30.mp4` (1080p, H.264), `hevc720.mp4` (neu erzeugen, nicht im Repo), dazu ein
+MPEG-2-Clip und für Stufe 3 ein langer Film (`tears_of_steel.mov` 12:14, in den Studien unter `testdata/blender/`, in diesem Arbeitsbaum nicht vorhanden). Je Clip: `--threads 1, 2, 4, 6`,
+`--seconds-per-hash 1` und `0`, mit und ohne `--downsample 224`.
+
+**Werkzeuge:**
+
+1. `/usr/bin/time -f "%e %U %S %M"` für Wand, user, sys, RSS.
+2. `perf` ist vorhanden (`/usr/bin/perf`): `perf stat -e task-clock,cycles,instructions,cache-misses` und
+   `perf record -g --call-graph dwarf` auf einem Release-Build mit Debug-Symbolen (`CARGO_PROFILE_RELEASE_DEBUG=true`, eigenes
+   Zielverzeichnis); Auswertung mit `perf report --stdio --no-children --sort symbol` und `awk`/`sort` nach Bereichen
+   (MC, Entblockung, Entropie, IDCT, Kopien `memcpy`/`memset`, PDQ, YUV→RGB, Scan).
+3. IDR-Zahl und Teilegrößen: `OXIFRAME_VERBOSE=1` meldet heute Threads, Teile und Rückfall; ergänzen (Stufe 0, kleine
+   Codeänderung) um Paketbereich und Laufzeit je Teil. Ohne Codeänderung: `oxiframe-video --stats`.
+4. Optional ein Cargo-Feature `profile` in `oxiframe-video` mit `Instant`-Zählern je Phase (Demux, Dekodieren, Umrechnen,
+   Skalieren, PDQ), standardmäßig aus. `rust_h264` hat ein Feature `profile` (Phasenzähler, `src/profile.rs`), das aber
+   `pprof` als Abhängigkeit zieht; für die Kette nur die Zeitzähler nutzen oder `perf` vorziehen (Entscheidung).
+5. WASM: `scripts/wasmrun` mit Fuel (exakt, lastunabhängig).
+
+**Auswertung:** Textdateien je Lauf, Median mit `sort -n | awk`; Tabelle wie 1.2 und 1.7 mit nativen Anteilen.
+
+## 6. Stufen mit Abbruchkriterien
+
+Prüfung der Bitgleichheit in jeder Stufe: `cargo test --release --workspace` (Golden `tests/golden.rs`, `tests/cli_chain.rs`,
+`tests/cli_threads.rs`, `tests/video_*.rs`, `tests/hash_frames.rs`), `scripts/compare-films.sh` auf den Blender-Filmen
+(CLI einkernig und parallel gegen `oxiframe-ffmpeg-ref`), WASM über `scripts/wasmrun --ref`, dazu `tests/reference.rs` mit
+`THREATEXCHANGE_DIR` vor jeder Freigabe.
+
+| Stufe | Inhalt | Erwartung | Abbruch | Aufwand |
+|---|---|---|---|---|
+| 0 Messen | Messplan 5; native Anteile; IDR-Zahl und Teilegrößen; jeder Frame mit der Rust-Kette; `hevc::scan` je Teil einzeln | Tabelle 1.7 mit nativen Werten; Ursache von a = 2,35 s bei `bbb30.mp4` | keiner (Voraussetzung); falls MC + Entblockung nativ unter 30 % liegen, Stufe 2 neu bewerten | 2 bis 4 Tage |
+| 1 Billige Hebel | LTO/`codegen-units` (4.7), Puffer-Pool und Kopien (4.4), `hevc::scan` teilen (3.4/6), `MAX_DEFAULT_THREADS` prüfen (3.4/8), mehrere Videos bei `index build` (3.4/7) | CPU 5 bis 15 % weniger; HEVC-CPU bei 6 Threads etwa wie einkernig; Index-Durchsatz 1,2- bis 1,7-fach | weniger als 3 % CPU-Gewinn je Hebel: Hebel verwerfen; jede Abweichung in den Tests: zurück | 1 bis 2 Wochen |
+| 2 SIMD | native x86-Kerne für H.264 (4.1), PDQ x86 (4.6), danach Skalierer (4.5) nur bei Messbefund | Decoder-CPU 1,3- bis 2-fach; jeder Frame 1,1- bis 1,3-fach durch PDQ | Kern bringt unter 3 % Gesamt-CPU: weglassen; Kern nicht bitgleich zu `scalar` auf Zufalls- und Konformitätsdaten: weglassen | 2 bis 4 Wochen |
+| 3 Pipeline und Parallelität | Frame-Threads H.264 (3.4/3), HEVC `with_threads` (3.4/5), Referenzbilder vor IDR überspringen (4.3), MPEG-2 Zeilen (3.4/10), Pipeline-Stufen nur für einkernige Läufe (3.4/1) | `bbb30.mp4` bei 6 Threads 3,5 → 2,1 bis 2,7 s; Ein-IDR-Filme 2- bis 2,5-fach | Fehlerverhalten nicht wie seriell (Verdecken statt Abbruch): Ebene nicht freigeben; Speicher über 150 MiB je Thread bei 1080p: begrenzen | 3 bis 6 Wochen |
+| 4 Gelockerte Optionen | nur auf ausdrückliche Entscheidung, eigener Plan, eigene Kennzeichnung im Index | entfällt | entfällt | entfällt |
+
+## 7. Fragen an den ffmpeg-Entwickler
+
+1. **Baseline**: Gegen was gilt „20-fach“? Gegen die Kette mit `--threads 1`, gegen den reinen `rust_h264`-Decoder
+   einkernig, gegen die frühere ffmpeg-Kette mit `-cpuflags 0`, oder gegen ffmpeg mit SIMD?
+2. **Workload**: 1 Hash je Sekunde (Standard) oder jeder Frame? Ein Film oder ein Bestand vieler Videos? Mit Embeddings?
+3. **Kerne**: ein Kern, 6 Kerne, oder eine größere Maschine? Wanduhr oder CPU-Zeit?
+4. **Bitgleichheit**: War vorausgesetzt, dass YUV, RGB (C-Pfad von swscale) und PDQ-Hashes bitgleich bleiben? Welche seiner
+   Ideen ändern Pixel (z. B. Skalieren beim Dekodieren, ohne Entblockung, Hardware)?
+5. **Stellen im Code**: Welche Dateien und Funktionen hat er gemeint (z. B. `run_slice`, `luma_mc_stride`, `deblock_picture`,
+   `make_decoded_picture`, `hash_track_inner`, `parts::run`)? Hat er gesehen, dass nativ nur die MC-Zeilenkerne SIMD sind?
+6. **Parallelität**: Meint er Frame-Threads wie in libavcodec (`thread_type=frame`) oder Slice-Threads, oder mehr Teile? Wie
+   sieht er die Begrenzung durch IDR-Abstände (`bbb30.mp4`: Effizienz 60 % bei 6 Threads)?
+7. **Überspringen**: Hält er weiteres bitgleiches Überspringen für möglich (Referenzbilder nach dem letzten gewählten Bild vor
+   einem IDR), und gibt es Fallstricke mit `frame_num`-Lücken und dem Ausgabepuffer, die libavcodec kennt?
+8. **Messung**: Hat er gemessen oder geschätzt? Auf welchem Material (Auflösung, CABAC/CAVLC, B-Bilder, Slices je Bild)?
+9. **Speicher**: Wie viel Speicher je Thread hält er bei 1080p und 4K für vertretbar?
+10. **WASM**: Gilt die Aussage auch für das WASM-Modul (ohne Threads, mit Fuel)?
+
+## 8. Risiken, offene Punkte, Entscheidungsvorlage
+
+**Risiken**
+
+- Bitgleichheit bei SIMD-Kernen: Randfälle (Clipping, Ränder, 10 Bit) können selten abweichen; Gegenmittel ist der Vergleich
+  mit `scalar` auf Zufallsdaten und allen Konformitätsvektoren, dazu `compare-films.sh`.
+- Frame-Threads verdecken Fehler (Modulkommentar `threading.rs`); die strenge Fehlerhaltung der Kette muss bleiben.
+- Gleitkomma: Nur PDQ (f32) und SigLIP rechnen in Gleitkomma. PDQ-Summen dürfen weder aufgeteilt noch umgeordnet werden;
+  die `candle`-Threadzahl kann die Summenreihenfolge beeinflussen (nicht geprüft).
+- Speicher wächst mit Threads und parallelen Videos (606 MiB bei 6 Threads auf `bbb30.mp4`).
+- Messungen bisher je ein Lauf unter teils fremder Last; die Amdahl-Werte a und b in 3.3 ruhen auf drei Einzelwerten.
+- Ein Speedup, der gegen `--threads 1` gerechnet wird, enthält den Gewinn durch Überspringen (3.2) und ist nicht mit
+  Verhältnissen gegen ffmpeg vergleichbar.
+
+**Offene Punkte (nicht geprüft)**
+
+- Native Zeitanteile des Decoders; ob LLVM die PDQ-Lanes nativ vektorisiert; IDR-Zahl von `bbb30.mp4` und `tears60.mov`;
+  Zahl der Slices je Bild im Bestand; WPP in HEVC-Material; Verhalten von `ThreadedDecoder` mit `SkipNonRef`;
+  Threadnutzung von `candle`; Kosten des Skalierers bei 224×224; jeder Frame mit der Rust-Kette gemessen.
+
+**Entscheidungsvorlage**
+
+| Entscheidung | Empfehlung |
+|---|---|
+| Stufe 0 (Messen) beauftragen | ja, vor allem anderen |
+| Fragen 7.1 bis 7.5 an den Entwickler stellen, bevor Stufe 2 und 3 beginnen | ja |
+| Stufe 1 (Build, Kopien, `hevc::scan`, mehrere Videos) | ja, nach Stufe 0; geringes Risiko |
+| Stufe 2 (native SIMD) | ja, wenn Stufe 0 MC + Entblockung nativ über etwa 30 % zeigt |
+| Stufe 3 (Frame-Threads, weiteres Überspringen) | erst nach Stufe 1 und 2; nur mit Erhalt der Fehlerstrenge |
+| Gelockerte Optionen | nein (Randbedingung) |
+| Zielgröße festlegen | Speedup getrennt nach Lesart A (gegen `--threads 1`) und B (gegen ffmpeg-Referenz) berichten |
+
+## 9. Ergebnis
+
+Noch nicht begonnen.
