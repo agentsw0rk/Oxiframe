@@ -519,7 +519,115 @@ verkleinern, Center-Crop, ImageNet-Normierung) in der Videokette. Keine neue Rec
   für Ableitungen; Lizenz der Gewichte in `nbl97/X-CLIP_Model_Zoo`; genaue Vorverarbeitung im Prozessor (`VideoMAEFeatureExtractor`, Skalierung 1/255); Trainingsvorverarbeitung und Frameauswahl der Validierung;
   ob die X-CLIP-Gewichte aus CLIP B/32 und B/16 von OpenAI stammen; Zahlenvergleich der HF-Gewichte gegen die Original-`.pth`; Lizenzfragen zu SigLIP-Daten; B/16-Header im Detail (nur Namen und Formen verglichen).
 
-### Stufe B: noch nicht begonnen
+### Stufe B: Modell läuft in Rust, numerischer Abgleich (Stand 2026-12-21)
+
+Ort: Versuchscrate `crates/oxiframe-xclip` (Workspace-Mitglied, **nicht** in `default-members`; weder die CLI noch ein anderes Crate hängt davon ab, `cargo build --release`
+baut es nicht, am Verhalten von `oxiframe` ändert sich nichts) und `scripts/fetch-xclip.sh`. Dateien: `src/model.rs` (Videozweig, Textzweig, Prompt-Generator, Logits), `src/preprocess.rs`
+(Vorverarbeitung wie der Transformers-Prozessor), `src/reference.rs` (Testvektor, `.npy`, Tokenizer), `src/quant.rs` (Kosinus, int8 wie im Embedding-Index), `src/segment.rs` (Frameauswahl),
+`examples/check.rs` (Abgleich), `examples/lab.rs` (Selbstkonsistenz, Tempo, Speicher), `tests/reference.rs`. Der Nachbau folgt `modeling_x_clip.py` (nur als Text gelesen); `candle_transformers::models::clip`
+wurde nicht benutzt, weil die nötigen Typen privat sind (Stufe A), sondern nur die Operationen von `candle_core` und `candle_nn` (f32, CPU). Die
+`.npy`-Datei wurde nur mit `candle_core::npy` gelesen, vorher der Kopf angesehen (`|u1`, Form `(8, 360, 640, 3)`, `fortran_order` False, kein Objekt-Array).
+
+**Abbruchkriterien Stufe B: keines erfüllt** (Einzelheiten unten): Logits weichen um höchstens 4,3e-5 ab (Grenze 1e-2); ein Segment kostet 3,3 SigLIP-Frames mit 6 Threads und 1,6 mit einem Thread (Grenze 8);
+1 gegen n Threads sind bitgleich (Grenze 1e-4 im Kosinus). Eine Fehlersuche war nicht nötig: die Logits stimmten beim ersten Lauf; der 180×180-Test lief erst nach dem Entfernen einer zu strengen Teilbarkeitsprüfung im eigenen Code (die Faltung schneidet den Rest ab, 180 durch 32 ergibt 5 Patches je Seite).
+
+#### 1. Neue Abhängigkeiten und Dateien
+
+- `tokenizers` 0.23.2 (Apache-2.0): **keine neue fremde Abhängigkeit**; der Crate steht schon in `Cargo.lock` (candle-core 0.11.1 bindet ihn mit `fancy-regex` und ohne Standardmerkmale ein) und wird mit
+  genau diesen Merkmalen eingebunden. Er liest `tokenizer.json` (CLIP-BPE). Ein eigener Tokenizer war nicht nötig.
+- `image` 0.23.14 und der Pfad `oxiframe` nur als `dev-dependencies` für die Beispielprogramme (Frames aus der vorhandenen Videokette). `anyhow`, `candle-core`, `candle-nn`, `serde_json` in den
+  Versionen des Hauptcrates. Die Änderung an `Cargo.lock` ist der Paketeintrag `oxiframe-xclip`, sonst nichts.
+- Heruntergeladene Dateien liegen unter `models/xclip-b32` (`/models` steht in `.gitignore`). SHA-256 [gemessen]; bei den kleinen Dateien stimmt der Git-Blob-SHA-1 (`git hash-object`) mit dem `blobId` der
+  Hugging-Face-API überein, bei `model.safetensors` und der `.npy` die SHA-256 mit `lfs.sha256` der API:
+
+| Datei | SHA-256 |
+|---|---|
+| `model.safetensors` (786 414 772 Byte) | `abf286e8cdd0612761c3e42d3a55eca998382dfa67a04a0f3fdcdfa4f150cdbb` (stimmt mit dem Wert aus Stufe A überein) |
+| `testdata/eating_spaghetti_8_frames.npy` (5 529 728 Byte, Dataset `hf-internal-testing/spaghetti-video`) | `6dd3ea2c631e11f7e0802730e90007d6b35ae3711acedc0794641c13d0520bb2` |
+| `config.json` | `13bb919d1ef16f3b80b03cdf5c575d688dfafd21d12566849cc557b00e058ce3` |
+| `preprocessor_config.json` | `c14b2b5c8f26a754df62235ba79d1ca63cfdd9b3de76ee688e4a30ea1e5c6986` |
+| `tokenizer.json` | `a75dc79c6ec004a7e2d346c20e0af8d29aa2b251ea356964718aef8b8f052e80` |
+| `tokenizer_config.json` | `7e28810d55aafb02f6b216f05fa1208a4aac62abf794796288a70314eed5ddf3` |
+| `special_tokens_map.json` | `c4864a9376a8401918425bed71fc14fc0e81f9b59ec45c1cf96cccb2df508eac` |
+| `vocab.json` | `5047b556ce86ccaf6aa22b3ffccfc52d391ea4accdab9c2f2407da5b742d4363` |
+| `merges.txt` | `f526393189112391ce6f9795d4695f704121ce452c3aad1f5335cc41337eba85` |
+
+`vocab.json`, `merges.txt` und `tokenizer_config.json` werden vom Code nicht gelesen (nur `tokenizer.json`), das Skript lädt sie zur Vollständigkeit mit Summe.
+
+#### 2. Abgleich mit dem veröffentlichten Testvektor (ohne Python)
+
+Die `.npy` ist **nicht** vorverarbeitet, sondern 8 rohe Frames `uint8` 360×640 (Wertebereich 0 bis 255); der Transformers-Test übergibt sie dem Prozessor. Die Vorverarbeitung ist nachgebaut: kurze Seite auf 224
+(lange Seite `int(224·640/360)` = 398), PIL-Bilinear (erst waagerecht, dann senkrecht, Festkomma mit 22 Bit, je Durchgang auf 8 Bit gerundet; aus der Kenntnis des PIL-Algorithmus geschrieben, der PIL-Quelltext
+wurde hier nicht gelesen), Zuschnitt in der Mitte (`(Rest) // 2`), `(p/255 − Mittel)/Streuung` mit den Werten aus `preprocessor_config.json`. Dass das Ergebnis stimmt, belegt der Abgleich unten; damit ist auch der
+offene Punkt aus Stufe A (Skalierung mit 1/255) erledigt.
+
+| Test der Transformers | erwartet | Rust (f32, CPU) | größte Abweichung | Toleranz |
+|---|---|---|---|---|
+| `test_inference`: `logits_per_video` für „playing sports“, „eating spaghetti“, „go shopping“ | 14,0181; 20,2771; 14,4776 | 14,018104; 20,277096; 14,477557 | 4,3e-5 | 1e-3 |
+| `test_inference_interpolate_pos_encoding`: `vision_model_output.last_hidden_state[0, :3, :3]` (Eingabe 180×180, Form 8×26×768) | `[[0,0126; 0,2109; 0,0609], [0,0448; 0,5862; −0,1688], [−0,0881; 0,8525; −0,3044]]` | `[[0,012574; 0,210880; 0,060862], [0,044825; 0,586166; −0,168757], [−0,088085; 0,852486; −0,304410]]` | 4,3e-5 (die Erwartung hat 4 Nachkommastellen) | 2e-4 |
+
+Die Reihenfolge der Logits stimmt („eating spaghetti“ vorn). Der Test mit 180×180 braucht die bikubische Anpassung der Positionseinbettung (`interpolate_pos_encoding`), ebenfalls nachgebaut (Koeffizient −0,75,
+Ränder geklemmt, wie `torch.nn.functional.interpolate(mode="bicubic", align_corners=False)`); ohne `interpolate` lehnt der Code die abweichende Größe ab (der Test der Transformers erwartet dort einen `ValueError`). Der Test
+deckt Videozweig mit Message-Token, MIT, Prompt-Generator, Textzweig, `logit_scale` und Tokenizer gemeinsam ab. Token: „eating spaghetti“ ergibt `[49406, 4371, 18440, 49407]`.
+**Weiter offen (wie im Plan):** `video_embeds` selbst hat keinen veröffentlichten Referenzwert; er ist nur indirekt über die Logits belegt (der Videovektor geht unnormiert, nur auf Länge 1 normiert, in sie ein).
+Das Laden ohne Textzweig (`Parts::VideoOnly`) liefert denselben Videovektor (Kosinus über 1 − 1e-7, im Test geprüft).
+
+Korrektur zu Stufe A: Im Prompt-Generator heißen die MLP-Gewichte `mlp.0` und `mlp.3` (`nn.Sequential` mit Dropout dazwischen), nicht `mlp.0` und `mlp.2`.
+
+#### 3. Selbstkonsistenz und Messung
+
+Daten: `orig.mp4`, `flip.mp4`, `crop.mp4`, `reenc.mkv`, `other.mp4` (je 20 s, 25 Bilder/s) aus `/work/oxiframe/testdata` (die Clips des Hauptzweigs, nicht im Git); `clip.mp4` für den Versatztest.
+Je Video 5 Segmente zu 4 s (0 bis 4 s, 4 bis 8 s usw.), je Segment 8 Frames gleichmäßig (Zielzeit `Anfang + i·0,5 s`, nächster Frame), 224×224-Stauchung der Videokette, ImageNet-Normierung; die
+Center-Crop-Variante ist Stufe C. Rechner: 6 Kerne, Release-Build. Das Messprogramm ist `examples/lab.rs`. [gemessen] Hinweis: Im Arbeitsverzeichnis lagen unter `testdata/` andere, kleinere Clips
+(Stand 18.12.); erste Probeläufe damit gaben ähnliche Werte (Kopien 0,83 bis 0,99, `other` 0,69 bis 0,74), die Zahlen unten stammen aus den Clips von `/work/oxiframe/testdata`.
+
+| Prüfung | Ergebnis |
+|---|---|
+| Segment einzeln gegen Stapel (1 gegen 5 Segmente je Video, 25 Segmente; im Test zusätzlich 1 gegen 2) | bitgleich (Kosinus 1, größte Abweichung 0) |
+| 1, 2, 6 Threads (`RAYON_NUM_THREADS`) und Standard, alle 25 Vektoren | bitgleich; Abbruchkriterium (1 − Kosinus > 1e-4) weit unterschritten (1 − Kosinus = 2e-16, das ist die Rundung des Maßes) |
+| int8 (`Skala = max|x| / 127`) gegen f32, Kosinus je Vektor | 0,99954 bis 0,99968 (25 Vektoren); größte Änderung einer Paar-Ähnlichkeit (Original gegen Kopie oder `other`, 20 Paare) 2,2e-3 |
+| Kosinus Original gegen Spiegelung (`flip.mp4`), Segment gleichen Index | 0,993; 0,992; 0,992; 0,984; 0,976 |
+| gegen Crop (`crop.mp4`) | 0,938; 0,955; 0,926; 0,935; 0,950 |
+| gegen Re-Encode (`reenc.mkv`) | 0,975; 0,965; 0,964; 0,940; 0,881 |
+| gegen fremdes Video (`other.mp4`) | 0,677; 0,650; 0,619; 0,629; 0,624 |
+| Phase: `clip.mp4` Segment 0 (ab 5 s aus `orig.mp4` geschnitten) gegen `orig.mp4` mit Anfang 5 s plus Versatz 0; 0,25; 0,5; 1; 2; 4; 8 s | 0,999; 0,996; 0,998; 0,993; 0,983; 0,963; 0,841 |
+
+Die Bedingung des Plans (Kopien höher als `other`) ist erfüllt: die kleinste Kopien-Ähnlichkeit (0,881, Re-Encode, Segment 4) liegt über der größten zu `other` (0,681, größter Wert über alle 25 Paare);
+die größten Werte über alle 25 Paare sind bei Spiegelung 0,993, Crop 0,995 und Re-Encode 0,975. Warum die letzten Segmente von `reenc.mkv` schlechter passen, wurde nicht untersucht. Zum Vergleich nennt
+[technik.md](technik.md) Abschnitt 7 für SigLIP je Frame: Re-Encode 0,92 bis 0,97, Crop 0,94 bis 0,97, Spiegelung 0,98 bis 0,99, fremd 0,65 bis 0,69; die Größenordnung ist dieselbe (andere Maße, ein Frame statt
+eines Segments, andere Clips, nicht dasselbe Verfahren). Eine Aussage über die Trennschärfe folgt erst aus Stufe D; 5 Videos sind keine Stichprobe. Der Versatz-Test zeigt für diese Clips nur einen langsamen
+Abfall bis 2 s Versatz (0,983); er ersetzt die Phasenmessung der Stufe C nicht.
+
+**Tempo und Speicher** (Median über 5 Läufe nach einem Aufwärmlauf; alle Einzelwerte in Klammern; Frames schon dekodiert, nur Modell). SigLIP B/16 mit `Embedder::embed` je 16 Bilder, auf derselben Maschine im selben Prozess:
+
+| Messgröße | 6 Threads (Standard) | 1 Thread |
+|---|---|---|
+| X-CLIP B/32, 1 Segment (8 Frames) | 0,708 s (0,691 0,759 0,708 0,684 0,719) | 1,155 s (1,157 1,167 1,154 1,155 1,147) |
+| X-CLIP B/32, je Segment im Stapel von 5 | 0,497 s (Stapel 2,487 s; 2,487 2,477 2,429 2,493 2,564) | 1,159 s (Stapel 5,797 s) |
+| SigLIP B/16, je Frame (Stapel 16) | 0,214 s (Stapel 3,426 s; 3,734 3,392 3,426 3,276 3,526) | 0,745 s (Stapel 11,920 s; 10,216 11,278 11,920 12,404 12,006) |
+| 1 Segment in SigLIP-Frames | 3,3 (Grenze 8) | 1,6 (Grenze 8) |
+
+Last (`uptime`, Lastmittel 1 Minute): 3,94 vor dem Lauf mit 6 Threads, 5,19 danach, 5,45 am Ende des Laufs mit 1 Thread. Auf der Maschine laufen weitere Dienste (k3s, Prometheus); die Zahlen sind nicht unter
+Laborbedingungen gemessen, besonders die SigLIP-Läufe mit 1 Thread streuen (10,2 bis 12,4 s). Zwei frühere Läufe auf den Clips des Arbeitsverzeichnisses (Last 4,6 bzw. 1,5) gaben 0,741 s und 0,699 s je Segment gegen
+0,198 s und 0,202 s je SigLIP-Frame (Verhältnis 3,7 und 3,5) und mit 1 Thread 1,137 s gegen 0,621 s (1,8). Den Planwert 0,45 s je SigLIP-Frame hat diese Messung nicht bestätigt (0,20 bis 0,21 s mit 6 und 0,62 bis 0,75 s mit
+1 Thread; Randbedingungen des Planwerts unbekannt); gegen den Planwert wären es 1,6 Frames je Segment. Der Gewinn durch mehr Threads ist bei X-CLIP kleiner (1,6 für ein Segment, 2,3 für 5) als bei SigLIP (3,5); die Ursache
+(kleine Matrizen, Schicht-Normen) wurde nicht untersucht. Das Dekodieren von 500 Frames (20 s, 224×224-Stauchung) dauerte 1,5 bis 2,6 s und gehört nicht zu den Zahlen oben.
+
+Speicher [gemessen, `/proc/self/status`]: Laden nur des Videozweigs dauert 1,6 s (Datei lesen, FNV, Tensoren). Spitze (`VmHWM`) 1237 MB (Datei 786 MB plus 487 MB Tensoren, die Datei wird nach dem Laden freigegeben),
+danach `VmRSS` 487 MB, nach den Segmenten 640 MB (alle Läufe gleich bis auf 15 MB). Mit Textzweig wurde der Speicher nicht gemessen. SigLIP nach X-CLIP im selben Prozess: `VmRSS` 1394 MB; eine eigene SigLIP-Spitze wurde nicht gemessen.
+
+#### 4. Was nicht geprüft ist
+
+- `video_embeds` ohne Textzweig gegen eine Referenz (gibt es nicht); B/16 (nur Selbstkonsistenz wäre möglich; nicht gebaut oder gemessen, die Konfiguration liest `patch_size` und `image_size` aus `config.json`, getestet nur mit B/32).
+- Determinismus über verschiedene CPUs (nur diese Maschine); die Bitgleichheit über Threads gilt für diese Maschine und diese candle-Version.
+- Vorverarbeitung Stauchen gegen Center-Crop (Stufe C), Segmentierung, Index, Kalibrierung (Stufen C bis E).
+- WASM-Lauf, Rechenzeit unter Last, Speicher mit Textzweig, Auswirkung von `mmap` statt Lesen der ganzen Datei.
+- Die PIL-Nachbildung ist nur über das Gesamtergebnis (Logits, Hidden-State) belegt, nicht gegen PIL selbst; ein anderer Resampler (z. B. torchvision) wäre aus diesen Tests nicht unterscheidbar.
+
+Tests des Crates: 12 Rechentests ohne Modell (Resampler, Zuschnitt, Normierung, Bikubik, int8, Frameauswahl, Konfiguration), 4 Modelltests in `tests/reference.rs` (Tokenizer, Logits, Hidden-State, Stapel/einzeln,
+Laden ohne Text), die nur bei gesetztem `OXIFRAME_XCLIP_DIR` laufen und sich sonst überspringen.
+
+Gesamtlauf `cargo test --release --workspace --no-fail-fast` mit `testdata` aus `/work/oxiframe/testdata`: 373 bestanden, 0 fehlgeschlagen, 8 ignoriert (davor 357; 16 neue Tests des Crates, die Modelltests ohne `OXIFRAME_XCLIP_DIR` überspringen sich). Mit den kleineren Clips des Arbeitsverzeichnisses schlug `query_sampling` fehl (Versatz +5,1 statt +5,0 s), unabhängig von diesem Crate.
 
 ### Stufe C: noch nicht begonnen
 

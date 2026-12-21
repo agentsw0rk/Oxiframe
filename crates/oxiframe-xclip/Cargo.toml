@@ -1,0 +1,21 @@
+[package]
+name = "oxiframe-xclip"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Versuchscrate (Machbarkeitsstudie docs/plan-video-embeddings.md, Stufe B): X-CLIP B/32 in candle, nur CPU, kein Teil der CLI"
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+serde_json = "1.0.157"
+# Genau die Merkmale, mit denen candle-core 0.11.1 den Crate schon einbindet (Apache-2.0, steht in Cargo.lock);
+# nur für die Textseite des Referenztests (CLIP-BPE aus tokenizer.json).
+tokenizers = { version = "0.23.1", default-features = false, features = ["fancy-regex"] }
+
+[dev-dependencies]
+# Frames aus der vorhandenen Videokette für die Messprogramme in examples/.
+oxiframe = { path = "../.." }
+image = "0.23.14"

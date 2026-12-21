@@ -5,7 +5,8 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace]
-members = [".", "crates/oxiframe-core", "crates/oxiframe-wasm", "crates/oxiframe-video", "crates/oxiframe-video-wasm", "crates/oxiframe-ffmpeg-ref"]
+members = [".", "crates/oxiframe-core", "crates/oxiframe-wasm", "crates/oxiframe-video", "crates/oxiframe-video-wasm", "crates/oxiframe-ffmpeg-ref", "crates/oxiframe-xclip"]
+# Der Versuchscrate crates/oxiframe-xclip (Studie Video-Embeddings) ist bewusst nicht in default-members: `cargo build --release` bleibt unverändert.
 # `cargo test`/`cargo clippy` ohne `-p` prüfen alle Crates.
 default-members = [".", "crates/oxiframe-core", "crates/oxiframe-wasm", "crates/oxiframe-video", "crates/oxiframe-video-wasm", "crates/oxiframe-ffmpeg-ref"]
 

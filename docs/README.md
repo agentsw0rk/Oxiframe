@@ -18,7 +18,7 @@ Die Dokumentation ist nach vier Fragen gegliedert. Den Einstieg gibt die [README
 | [wasm-kern.md](wasm-kern.md) | Der WASM-Kern `oxiframe-core`/`oxiframe-wasm` nach ahornblatt Tool-ABI v1: JSON-Format, Messwerte, nötige Limits, `hash_frames` |
 | [kalibrierung.md](kalibrierung.md) | Messung der Schwellen auf einem Korpus aus vier Blender-Filmen (PDQ und Embeddings) |
 | [ahornblatt-anpassungen.md](ahornblatt-anpassungen.md) | Liste der nötigen Änderungen in ahornblatt für ein Oxiframe-WASM-Tool (Grenzen, Dateizugriff, Auslieferung, Index) |
-| [plan-video-embeddings.md](plan-video-embeddings.md) | Plan einer Machbarkeitsstudie: Video-Embeddings je Segment (X-CLIP u. a.) gegen SigLIP je Frame; Stufe A erledigt (Lizenz bedingt, Abbruchkriterium nicht erfüllt) |
+| [plan-video-embeddings.md](plan-video-embeddings.md) | Plan einer Machbarkeitsstudie: Video-Embeddings je Segment (X-CLIP u. a.) gegen SigLIP je Frame; Stufe A und B erledigt (Lizenz bedingt; X-CLIP B/32 läuft als Versuchscrate in candle und stimmt mit dem Testvektor der Transformers überein; kein Abbruchkriterium erfüllt), Stufen C bis E offen |
 
 ## Hintergrund (historisch, bleibt unverändert)
 

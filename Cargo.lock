@@ -1525,6 +1525,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxiframe-xclip"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "candle-core",
+ "candle-nn",
+ "image",
+ "oxiframe",
+ "serde_json",
+ "tokenizers",
+]
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
