@@ -22,6 +22,7 @@ RGB-Umrechnung wie `ffmpeg -cpuflags 0`, gleiche PDQ-Hashes wie Metas Referenz).
 7. Fragen an den ffmpeg-Entwickler
 8. Risiken, offene Punkte, Entscheidungsvorlage
 9. Ergebnis
+10. Stufe 0: Messung (2026-12-21)
 
 ## 0. Kurzfassung
 
@@ -499,4 +500,142 @@ Prüfung der Bitgleichheit in jeder Stufe: `cargo test --release --workspace` (G
 
 ## 9. Ergebnis
 
-Noch nicht begonnen.
+Stand: **Stufe 0 gemessen** (2026-12-21, Abschnitt 10). Stufen 1 bis 4 nicht begonnen; es wurde kein Code der Kette geändert.
+
+## 10. Stufe 0: Messung (2026-12-21)
+
+Alle Zahlen dieses Abschnitts sind **[gemessen]**, am 2026-12-21 (17:10 bis 17:45 Uhr) auf demselben Rechner (6 Kerne), mit
+dem Release-Build von `main` (`73aba96`, unverändert; `cargo build --release -p oxiframe`, `CARGO_TARGET_DIR=/work/ahornblatt-target`).
+Es wurde nichts an der Kette geändert. **Last:** `uptime` vor der Hauptreihe `load average: 2.37, 3.68, 3.40`, danach
+`2.65, 2.80, 3.04`; die Last stammt von fremden Dauerprozessen (k3s, containerd, prometheus; ein bis zwei Kerne), die nicht
+beendet werden durften. Die Maschine war also **nicht** leer (Plan 5 verlangt unter 0,5); die Läufe streuen trotzdem gering
+(Spannweiten unten), die Wandzeiten bei 4 bis 6 Threads können dadurch leicht zu hoch liegen. Ein erster Versuch lief
+versehentlich doppelt parallel und wurde verworfen und vollständig wiederholt.
+
+Methode: `scripts/perf-stage0.sh` (neu, Shell): je Clip und Threadzahl 1 Vorlauf (`run=0`, Seitencache, verworfen) und 5 Läufe,
+Median und Spannweite; `/usr/bin/time -f "%e\t%U\t%S\t%M"`; CPU = user + sys; RSS = Spitze (`%M`). Befehl:
+`scripts/perf-stage0.sh $B AUSGABE.tsv 5 CLIP...` (Umgebung `SPH`, `THREADS_LIST`, `EXTRA`), Auswertung `--median`. Aufteilung
+der Zeit: `perf record -F 999` und `perf report --no-children --sort symbol` (Release-Build mit Symbolen, einkernig), die
+Symbole per Namensmuster in Bereiche eingeteilt (grob; Inlining verschiebt Anteile zwischen Nachbarn).
+
+**Abweichungen vom Auftrag:** `tears60.mov` und `bbb30.mp4` liegen nicht in `/work/oxiframe/testdata`, sondern unverändert in
+`/work/ahornblatt-target/clips/` (gleiche Dateien wie in Abschnitt 1.1: 1280x534 H.264, 1449 Pakete laut ffprobe; 1920x1080
+H.264, 1002 Pakete). `hevc720.mp4` (HEVC 1280x720, 600 Bilder) stammt aus `/work/oxiframe-measure/`. Einen MPEG-2-Clip gab es
+nicht; er wurde mit dem lokalen ffmpeg aus den ersten 20 s von `tears60.mov` erzeugt (`ffmpeg -t 20 -i tears60.mov -an -c:v mpeg2video -q:v 4 -g 12 -f mpegts
+/work/oxiframe-measure/mpeg2.ts`; Main Profile, 1280x534, 480 Bilder, GOP 12), ist also ein synthetischer Clip, kein Broadcast-Material.
+
+### 10.1 Wand und CPU je Threadzahl (1 Hash je Sekunde, Median aus 5, [Min..Max])
+
+| Clip | Threads | Wand (s) | CPU (s) | RSS (MiB) | Faktor Wand gegen 1 |
+|---|---|---|---|---|---|
+| `tears60.mov` | 1 | 17,95 [17,90..18,02] | 17,94 | 39 | 1,0 |
+| | 2 | 4,72 [4,70..4,89] | 9,20 | 56 | 3,8 |
+| | 4 | 2,54 [2,52..2,56] | 9,51 | 92 | 7,1 |
+| | 6 | 1,89 [1,85..2,05] | 9,99 | 132 | 9,5 |
+| | Standard (6) | 1,87 [1,81..1,95] | 9,97 | 129 | 9,6 |
+| `bbb30.mp4` | 1 | 17,92 [17,80..18,07] | 17,91 | 112 | 1,0 |
+| | 2 | 5,89 [5,87..5,97] | 11,29 | 226 | 3,0 |
+| | 4 | 4,27 [4,25..4,29] | 11,79 | 409 | 4,2 |
+| | 6 | 3,43 [3,39..3,50] | 12,48 | 602 | 5,2 |
+| | Standard (6) | 3,41 [3,39..3,65] | 12,47 | 607 | 5,3 |
+| `hevc720.mp4` | 1 | 3,08 [3,07..3,14] | 3,08 | 33 | 1,0 |
+| | 2 | 1,50 [1,49..1,51] | 2,78 | 66 | 2,1 |
+| | 4 | 1,10 [1,10..1,15] | 3,99 | 118 | 2,8 |
+| | 6 | 1,04 [0,99..1,08] | 5,35 | 163 | 3,0 |
+| | Standard (6) | 1,01 [0,99..1,04] | 5,37 | 159 | 3,0 |
+| `mpeg2.ts` (synthetisch, 480 Bilder) | 1 | 1,11 [1,09..1,12] | 1,10 | 17 | 1,0 |
+| | 2, 4, 6, Standard | 1,10 | 1,09 bis 1,10 | 17 | 1,0 (kein Teilelauf, siehe 10.6) |
+
+Erste Läufe (Seitencache, verworfen), Wand/CPU: `tears60.mov` 1 Thread 18,15/18,14, 6 Threads 1,91/10,07; `bbb30.mp4` 1 Thread
+17,93/17,92, 6 Threads 3,39/12,47; `hevc720.mp4` 1 Thread 3,09/3,08; kein erkennbarer Cache-Effekt (unter 1,5 %, die Dateien liegen im Seitencache).
+Gegenüber 1.2 (je ein Lauf, technik.md): im Rahmen der damaligen Messung gleich (tears60 6 Threads 1,9 s / 9,9 s CPU; bbb30 3,5 s; hevc720 CPU 5,1 s).
+
+Mit `--seconds-per-hash 0` (jeder Frame, 5 Läufe, Wand/CPU/RSS): `tears60.mov` 1 Thread 29,45 s / 29,44 s / 39 MiB, 6 Threads 6,67 s /
+34,53 s / 209 MiB; `hevc720.mp4` 1 Thread 10,54 s / 10,54 s, 6 Threads 3,15 s / 16,26 s / 186 MiB; `mpeg2.ts` 1 Thread 5,41 s,
+6 Threads 5,39 s. Mit `--downsample 224` (1 Hash/s): `tears60.mov` 1 Thread 17,82 s, 6 Threads 1,89 s / 10,05 s CPU; `bbb30.mp4` 1 Thread 17,21 s,
+6 Threads 3,41 s / 12,20 s CPU (Skalierer auf 224x224 nur bei 61 bzw. 31 Bildern, kein messbarer Aufwand). `bbb30.mp4` und `--seconds-per-hash 0` wurden nicht gemessen.
+
+### 10.2 Zeitaufteilung einkernig (`--threads 1`, 1 Hash je Sekunde), Anteil an der CPU-Zeit
+
+`perf record -F 999`, Befehl `perf record -q -F 999 -o X.data $B --threads 1 hash CLIP` (je ein Lauf, Release mit Symbolen) und
+`perf report -i X.data --no-children --sort symbol --stdio`. Summen sind auf 100 % normiert; Bereichszuordnung nach Symbolnamen.
+
+| Bereich | `tears60.mov` | `bbb30.mp4` | `hevc720.mp4` | `mpeg2.ts` |
+|---|---|---|---|---|
+| Entblockung (H.264 `deblock`, skalar; HEVC `deblock`) | 35,8 % | 26,3 % | 9,9 % | n/a |
+| Entropie (CAVLC/CABAC, Makroblock-Parser) | 21,7 % (CAVLC) | 15,8 % (CABAC) | 0,2 % (siehe Hinweis) | 23,5 % (`decode_slice`, `Target::put`) |
+| Bewegungskompensation inkl. Gewichtung | 17,0 % | 28,3 % | 53,6 % | 28,4 % |
+| IDCT, Dequantisierung, Residuum | 5,1 % | 3,1 % | 10,8 % (inkl. `decode_residual_coding`) | 11,8 % |
+| Intra-Vorhersage | 4,4 % | 4,9 % | 5,8 % | (in MC-Zeile) |
+| Speicher (`memset`, `memcpy`, `malloc`, `memcmp`) | 5,5 % | 4,8 % | 5,2 % | 18,3 % |
+| Übriger Decoder (Glue, Kontrollfluss, Zuordnung nicht eindeutig) | 8,2 % | 12,5 % | 8,1 % | 4,4 % |
+| **Decoder gesamt** | **97,7 %** | **95,4 %** | **93,8 %** | **86,7 %** |
+| YUV → RGB | 0,9 % | 1,4 % | 2,4 % | 5,1 % |
+| PDQ | 1,5 % | 3,0 % | 3,8 % | 7,5 % |
+| Skalierer (nur mit `--downsample`) | 0,1 % (224) | 0,1 % (224) | nicht gemessen | nicht gemessen |
+| Demux, Lesen | unter 0,1 % | 0,1 % | unter 0,1 % | 0,7 % |
+
+Hinweis: Beim HEVC-Decoder liegt der Entropieteil (`decode_residual_coding` rund 4,5 %, `cu_tree`) in den Zeilen „Residuum“ und „Übriger Decoder“;
+die Zeile „Entropie 0,2 %“ ist ein Artefakt der Namenszuordnung. Beim MPEG-2-Decoder (`filmcraft_mpeg2v`) ist `mc::predict` 25,4 %,
+`slice::decode_slice` 18,2 %, `memmove` 17,4 %, `idct` 11,8 %. Beim H.264-Decoder zeigt die Symbolliste, dass **teilweise x86-SIMD
+schon im Code ist** (`simd::x86::ssse3_chroma_bilinear_block`, `row_avg_*`, zusammen unter 10 % von `tears60.mov`), die Entblockungskerne aber skalar sind
+(`simd::scalar::deblock_luma_lines` 8,2 %, `deblock_chroma_lines` 4,3 %, `deblock::filter_frame_inner` 18,1 % bei `tears60.mov`).
+Zählerstand `perf stat` `tears60.mov` einkernig: 67,5 Mrd. Zyklen, 154,8 Mrd. Befehle (IPC 2,29), 240,6 Mio. Cache-Fehlzugriffe (1,6 je 1000 Befehle).
+
+Jeder Frame (`--seconds-per-hash 0`, `tears60.mov`, einkernig, gleiche Methode): YUV → RGB 13,4 %, PDQ 20,0 %, zusammen **33,4 %**;
+Entblockung 22,1 %, Entropie 12,9 %, MC 10,2 %, Speicher 3,9 %. Die Differenz der Wandzeiten (29,45 s gegen 17,94 s bei 1380 zusätzlichen Hashes)
+ergibt **8,3 ms je Hash** (RGB-Umrechnung plus PDQ) bei 1280x534; `hevc720.mp4` (580 zusätzliche Hashes bei 1280x720) 12,9 ms,
+`mpeg2.ts` (460 zusätzliche) 9,4 ms.
+
+Bei 6 Threads (`perf` über alle Threads, `tears60.mov` / `bbb30.mp4`): Entblockung 33,3 % / 26,8 %, Entropie 26,6 % / 16,5 %, MC 10,3 % / 20,5 %, PDQ 3,0 % / 5,2 %,
+YUV → RGB 1,8 % / 2,2 %, Speicher 5,7 % / 6,1 %: dieselbe Rangfolge wie einkernig; PDQ und RGB wachsen relativ, weil der Decoder durch das Überspringen weniger Arbeit hat.
+
+### 10.3 Anteil des Decoders bei 1 Thread
+
+Bei `--threads 1` (Voll-Lauf, jedes Paket wird dekodiert) steckt im Decoder (H.264 / HEVC / MPEG-2): **97,7 %** (`tears60.mov`),
+**95,4 %** (`bbb30.mp4`), **93,8 %** (`hevc720.mp4`, HEVC), **86,7 %** (`mpeg2.ts`, MPEG-2). Der Rest ist PDQ plus RGB (2,4 bis 12,6 %), Demux unter 1 %.
+Grund für den hohen Anteil: bei 1 Hash je Sekunde werden 61 von 1441 Bildern gehasht, alle 1441 aber dekodiert. Bei jedem Frame sinkt der Decoder-Anteil
+bei `tears60.mov` auf etwa 66 %.
+
+Der große CPU-Unterschied zwischen 1 Thread (17,9 s) und 2 Threads (9,2 s) bei `tears60.mov` und `bbb30.mp4` (17,9 → 11,3 s) kommt vom Überspringen
+(`SkipNonRef`): der Voll-Lauf dekodiert alle Pakete, die Teile nur die für die gewählten Bilder nötigen. Summe der 24 Teile einzeln (`oxiframe-video --skip --part k/24 --stats`, je ein Lauf):
+`tears60.mov` 9,05 s, `bbb30.mp4` 11,10 s, `hevc720.mp4` 4,74 s (siehe 10.4).
+
+### 10.4 Serieller Anteil a (Amdahl neu bestätigt)
+
+Modell wie 3.3, aus N = 2 und N = 6 bestimmt (Medianwerte aus 10.1): `tears60.mov` a = **0,48 s**, b = 8,49 s (Vorhersage N = 4: 2,60 s, gemessen 2,54 s);
+`bbb30.mp4` a = **2,20 s**, b = 7,38 s (Vorhersage N = 4: 4,05 s, gemessen 4,27 s). Die Zahlen 0,5 / 2,35 s aus 3.3 sind bestätigt (Modell im Rahmen von 5 % bei N = 4).
+Das Modell gilt für `hevc720.mp4` nicht (CPU wächst mit den Threads durch `hevc::scan`, siehe unten).
+
+**Ursache von a bei `bbb30.mp4` (Stufe-0-Frage):** Einzelmessung der 24 Teile (`oxiframe-video --skip --part k/24 --stats`, je ein Lauf, einkernig):
+nur **8 von 24 Teilen enthalten Pakete** (die anderen: 0 Pakete, 0,000 s), also nur wenige IDR-Grenzen. Die Teile dauern 3,00 s (Teil 20, 141 Pakete), 2,69 s (Teil 17, 128 Pakete),
+1,70, 1,05, 1,02, 0,83, 0,82, 0,82 s; Summe 11,10 s. Der größte Teil (3,00 s) ist die untere Grenze der Wandzeit bei beliebig vielen Threads (gemessen 3,41 s bei 6 Threads). a ist also kein
+Öffnen oder Zusammensetzen (Öffnen und Pakettabelle: unter 10 ms, `/usr/bin/time` 0,00 s für einen leeren Teil), sondern der **längste Teil**. `tears60.mov` hat dagegen 24 gleich große Teile
+(0,30 bis 0,53 s, Summe 9,05 s); sein a = 0,48 s entspricht etwa dem größten Teil (0,53 s). Konsequenz: bei `bbb30.mp4` ist die Teilung durch die IDR-Dichte begrenzt, nicht durch die Zahl der Threads.
+
+**HEVC (`hevc720.mp4`):** 13 von 24 Teilen haben Pakete (je 0,10 bis 0,35 s); die leeren Teile kosten 0,10 bis 0,17 s (`hevc::scan` über die ganze Datei je Teil, Ursache
+des CPU-Anstiegs 3,08 s → 5,35 s bei 6 Threads), die Summe aller 24 Teile ist 4,74 s. Pro Teil also etwa 0,12 bis 0,17 s Scan, rund 3 s CPU bei 24 Teilen auf einer 3-Sekunden-Datei.
+
+### 10.5 Speicher-Spitze
+
+`/usr/bin/time %M` (Spitzen-RSS), siehe 10.1: `tears60.mov` 39 MiB (1 Thread) bis 132 MiB (6); `bbb30.mp4` 112 MiB (1) bis 602 MiB (6, Standard 607 MiB), also rund 100 MiB je Thread;
+`hevc720.mp4` 33 → 163 MiB; `mpeg2.ts` 17 MiB. Mit `--seconds-per-hash 0` bei 6 Threads: `tears60.mov` 209 MiB, `hevc720.mp4` 186 MiB (mehr Bilder im Kanal). Entspricht 1.2 (126 / 606 / 158 MiB).
+
+### 10.6 Hinweise, Referenz, nicht Gemessenes
+
+- **MPEG-2 bleibt bei jeder Threadzahl einkernig** (1,10 s): der Clip hat 480 Pakete und liegt unter der Grenze für Teile (`einkernig (kurzer Film, 480 Pakete)`, `OXIFRAME_VERBOSE`). Ob MPEG-2 mit langen Filmen parallel skaliert, wurde **nicht gemessen** (kein langer MPEG-2-Clip vorhanden). MPEG-2 hat bei jedem Frame 5,41 s (Dekodieren ohne Überspringen).
+- **ffmpeg (Referenz, nicht installiert, lokal `8.1.2-2ubuntu2`)**: `ffmpeg -v error [-cpuflags 0] -threads T -i CLIP -an -pix_fmt rgb24 -f null -` (dekodiert und konvertiert **jedes** Bild, kein Hash; Median aus 5 Läufen nach 1 Vorlauf, Wand / CPU):
+  `tears60.mov` `-cpuflags 0`: 1 Thread 8,19 s / 9,63 s, 6 Threads 2,13 s / 10,31 s; mit SIMD: 1 Thread 3,39 s / 4,32 s, 6 Threads 1,27 s / 4,63 s.
+  `bbb30.mp4` `-cpuflags 0`: 1 Thread 8,85 s / 11,42 s, 6 Threads 3,34 s / 12,28 s; mit SIMD: 1 Thread 4,27 s / 6,37 s, 6 Threads 1,94 s / 7,11 s.
+  Einkernig ist die Kette (17,9 s) damit 2,2- (tears60) bzw. 2,0-fach (bbb30) langsamer als `ffmpeg -cpuflags 0` und 5,3- bzw. 4,2-fach langsamer als ffmpeg mit SIMD (ffmpeg-1-Thread-CPU liegt wegen Filter-Threads über der Wand). Die frühere Referenz (1.2) hatte 2,1 s / 9,8 s bei `tears60.mov`; jetzt 2,13 s / 10,31 s mit `-cpuflags 0`: gleich. Die ffmpeg-Läufe konvertieren jedes Bild nach RGB, die Kette bei 1 Hash/s nur 61 Bilder (kleiner Vorteil für die Kette). ffmpeg mit SIMD ist **keine** bitgleiche Referenz (Randbedingung ist `-cpuflags 0`).
+- **Stufe-2-Prüfkriterium** („MC + Entblockung unter 30 % → neu bewerten“): nicht ausgelöst, MC + Entblockung liegen bei 52,8 % (`tears60.mov`), 54,6 % (`bbb30.mp4`), 63,5 % (`hevc720.mp4`).
+- **Nicht gemessen:** `bbb30.mp4` mit `--seconds-per-hash 0`; langer Film (`tears_of_steel.mov`) und `index build`; MPEG-2 mit Teilen; PS/TS-Dateien über der Teilegrenze; WASM; Embeddings (SigLIP); jeder Frame ohne `--downsample` mit 2 und 4 Threads; IDR-Zahl über `ffprobe` (nur über die Teile belegt); Ursache der leichten Überhöhung der Wandzeit bei 4 und 6 Threads durch Fremdlast; Energie; Skalierer-Kosten mit hoher Bildzahl (nur 61 bzw. 31 skalierte Bilder).
+
+### 10.7 Folgerungen für die Rangfolge der Hebel [geschätzt]
+
+1. **Entblockung statt Bewegungskompensation ist bei `tears60.mov` der größte Einzelposten** (35,8 % gegen 17,0 %); 1.7 und 4.1 nannten MC mit 50 bis 60 % (WASM-Fuel). Nur bei HEVC (53,6 %) und bei `bbb30.mp4` (MC 28,3 %, Entblockung 26,3 %) ist MC vorn. Die Entblockungskerne sind noch skalar (`simd::scalar::deblock_*`), die MC hat teils schon SSSE3: SIMD für die **Entblockung** (4.1, bitgleich zu `scalar` prüfbar) rückt an die erste Stelle.
+2. **CAVLC** (`tears60.mov`: 21,7 %) ist größer als in 4.2 angenommen (7 bis 10 %); CABAC (`bbb30.mp4`: 15,8 %) liegt dazwischen.
+3. **YUV → RGB ist bei jedem Frame 13,4 %** (1.7: 1 bis 2 %), PDQ 20,0 %; zusammen ein Drittel der Zeit: für die Betriebsart „jeder Frame“ liegen PDQ-SIMD (4.6) und der RGB-Pfad deutlich höher als im Plan. Bei 1 Hash/s sind beide unter 5 %, also bedeutungslos.
+4. **Speicher** (`memset`/`memcpy`/`malloc`) 4,8 bis 5,5 % bei H.264 (im geschätzten Bereich 3 bis 8 %), 18,3 % beim MPEG-2-Clip.
+5. **Ursache von a bei `bbb30.mp4` ist die IDR-Dichte** (8 von 24 Teilen belegt): ein Hebel „Teile an die tatsächlichen IDR-Grenzen anpassen / Referenzbilder vor IDR überspringen (4.3, Stufe 3)“ ist belegt; mehr Threads helfen dort nicht.
+6. **HEVC `hevc::scan` je Teil** kostet rund 0,12 bis 0,17 s CPU je Teil (rund 3 s bei 24 Teilen): Stufe-1-Hebel „Scan teilen“ bestätigt; bei 6 Threads ist HEVC CPU-seitig 1,7-fach teurer als einkernig.
