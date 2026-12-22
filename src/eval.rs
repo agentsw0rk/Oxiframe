@@ -1053,6 +1053,8 @@ pub struct EvalCtx<'a> {
     levels: &'a [u8],
     align_quality: u8,
     floor: f32,
+    /// Zeitabweichung (Sekunden), bis zu der ein Ziel-Frame als echter Treffer gilt; Standard [`GENUINE_WINDOW`].
+    genuine_window: f64,
 }
 
 impl<'a> EvalCtx<'a> {
@@ -1082,7 +1084,15 @@ impl<'a> EvalCtx<'a> {
             levels,
             align_quality,
             floor,
+            genuine_window: GENUINE_WINDOW,
         }
+    }
+
+    /// Anderes Fenster für echte Treffer. Nur für Lieferanten mit längeren Einheiten (Videosegmente der
+    /// Studie `docs/plan-video-embeddings.md`, Stufe D); der Standard bleibt [`GENUINE_WINDOW`].
+    pub fn with_genuine_window(mut self, seconds: f64) -> Self {
+        self.genuine_window = seconds;
+        self
     }
 
     /// Beobachtungen eines Clips. Treffer im Hold-out-Fenster (+-10 s) eines Films werden
@@ -1136,7 +1146,7 @@ impl<'a> EvalCtx<'a> {
                 let top = level_of(meta.quality[id]).min(lq);
                 let class: Option<&mut [f32; LEVELS]> = if Some(f) != own {
                     Some(&mut cross)
-                } else if target.is_some_and(|tt| (t - tt).abs() <= GENUINE_WINDOW) {
+                } else if target.is_some_and(|tt| (t - tt).abs() <= self.genuine_window) {
                     Some(&mut genuine)
                 } else if excluded.is_some_and(|(a, b)| t >= a && t <= b) {
                     None
@@ -2998,6 +3008,29 @@ mod tests {
         assert_eq!(m.count[0][3], 7); // Qualität >= 30
         assert_eq!(m.count[0][4], 6); // >= 40: ohne id 5
         assert_eq!(m.count[1][8], 2);
+    }
+
+    #[test]
+    fn genuine_window_is_configurable() {
+        let m = meta();
+        let levels = [0u8];
+        let row = parse_manifest(
+            "clip\tkind\tfilm\tstart\tlen\ttempo\ttransform\tgroup\temb\nc\tpos\tfa\t100\t5\t1\tx\tg\t0\n",
+        )
+        .unwrap()
+        .remove(0);
+        let frame = || QueryFrame {
+            time: 1.0,
+            quality: 80,
+            hits: vec![hit(1, 250.0), hit(3, 255.0)],
+        };
+        // Wahrheit bei 101 s: id 3 (103 s) liegt außerhalb von 0,5 s, aber innerhalb von 2,5 s.
+        let ctx = EvalCtx::new(&m, &[], &levels, 0, 200.0);
+        let (obs, _) = ctx.evaluate_clip(&row, [frame()]).unwrap();
+        assert_eq!(obs[0].genuine, Some(250.0));
+        let ctx = EvalCtx::new(&m, &[], &levels, 0, 200.0).with_genuine_window(2.5);
+        let (obs, _) = ctx.evaluate_clip(&row, [frame()]).unwrap();
+        assert_eq!(obs[0].genuine, Some(255.0));
     }
 
     #[test]

@@ -791,6 +791,144 @@ Eine Aussage über H2 bis H7 folgt erst aus Stufe D.
 verschiedenen Filmen; Elephants Dream (von der Videokette abgelehnt); der Versatz wurde mit beiden Vorzeichen, aber nur an einer Kopie (`clip.mp4`) gemessen.
 
 
-### Stufe D: noch nicht begonnen
+### Stufe D: Kalibrierung gegen SigLIP und B0 (Stand 2026-12-22)
+
+Ort: Versuchscrate `crates/oxiframe-xclip`, neu `examples/stufe_d.rs` (Befehle `compute`, `eval`, `bench`). In `src/eval.rs` kam nur eine Methode hinzu: `EvalCtx::with_genuine_window(sekunden)` (Standard unverändert
+`GENUINE_WINDOW` = 0,5 s; ein Rust-Test `genuine_window_is_configurable`). Die Auswertung (`evaluate_clip`, `sweep_frames`, `sweep_pairs`, `recommend`, `analyze`, `eval_align_categories`) ist unverändert; `stufe_d eval` liefert ihr
+Segmente als `QueryFrame`/`TargetMeta` (Zeit = Segmentanfang). Hauptprogramm, Indexformat `OXIEMB01` und `Cargo.lock` sind unverändert. Die Rohdaten liegen **nicht im Repo** unter `/work/xclip-stufe-d/`
+(`vec/` Vektoren je Video, `eval/` mit `kurz.md`, `vergleich.md`, `summary.md`, `analyse/` mit den CSV und Abschnitten von `analyze`, `log/`). Alle Zahlen: **[gemessen]**, 2026-12-22, Rechner mit fremder Last
+(Lastmittel zeitweise über 40, Swap voll).
+
+**Aufruf.** `OXIFRAME_XCLIP_DIR=models/xclip-b32 OXIFRAME_SIGLIP_DIR=<siglip> RAYON_NUM_THREADS=1 STUFE_D_PART=sig|xcl stufe_d compute <korpus> <blender> <vec>` (mehrere Prozesse teilen sich die Videos über Claim-Dateien),
+danach `stufe_d eval <korpus> <vec> <korpus>/films-all-aus.idx <eval>`; Tempo: `stufe_d bench <korpus> <clip>` mit `RAYON_NUM_THREADS=1` und `4`. Modelle: X-CLIP `models/xclip-b32` (SHA-256 `abf286e8…` geprüft), SigLIP aus dem
+Arbeitsordner der Stufen B/C (SHA-256 `2c63cb7d…` entspricht `scripts/fetch-model.sh`); nichts wurde heruntergeladen.
+
+#### 1. Aufbau und Abweichungen vom Plan
+
+- **Teilmenge.** `emb = 1` (294 Clips) **ohne Elephants Dream** (Film und seine 72 Clips; die Kette lehnt den Film ab) und ohne **20 Positive aus den Sintel-Basisclips b06 und b11** (Kette lehnt sie mit
+  `unsupported:start_time` ab). Es bleiben 202 Clips: 160 Positive (16 Basisclips mal 10 Varianten), 36 `samefilm` (12 Hold-out-Fenster, je 3 Varianten), 6 `synthetic`; Filmindex aus 3 Filmen (Big Buck Bunny, Sintel,
+  Tears of Steel). Alle Reihen (SigLIP je Frame, B0, X-CLIP) laufen auf genau diesen Clips und Filmen; die Zahlen sind daher **nicht** mit den 4-Filme-Zahlen aus [kalibrierung.md](kalibrierung.md) Abschnitt 3 gleichzusetzen.
+- **Prüfung der Referenz.** Aus dem alten Eval-Lauf (`testdata/corpus/eval/emb/clips_emb_f32.csv`, 4 Filme, 1 s Raster) ergeben die `samefilm`-Paare ohne Elephants Dream bei 0,90 / `min_share` 0,1 genau 25 von 108 = 0,231; die neu gerechnete
+  SigLIP-Reihe liefert bei 0,90 / 0,1 ebenfalls 0,231 (Stufe 50), Clip-Recall 0,975 wie im alten Lauf. Das „heute 0,146“ aus Abschnitt 8 gilt für 192 Paare mit Elephants Dream (dort fast nur Nullen); **auf dieser Teilmenge ist die
+  Vergleichszahl 0,231** (nicht 0,146). Das Neurechnen reproduziert also den bestehenden Eval.
+- **Merkmale.** SigLIP je Frame im 1-s-Raster (nächster Frame zu k s); B0 = L2-normiertes Mittel der 8 SigLIP-Vektoren eines Segments (gestauchte 224er-Frames wie `src/embed.rs`); X-CLIP B/32 gestaucht (8 Frames, `embed_segments`,
+  L2-normiert). Segmente bei `k·H` ab Zeit 0, 8 Frames bei `Anfang + i·L/8` (Code aus Stufe C). **Rastern (L, H) = (4, 2) und (8, 4)** aus Stufe C (je ein Raster mit H = L/2; (2, 1), (2, 2), (4, 4), (8, 8) nicht gerechnet:
+  Rechenzeit, und H = L/2 hat in Stufe C den kleinsten Phasenfehler). Frames der Filme: nur die dem 0,5-s-Raster nächsten (Speicher; Zeiten aus den PTS, Abweichung vom Raster <= 0,06 s geprüft), Clips vollständig.
+- **Nicht gerechnet: X-CLIP mit Center-Crop.** Begründung: Stufe C fand ihn auf den Testclips nicht besser (nur Crop-Clip, L = 2), die Rechenzeit lag schon über dem Budget (Unterabschnitt 3), und B0 hat keine Crop-Variante. Das
+  schwache `crop20`-Ergebnis des gestauchten X-CLIP (unten) ist damit **nicht** gegen die Crop-Variante geprüft. **B/16: nicht begonnen** (B/32 ist nicht weiterverfolgenswert, Unterabschnitt 4; außerdem Budget).
+- **Auswertung.** Raster 0,500 bis 0,995 in 0,005 (statt 0,800 ab; X-CLIP-Kosinus liegt tiefer), Boden 0,5. Echter Treffer bei Segmenten: Start des Index-Segments <= L/2 neben dem Start der Wahrheit (Überlappung mindestens halbe
+  Segmentlänge, Tempo 1), bei SigLIP je Frame wie bisher 0,5 s. Hold-out-Maske und „Wahrheit ± 10 s“ wie im Eval. **Qualitätsfilter** (PDQ-Qualität >= 50, Filme aus `films-all-aus.idx`, Clips mit 0,5-s-Abstand neu gehasht):
+  Segment gilt, wenn mindestens 5 von 8 Frames Qualität >= 50 haben (Regel „Median“, Reihen `_q50`); Gegenprobe „alle 8 Frames“ (`_q50min`) und ohne Filter (`_q0`). `min_share` 0,05 bis 0,5 wie im Eval.
+- **Clips ohne Segment.** Bei L = 8 haben die 6-s-Clips (4 der 16 Basisclips) kein Segment und können nie gefunden werden. In den Tabellen steht deshalb der Clip-Recall zweimal: **alle** Positive und **nur Clips mit mindestens einem
+  Segment**. Bei (4, 2) gibt es keinen Unterschied.
+
+#### 2. Ergebnisse (Stufe 50, Regel Median; Frame bzw. Segment als Einheit)
+
+| Reihe | Ziel A (FPR cross <= 1e-3) | TPR bei Ziel A | FPR cross [Wilson oben] | max F1 | Clip-Recall bei Ziel A, `min_share` 0,1 (alle / nur mit Segment) | `samefilm`-Treffer bei Ziel A | LOFO-Verschiebung Ziel A / max F1 | Alignment-Recall (Standard 3/5/3) |
+|---|---|---|---|---|---|---|---|---|
+| SigLIP je Frame | 0,870 | 0,886 | 7,4e-4 [2,7e-3] | 0,850 | 0,994 / 0,994 | 0,250 | 0,025 / 0,005 | 0,869 |
+| B0 (4, 2) | 0,890 | 0,949 | 8,7e-4 [4,9e-3] | 0,870 | 0,994 / 0,994 | 0,287 | 0,005 / 0,020 | 0,637 |
+| X-CLIP (4, 2) | 0,875 | 0,858 | 0 [3,3e-3] | 0,750 | 0,938 / 0,938 | 0,093 | 0,005 / 0,125 | 0,500 |
+| B0 (8, 4) | 0,910 | 0,924 | 0 [9,0e-3] | 0,875 | 0,688 / 0,965 | 0,259 | 0,040 / 0,010 | 0,206 |
+| X-CLIP (8, 4) | 0,875 | 0,812 | 0 [9,0e-3] | 0,730 | 0,694 / 0,974 | 0,083 | 0,010 / 0,130 | 0,125 |
+
+Einheiten: SigLIP 2706 Frames, (4, 2) 1153 Segmente, (8, 4) 421 Segmente; `samefilm` je 108 Clip/Film-Paare aus 36 Clips (nur 12 verschiedene Hold-out-Fenster). Der Ziel-A-Wert von X-CLIP liegt bei 0,875, weit über dem
+Fremdmaximum 0,72 aus Stufe C (dort 3 Filme, 20 Segmente je Film); woher die Fremdwerte bis 0,87 stammen, wurde nicht untersucht. Das Raster-Optimum für max F1 (0,730 bis 0,750) liegt bei X-CLIP mit FPR cross 0,13 weit entfernt
+von Ziel A und ist zwischen den Filmen instabil (LOFO 0,12 bis 0,13).
+
+**TPR je Kategorie bei Ziel A der jeweiligen Reihe (Frame bzw. Segment):**
+
+| Reihe | gesamt | copy | eq | pal | crop10 | scale50 | crop20 | crf35 | hflip | logo | combo_b |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| SigLIP je Frame (0,870) | 0,886 | 0,964 | 0,947 | 0,933 | 0,954 | 0,961 | 0,902 | 0,904 | 0,796 | 0,884 | 0,647 |
+| B0 (4, 2) (0,890) | 0,949 | 1,000 | 0,992 | 1,000 | 0,992 | 1,000 | 0,976 | 0,984 | 0,902 | 0,951 | 0,730 |
+| X-CLIP (4, 2) (0,875) | 0,858 | 0,967 | 0,927 | 0,956 | 0,886 | 0,959 | 0,568 | 0,869 | 0,910 | 0,893 | 0,713 |
+| X-CLIP minus SigLIP | -0,028 | +0,003 | -0,020 | +0,022 | -0,068 | -0,002 | -0,334 | -0,035 | +0,113 | +0,009 | +0,066 |
+| X-CLIP minus B0 | -0,091 | -0,033 | -0,065 | -0,044 | -0,106 | -0,041 | -0,408 | -0,115 | +0,008 | -0,057 | -0,016 |
+| B0 (8, 4) (0,910) | 0,924 | 1,000 | 1,000 | 1,000 | 1,000 | 1,000 | 0,958 | 0,977 | 0,864 | 0,896 | 0,625 |
+| X-CLIP (8, 4) (0,875) | 0,812 | 0,909 | 0,864 | 1,000 | 0,841 | 0,932 | 0,583 | 0,841 | 0,886 | 0,792 | 0,646 |
+| X-CLIP (8, 4) minus SigLIP | -0,074 | -0,055 | -0,083 | +0,067 | -0,113 | -0,029 | -0,319 | -0,063 | +0,090 | -0,092 | -0,001 |
+| X-CLIP (8, 4) minus B0 (8, 4) | -0,112 | -0,091 | -0,136 | +0,000 | -0,159 | -0,068 | -0,375 | -0,136 | +0,023 | -0,104 | +0,021 |
+
+Je Kategorie 16 Basisclips (Clip-Ebene: Schritte von 0,0625; X-CLIP (4, 2) hat in **allen** Kategorien 0,938, vermutlich verfehlt er überall denselben einen Basisclip (nicht geprüft)). Die Tabelle mit dem Clip-Recall je Kategorie, alle Unterlagen
+(`min_share` 0,05 bis 0,5, Alignment-Raster, LOFO je Film) stehen in `eval/summary.md` und `eval/vergleich.md`.
+
+**Betriebspunkte bei gleichem Clip-Recall** (`min_share` 0,1; nur Clips mit Segment; je Ziel die strengste Schwelle; `samefilm`-Treffer / FPR cross auf Clip-Ebene):
+
+| Recall-Ziel | SigLIP je Frame | B0 (4, 2) | X-CLIP (4, 2) | B0 (8, 4) | X-CLIP (8, 4) |
+|---|---|---|---|---|---|
+| >= 0,90 | 0,102 / 0 (Schwelle 0,935) | 0,167 / 0 (0,945) | 0,056 / 0 (0,910) | 0,194 / 0 (0,940) | 0,028 / 0 (0,915) |
+| >= 0,93 | 0,111 / 0 (0,930) | 0,204 / 0 (0,935) | 0,083 / 0 (0,885) | 0,213 / 0 (0,925) | 0,046 / 0 (0,895) |
+| >= 0,95 | 0,148 / 0 (0,920) | 0,222 / 0 (0,930) | 0,157 / **0,041** (0,850) | 0,231 / 0 (0,920) | 0,056 / 0 (0,885) |
+| >= 0,96 | 0,176 / 0 (0,910) | 0,222 / 0 (0,925) | 0,194 / **0,086** (0,830) | 0,231 / 0 (0,920) | 0,056 / 0 (0,880) |
+
+Fester Punkt 0,90 / 0,1 (heutiger SigLIP-Standard): SigLIP Clip-Recall 0,975, `samefilm` 0,231; X-CLIP (4, 2) 0,925 und 0,056; X-CLIP (8, 4) 0,930 (nur mit Segment; alle 0,662) und 0,037.
+
+**Ohne PDQ-Qualitätsfilter (`_q0`):** SigLIP je Frame erreicht FPR cross <= 1e-3 bei keiner Schwelle (bei max F1 0,850: 0,044); B0 (4, 2) erst bei 0,995 und X-CLIP (4, 2) bei 0,990, dort mit TPR 0,10 und 0,09 (praktisch unbrauchbar, wie
+in [kalibrierung.md](kalibrierung.md) Abschnitt 1 für SigLIP); bei (8, 4) geht es ohne Filter (B0 0,920 TPR 0,915; X-CLIP 0,875 TPR 0,823, Wilson-Obergrenze 7,8e-3),, aber nur mit wenigen hundert Einheiten. Die Regel „alle 8 Frames“ (`_q50min`)
+ändert wenig (X-CLIP (4, 2): TPR 0,853, Clip-Recall 0,919).
+
+**Alignment** (Standardkonfiguration, Ziel A, `eval_align_categories`): Recall SigLIP 0,869, B0 (4, 2) 0,637, X-CLIP (4, 2) 0,500, B0 (8, 4) 0,206, X-CLIP (8, 4) 0,125; falsche Segmente auf den 338 Negativen: 0 bei allen; auf `samefilm`
+(108 Paare): SigLIP 24, B0 (4, 2) 15, X-CLIP (4, 2) 0, B0 (8, 4) 15, X-CLIP (8, 4) 0. Mit auf das Raster angepasster Konfiguration (Toleranz H, Lücke max(5, 2H), `min_matches` 1 oder 2) ändert sich der Recall kaum (X-CLIP (4, 2) 0,500,
+(8, 4) 0,156); Startfehler (Median) 0,4 s bei (4, 2), 0,9 s bei X-CLIP (8, 4), p95 bis 16 s. Die Ortung ist mit Segmenten deutlich schlechter als mit Frames (Rasterauflösung H, 6-s-Clips bei L = 8 ohne Segment).
+
+#### 3. Kosten
+
+CPU-Sekunden aus `stufe_d bench` auf dem Clip `big_buck_bunny-b00_copy.mp4` (Median von 5, nur Modell, Frames vorher dekodiert; Lastmittel 1,4 bis 2,7 vor dem Lauf, nicht leer): 1 Thread **SigLIP 0,632 s je Frame,
+X-CLIP 1,160 s je Segment**; 4 Threads 0,778 und 1,512 s (Wand 0,231 und 0,514 s). Je Sekunde Film (1 Thread; Dekodieren gleich für alle Verfahren und nicht eingerechnet):
+
+| Verfahren | CPU-s je s Film | Faktor gegen SigLIP 1 Bild/s | Indexbytes je s Film (int8, Vektor plus 16 Byte) |
+|---|---|---|---|
+| SigLIP je Frame, 1 Bild/s | 0,632 | 1,0 | 784 (f32: 3088) |
+| X-CLIP (4, 2) | 0,580 | **0,92** | 264 (f32: 1032) |
+| X-CLIP (8, 4) | 0,290 | 0,46 | 132 (f32: 516) |
+| B0 (4, 2), ohne Wiederverwendung der Frames | 2,53 | 4,0 | 392 |
+| B0 (4, 2), mit gemeinsamen Frames (2 Frames/s) | 1,26 | 2,0 | 392 |
+| B0 (8, 4), ohne Wiederverwendung | 1,26 | 2,0 | 196 |
+| B0 (8, 4), mit gemeinsamen Frames (1 Frame/s) | 0,632 | 1,0 | 196 |
+
+Indexbytes aus den Formeln von Stufe C (`index_bytes_per_second`), nicht an neuen Indexdateien nachgemessen. Das Dekodieren der Filme ist kein Randposten: aus dem Lauf für Tears of Steel (4 Threads) folgen grob 0,35 CPU-s je Filmsekunde
+(1280×534; nicht isoliert gemessen), bei 1080p mehr. **Rechenzeit der Stufe:** die Prozesse haben zusammen rund 18 500 CPU-s gebraucht (5,1 CPU-Stunden, gemessen am Prozessende) plus etwa 3900 CPU-s zweier abgebrochener Prozesse zu Beginn
+(grob 1,1 CPU-Stunden, aus `ps` abgelesen); die Modellarbeit allein ergibt aus den Zählungen (11 862 SigLIP-Frames, 3927 X-CLIP-Segmente) und den Messwerten 3,35 CPU-Stunden. Das Budget des Plans (2 bis 4 CPU-Stunden, Abschnitt 8) ist mit
+der Gesamtzahl (rund 6 CPU-Stunden, davon viel Dekodieren, weil `sig` und `xcl` getrennt dekodierten) **überschritten**, die reine Modellarbeit liegt darin. Ursachen: ein Fehler beim Dateinamen der ersten Prozesse (zwei Prozesse mussten neu starten,
+Ergebnisse für Big Buck Bunny blieben erhalten), ein vergessener Claim (Tears of Steel SigLIP erst nachgeholt) und die fremde Last. Wegen der Überschreitung wurde auf B/32 beschränkt und Center-Crop weggelassen (Unterabschnitt 1).
+
+#### 4. Bedingungen aus Abschnitt 8, Punkt für Punkt
+
+Vergleichsbasis überall dieselbe Teilmenge (Unterabschnitt 1), Stufe 50, Regel Median. „X-CLIP“ steht für (4, 2) und (8, 4); die Zahlen stammen aus den Tabellen oben.
+
+| # | Bedingung | (4, 2) | (8, 4) |
+|---|---|---|---|
+| a | Bei gleicher Kopien-TPR (Clip-Recall `min_share` 0,1 nicht unter 0,96) `samefilm` auf Clip-Ebene mindestens halbiert (SigLIP auf dieser Teilmenge: 0,176 bei Recall 0,969; bei 0,90 / 0,1: 0,231) | **nicht erfüllt.** Recall >= 0,96 erst bei Schwelle 0,830 mit `samefilm` 0,194 (höher als bei SigLIP: 0,176) und FPR cross auf Clip-Ebene 0,086. Bei Ziel A (0,875) ist `samefilm` 0,093 (gegen SigLIP 0,250 bei dessen Ziel A), aber der Recall nur 0,938 (SigLIP 0,994; in jeder Kategorie fehlt ein Basisclip von 16) | **nur bedingt erfüllt.** Auf den Clips mit mindestens einem Segment: Recall 0,965 bei 0,880, `samefilm` 0,056 (SigLIP 0,176, B0 0,231), FPR cross Clip 0. **Über alle Clips nicht erfüllt:** Recall 0,694 bei Ziel A, weil die 4 Basisclips mit 6 s kein 8-s-Segment haben (strukturell, nicht durch die Schwelle behebbar). Stichprobe: 108 abhängige Paare, 6 gegen 19 Treffer |
+| b | Bei combo_b, crf35 oder logo mindestens +0,10 TPR gegenüber SigLIP **und** B0, ohne in einer anderen Kategorie mehr als 0,05 zu verlieren | **nicht erfüllt.** combo_b +0,066 / -0,016 (gegen B0), crf35 -0,035 / -0,115, logo +0,009 / -0,057; Verluste größer 0,05: crop20 -0,334, crop10 -0,068 (gegen SigLIP), gegen B0 in 9 von 10 Kategorien | **nicht erfüllt.** combo_b -0,001 / +0,021, crf35 -0,063 / -0,136, logo -0,092 / -0,104; crop20 -0,319, crop10 -0,113 |
+| c | FPR cross <= 1e-3 bei einer Schwelle mit LOFO-Verschiebung <= 0,01 | **Punktschätzung erfüllt, nicht belegt:** 0 von 1153 bei 0,875, aber obere Wilson-Grenze 3,3e-3 (Plan verlangt <= 3e-3 für Ziel A; `recommend` warnt „zu wenig Negative“); LOFO 0,005 (erfüllt). Bei der Schwelle für Recall >= 0,96 (0,830) ist FPR cross Clip 0,086 (**nicht erfüllt**) | **Punktschätzung erfüllt, nicht belegt:** 0 von 421, Wilson-Grenze 9,0e-3; LOFO 0,010 (knapp erfüllt, Grenze 0,0101) |
+| d | CPU je Sekunde Video höchstens das Doppelte von SigLIP | **erfüllt:** 0,92-fach (0,580 gegen 0,632 CPU-s je s), Indexbytes 264 gegen 784 | **erfüllt:** 0,46-fach, 132 Byte je s |
+| B0 | Verwerfen, wenn B0 gleich gut ist | **nicht gleich gut:** B0 ist besser bei TPR (0,949 gegen 0,858), Recall (0,994 gegen 0,938) und allen Kategorien außer hflip, aber schlechter bei `samefilm` (B0 0,167 bis 0,222 gegen X-CLIP 0,056 bis 0,194 bei Recall-Zielen 0,90 bis 0,96; bei 0,95 bis 0,96 nur mit FPR cross Clip 0,04 bis 0,09 bei X-CLIP) und bei (4, 2) 2,0- bis 4,0-fach so teuer | **nicht gleich gut:** B0 TPR 0,924 gegen 0,812, bei `samefilm` 0,231 gegen 0,056 |
+| Gesamt | (a oder b) und c und d, sonst Verwerfen | **Verwerfen nach der Regel:** a und b nicht erfüllt, c nicht belegt | **nicht entscheidbar / knapp:** a nur auf Clips mit Segment, b nicht erfüllt, c nicht belegt; die Regel führt hier nicht eindeutig zu „weiterverfolgen“ oder „verwerfen“ |
+
+**Hypothesen (soweit geprüft).** H1 (`samefilm` sinkt bei gleichem Recall): bei Recall <= 0,93 sinkt `samefilm` gegenüber SigLIP (0,083 gegen 0,111 bei (4, 2); 0,046 gegen 0,111 bei (8, 4)), bei Recall 0,95 bis 0,96 nicht ((4, 2): 0,157 und 0,194 gegen
+0,148 und 0,176); gegenüber B0 ist X-CLIP klar besser. H2 (Ausschnitte): nicht erfüllt, crop10 -0,068 und crop20 -0,334 (gestauchte Variante; Crop nicht gerechnet; pad43 und fps15 gehören nicht zur Teilmenge `emb = 1`). H3 (Tempo): pal +0,022,
+erfüllt. H4 (combo_b, crf35, logo): gemischt, +0,066 / -0,035 / +0,009, B0 ist hier besser als X-CLIP. H5 (hflip): erfüllt, +0,113 gegen SigLIP. H6 (FPR cross <= 1e-3): Punktschätzung ja, Wilson-Grenze 3,3e-3 bis 9,0e-3, nicht belegt. H7 (flache Segmente):
+ohne PDQ-Filter nur bei Schwellen von 0,99 (TPR 0,09), also nicht ohne Filter lösbar; `synthetic` (6 Clips) wurde nicht gesondert ausgewiesen. H8 (gleicher Speicher): nicht entscheidbar; SigLIP mit 3-s-Raster (gleiches Budget wie X-CLIP bei H = 2) wurde nicht gemessen.
+
+#### 5. Grenzen und Nichtgemessenes
+
+- **Kleine, abhängige Stichprobe.** 16 Basisclips je Kategorie, 12 Hold-out-Fenster für `samefilm` (36 Clips sind Varianten davon), drei Filme (zwei animiert). Die Wilson-Intervalle nehmen unabhängige Einheiten an, die Segmente eines Clips und
+  die Varianten eines Basisclips sind es nicht; die Grenzen sind eher zu eng. Unterschiede von wenigen Paaren (6 gegen 19 `samefilm`-Treffer) tragen keine Aussage zur Streuung.
+- **Gleichstand nicht prüfbar:** keine Konfidenzintervalle für Differenzen, keine Wiederholung mit anderem Seed, keine Bildmenge außer den drei Filmen. Elephants Dream und zwei Sintel-Basisclips fehlen (Kette lehnt sie ab; unverändert gelassen).
+- **Nicht gemessen:** X-CLIP mit Center-Crop, B/16, (2, 1), (2, 2), (4, 4), (8, 8), int8-Indexdateien mit Suche (nur f32 gerechnet; Stufe C und [kalibrierung.md](kalibrierung.md) zeigen kleine Unterschiede), `query_video_aligned` auf dem
+  Korpus (stattdessen `eval_align_categories`), Phase zwischen Anfrage- und Indexraster auf dem Korpus (steckt implizit in der Auswertung: Anfangszeiten der Basisclips liegen beliebig zum Raster), WASM, Speicherbedarf des Eval, Wiederverwendung gemeinsamer
+  Frames bei B0, Ursache der hohen Fremdwerte (0,87) von X-CLIP.
+- **Qualitätsregel** (5 von 8 Frames) ist eine eigene Festlegung; die Gegenprobe (alle 8) ändert die Aussagen nicht, andere Regeln wurden nicht geprüft.
+- **Querverweise zu Stufe C:** B0 hat bei Fremdvideos Werte bis 0,85; im Eval liegt sein Ziel A bei 0,890 (4, 2) und 0,910 (8, 4) und damit über dem von SigLIP (0,870); das ist mit „B0 ist knapper“ aus Stufe C vereinbar.
+
+#### 6. Empfehlung für Stufe E (die Entscheidung trifft der Auftraggeber)
+
+1. **Als Ersatz oder Ergänzung zu SigLIP je Frame nicht weiterverfolgen mit (4, 2):** weniger Kopien-Recall bei FPR <= 1e-3 (0,938 gegen 0,994), schlechtere TPR in 5 von 10 Kategorien gegen SigLIP (crop20 -0,33) und in 9 von 10 gegen B0, deutlich schlechtere Ortung, und der Vorteil bei `samefilm`
+   verschwindet bei Recall >= 0,95. Der Speicher- und CPU-Vorteil (264 gegen 784 Byte je Sekunde, 0,92-fache CPU) ist real, trägt allein aber nicht.
+2. **B0 ist keine Alternative für den `samefilm`-Fall** (Werte wie SigLIP oder schlechter) und kostet bei (4, 2) das 2,0- bis 4,0-Fache von SigLIP je Frame; für reine Kopiensuche liefert B0 (4, 2) höhere TPR (0,949) bei gleichem Clip-Recall, ist aber nicht Ziel der Studie.
+3. **Einziger Hinweis auf einen Vorteil:** X-CLIP (8, 4) mit `samefilm` 0,056 gegen 0,176 bei Recall >= 0,96 (nur Clips mit Segment). Er beruht auf 421 Segmenten, 12 Hold-out-Fenstern, Verlust der 6-s-Clips und deutlich schlechterer
+   Kategorie-TPR (crop20 -0,32) und Ortung (Recall 0,125). Wer den Fall „gleicher Film, andere Szene“ unbedingt braucht, sollte erst mehr Material (mehr Filme, Realaufnahmen, mehr `samefilm`-Fenster) und die Crop-Variante messen; ob das lohnt,
+   ist eine Entscheidung des Auftraggebers. **Nach der Regel des Plans ergibt sich für (4, 2) „verwerfen“, für (8, 4) kein eindeutiges Ergebnis.** Wer die Studie hier beendet, verliert nichts am Hauptprogramm (nichts wurde geändert).
 
 ### Stufe E: noch nicht begonnen
