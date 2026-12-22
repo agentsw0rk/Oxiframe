@@ -248,12 +248,23 @@ fn clip_id(clip: &str) -> String {
     format!("clip_{}", clip.replace('/', "_"))
 }
 
-/// Zeilen der Teilmenge `emb = 1` ohne die Clips des abgelehnten Films.
+/// Zeilen der Teilmenge `emb = 1` ohne die Clips des abgelehnten Films. Ist `STUFE_D_SUBSET` gesetzt (Datei mit einem
+/// Clipnamen je Zeile), bleiben nur diese Clips (Nachmessung); die Filme sind davon nicht betroffen.
 fn rows_of(corpus: &Corpus) -> Vec<&ManifestRow> {
+    let subset: Option<std::collections::HashSet<String>> =
+        std::env::var("STUFE_D_SUBSET").ok().map(|p| {
+            std::fs::read_to_string(&p)
+                .unwrap_or_else(|e| panic!("STUFE_D_SUBSET {p}: {e}"))
+                .lines()
+                .map(|l| l.trim().to_owned())
+                .filter(|l| !l.is_empty())
+                .collect()
+        });
     corpus
         .manifest
         .iter()
         .filter(|r| r.emb && r.film.as_deref() != Some(REJECTED_FILM))
+        .filter(|r| subset.as_ref().is_none_or(|s| s.contains(&r.clip)))
         .collect()
 }
 
@@ -1278,7 +1289,9 @@ fn compare(summaries: &[Summary], lh: &[(f64, f64)]) -> String {
             if rows.iter().any(Option::is_none) {
                 continue;
             }
-            let rows: Vec<&Summary> = rows.into_iter().flatten().collect();
+            let mut rows: Vec<&Summary> = rows.into_iter().flatten().collect();
+            // Optional: X-CLIP mit Center-Crop (Nachmessung) als vierte Reihe.
+            rows.extend(find(&format!("xclipcrop_{l}_{h}{suffix}")));
             for (title, pick) in [
                 ("TPR (Frame bzw. Segment) bei Ziel A", 0),
                 ("Clip-Recall bei Ziel A und min_share 0,1", 1),
@@ -1314,10 +1327,18 @@ fn compare(summaries: &[Summary], lh: &[(f64, f64)]) -> String {
                     }
                     let _ = writeln!(out);
                 }
-                for (label, base) in [("xclip minus siglip_frame", 0), ("xclip minus b0", 1)] {
+                let mut diffs = vec![("xclip minus siglip_frame", 2, 0), ("xclip minus b0", 2, 1)];
+                if rows.len() > 3 {
+                    diffs.extend([
+                        ("xclipcrop minus siglip_frame", 3, 0),
+                        ("xclipcrop minus b0", 3, 1),
+                        ("xclipcrop minus xclip", 3, 2),
+                    ]);
+                }
+                for (label, top, base) in diffs {
                     let _ = write!(out, "| {label} | |");
                     for c in &cats {
-                        let d = match (get(rows[2], c), get(rows[base], c)) {
+                        let d = match (get(rows[top], c), get(rows[base], c)) {
                             (Some(a), Some(b)) => format!("{:+.3}", a - b),
                             _ => "-".into(),
                         };

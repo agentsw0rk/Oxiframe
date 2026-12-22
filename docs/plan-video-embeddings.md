@@ -815,7 +815,7 @@ Arbeitsordner der Stufen B/C (SHA-256 `2c63cb7d…` entspricht `scripts/fetch-mo
   L2-normiert). Segmente bei `k·H` ab Zeit 0, 8 Frames bei `Anfang + i·L/8` (Code aus Stufe C). **Rastern (L, H) = (4, 2) und (8, 4)** aus Stufe C (je ein Raster mit H = L/2; (2, 1), (2, 2), (4, 4), (8, 8) nicht gerechnet:
   Rechenzeit, und H = L/2 hat in Stufe C den kleinsten Phasenfehler). Frames der Filme: nur die dem 0,5-s-Raster nächsten (Speicher; Zeiten aus den PTS, Abweichung vom Raster <= 0,06 s geprüft), Clips vollständig.
 - **Nicht gerechnet: X-CLIP mit Center-Crop.** Begründung: Stufe C fand ihn auf den Testclips nicht besser (nur Crop-Clip, L = 2), die Rechenzeit lag schon über dem Budget (Unterabschnitt 3), und B0 hat keine Crop-Variante. Das
-  schwache `crop20`-Ergebnis des gestauchten X-CLIP (unten) ist damit **nicht** gegen die Crop-Variante geprüft. **B/16: nicht begonnen** (B/32 ist nicht weiterverfolgenswert, Unterabschnitt 4; außerdem Budget).
+  schwache `crop20`-Ergebnis des gestauchten X-CLIP (unten) ist damit in Stufe D **nicht** gegen die Crop-Variante geprüft (nachgemessen: siehe „Stufe D, Nachmessung“ unten). **B/16: nicht begonnen** (B/32 ist nicht weiterverfolgenswert, Unterabschnitt 4; außerdem Budget).
 - **Auswertung.** Raster 0,500 bis 0,995 in 0,005 (statt 0,800 ab; X-CLIP-Kosinus liegt tiefer), Boden 0,5. Echter Treffer bei Segmenten: Start des Index-Segments <= L/2 neben dem Start der Wahrheit (Überlappung mindestens halbe
   Segmentlänge, Tempo 1), bei SigLIP je Frame wie bisher 0,5 s. Hold-out-Maske und „Wahrheit ± 10 s“ wie im Eval. **Qualitätsfilter** (PDQ-Qualität >= 50, Filme aus `films-all-aus.idx`, Clips mit 0,5-s-Abstand neu gehasht):
   Segment gilt, wenn mindestens 5 von 8 Frames Qualität >= 50 haben (Regel „Median“, Reihen `_q50`); Gegenprobe „alle 8 Frames“ (`_q50min`) und ohne Filter (`_q0`). `min_share` 0,05 bis 0,5 wie im Eval.
@@ -930,5 +930,60 @@ ohne PDQ-Filter nur bei Schwellen von 0,99 (TPR 0,09), also nicht ohne Filter l�
 3. **Einziger Hinweis auf einen Vorteil:** X-CLIP (8, 4) mit `samefilm` 0,056 gegen 0,176 bei Recall >= 0,96 (nur Clips mit Segment). Er beruht auf 421 Segmenten, 12 Hold-out-Fenstern, Verlust der 6-s-Clips und deutlich schlechterer
    Kategorie-TPR (crop20 -0,32) und Ortung (Recall 0,125). Wer den Fall „gleicher Film, andere Szene“ unbedingt braucht, sollte erst mehr Material (mehr Filme, Realaufnahmen, mehr `samefilm`-Fenster) und die Crop-Variante messen; ob das lohnt,
    ist eine Entscheidung des Auftraggebers. **Nach der Regel des Plans ergibt sich für (4, 2) „verwerfen“, für (8, 4) kein eindeutiges Ergebnis.** Wer die Studie hier beendet, verliert nichts am Hauptprogramm (nichts wurde geändert).
+
+### Stufe D, Nachmessung: X-CLIP (8, 4) mit Center-Crop und `samefilm` (Stand 2026-12-22)
+
+Frage: Hält der `samefilm`-Hinweis von X-CLIP bei (L, H) = (8, 4), und wird `crop20` mit Resize + Center-Crop (Kurzseite 224, Mitte 224 × 224, wie Stufe C) statt Stauchen besser? Alle Zahlen **[gemessen]**, 2026-12-22. Ort der Daten (nicht im Repo):
+`/work/xclip-stufe-d/nachmessung/` (`vec/` neue Crop-Vektoren plus Kopien der vorhandenen `sig`/`xcl`-Vektoren der Teilmenge, `subset.txt`, `eval/` mit `kurz.md`, `vergleich.md`, `summary.md`, `log/`). Code: `examples/stufe_d.rs`
+bekam nur die Umgebungsvariable `STUFE_D_SUBSET` (Datei mit Clipnamen; filtert die Anfrage-Clips, Filme unberührt) und im Vergleich eine vierte Reihe `xclipcrop`; der Crop-Pfad (`STUFE_D_PART=crop`) und die Auswertung waren schon da und sind unverändert.
+Aufruf: `STUFE_D_PART=crop STUFE_D_LH=8:4 STUFE_D_SUBSET=<subset.txt> RAYON_NUM_THREADS=2 stufe_n compute <korpus> <blender> <vec>`, danach `STUFE_D_LH=8:4 STUFE_D_SUBSET=<subset.txt> stufe_n eval <korpus> <vec> <korpus>/films-all-aus.idx <eval>`.
+
+**Teilmenge (fest, für alle vier Reihen gleich).** Die 202 gültigen Clips der Stufe D, davon 138: alle 16 Basisclips von `crop10` und `crop20` (32), alle 36 `samefilm`-Clips (12 Fenster), die 6 `synthetic`-Clips und für die übrigen acht Kategorien (copy, eq, pal, scale50,
+crf35, hflip, logo, combo_b) je dieselben 8 Basisclips (jeder zweite der nach Namen sortierten 16: big_buck_bunny-b01, -b10, -b13, sintel-b02, -b04, tears_of_steel-b00, -b02, -b09; 64 Clips). 24 der 138 Clips sind 6 s lang und haben bei L = 8 kein Segment. **Fremdseite:
+die drei Filme vollständig** (157 + 220 + 182 = 559 Index-Segmente je Reihe, mit Crop neu gerechnet); eine Teilmenge der Fremdseite war nicht nötig, und Fremd- und Anfragevektoren der Crop-Reihe haben dieselbe Vorverarbeitung. Die Reihen SigLIP je Frame, B0 (8, 4) und
+X-CLIP gestaucht (8, 4) sind die vorhandenen Vektoren aus `/work/xclip-stufe-d/vec` (auf Vollständigkeit geprüft: 205 Videos je `sig` und `xcl`, 40 Ablehnungsmarker für die 20 ausgeschlossenen Clips), nur auf dieselben 138 Clips eingeschränkt und neu ausgewertet (Stufe 50, Regel
+Median, wie Stufe D; PDQ-Qualitäten aus dem Cache der Stufe D). Die Zahlen sind wegen der Teilmenge **nicht** mit denen aus Stufe D gleichzusetzen (z. B. SigLIP Ziel A 0,895 statt 0,870).
+
+**Ergebnis (Stufe 50, Einheit Frame bzw. Segment; 287 Segmente, SigLIP 1739 Frames).**
+
+| Reihe | Ziel A (FPR cross <= 1e-3) | TPR bei Ziel A | FPR cross [Wilson oben] | Clip-Recall bei Ziel A (alle / nur mit Segment) | `samefilm` bei Ziel A | `samefilm` bei Recall >= 0,96 (Schwelle; FPR cross Clip) | LOFO Ziel A / max F1 |
+|---|---|---|---|---|---|---|---|
+| SigLIP je Frame | 0,895 | 0,824 | 0 [2,2e-3] | 0,979 / 0,979 | 0,241 | 0,176 (0,910; 0) | 0,025 / 0,005 |
+| B0 (8, 4) | 0,910 | 0,920 | 0 [1,3e-2] | 0,708 / 0,971 | 0,259 | 0,231 (0,920; 0) | 0,040 / 0,015 |
+| X-CLIP gestaucht (8, 4) | 0,875 | 0,804 | 0 [1,3e-2] | 0,719 / 0,986 | 0,083 | 0,056 (0,885; 0) | 0,020 / 0,140 |
+| X-CLIP Crop (8, 4) | 0,930 | 0,535 | 0 [1,3e-2] | 0,604 / 0,829 | 0,000 | 0,056 (0,890; **0,090**) | 0,020 / 0,155 |
+
+Der Recall-Punkt „>= 0,96“ gilt für Clips mit Segment (erreicht 0,969 / 0,971 / 0,971 / 0,971). `samefilm` über 108 Paare (36 Clips, 12 Fenster): 0,056 sind 6, 0,176 sind 19 Treffer.
+
+**TPR je Kategorie bei Ziel A der jeweiligen Reihe (Segment/Frame) und Clip-Recall nur Clips mit Segment:**
+
+| Reihe | crop10 | crop20 | copy | eq | scale50 | crf35 | hflip | logo | combo_b | gesamt |
+|---|---|---|---|---|---|---|---|---|---|---|
+| TPR SigLIP je Frame | 0,922 | 0,846 | 0,947 | 0,910 | 0,941 | 0,868 | 0,697 | 0,733 | 0,460 | 0,824 |
+| TPR B0 (8, 4) | 1,000 | 0,958 | 1,000 | 1,000 | 1,000 | 1,000 | 0,769 | 0,893 | 0,571 | 0,920 |
+| TPR X-CLIP gestaucht | 0,841 | 0,583 | 0,923 | 0,808 | 0,923 | 0,808 | 0,923 | 0,857 | 0,679 | 0,804 |
+| TPR X-CLIP Crop | 0,568 | **0,083** | 0,885 | 0,615 | 0,654 | 0,538 | 0,538 | 0,750 | 0,429 | 0,535 |
+| Clip-Recall X-CLIP gestaucht | 1,000 | 0,917 | 1,000 | 1,000 | 1,000 | 1,000 | 1,000 | 1,000 | 1,000 | 0,986 |
+| Clip-Recall X-CLIP Crop | 0,833 | **0,167** | 1,000 | 1,000 | 1,000 | 1,000 | 1,000 | 1,000 | 1,000 | 0,829 |
+
+(pal: gestaucht 1,000, Crop 0,875; Gesamttabellen mit allen Reihen und Differenzen in `eval/vergleich.md`.) Je Kategorie nur 8 bis 16 Basisclips, Schritte 0,06 bis 0,125.
+
+**Kosten.** Modell je Segment unverändert (1 Thread rund 1,25 CPU-s laut `compute`-Log; gleiche Form 8 × 224 × 224), Indexbytes unverändert (132 B/s int8). Mehrkosten durch Crop beim Dekodieren (volle Auflösung, Resize je Frame statt Verkleinern in der Videokette): gemessen abwechselnd (nie
+parallel zu eigenen Läufen) auf dem 30-s-Clip `big_buck_bunny-b01_copy` (900 Frames, 6 Segmente, 1 Thread), je dreimal: gestaucht 37, 33, 31 CPU-s gesamt, Crop 62, 57, 58 CPU-s gesamt, also rund 1,8-fach, absolut etwa +0,9 CPU-s je Sekunde Video bei 30 Bildern/s. **Last:** Lastmittel vor der
+Kostenmessung 7,7 bis 8,6, danach 2,5 bis 3,8, durch **fremde Prozesse** (rustc/cc1 eines fremden Builds); die Werte sind daher Näherungen (Streuung innerhalb der Reihen 31 bis 37 und 57 bis 62). Beim Hauptlauf lag die Last anfangs bei 1,2 bis 1,8, gegen Ende durch den fremden Build höher.
+**Rechenzeit der Nachmessung:** Crop-Lauf 5359 CPU-s einschließlich Dekodieren (1,49 CPU-Stunden; Wand 3994 s; 2 Threads), davon Modell 2064 CPU-s (1032 Segmente: 559 Film- und 473 Clip-Segmente; mit 2 Threads mehr CPU je Segment als mit 1 Thread), Dekodieren der Filme nach den Logs rund 1770 s Wand, Rest Clips;
+dazu die Auswertung (wenige Minuten, 4 Threads) und die Kostenmessung (rund 5 CPU-Minuten). Das Ziel „höchstens ca. 1,5 CPU-Stunden Modellarbeit“ ist eingehalten (Modell 0,57 CPU-Stunden); die Gesamtzeit mit Dekodieren liegt etwa bei dieser Marke.
+
+**Aussage.**
+1. **`samefilm` bei (8, 4): der Hinweis hält auf der Teilmenge mit gestauchtem X-CLIP** (Ziel A 0,083 gegen SigLIP 0,241 und B0 0,259; bei Recall >= 0,96 0,056 gegen 0,176 und 0,231), unverändert zur Stufe D, weil alle 36 `samefilm`-Clips in der Teilmenge liegen und die Fremdseite dieselbe ist. **Mit Crop ist er nicht besser:** bei Ziel A 0,000, aber nur
+   bei TPR 0,535 und Clip-Recall 0,83; bei Recall >= 0,96 ebenfalls 0,056, jedoch mit FPR cross auf Clip-Ebene 0,090 (gestaucht 0). Der Crop-Wert ist kein Vorteil, sondern durch Verluste an Treffern und höhere Fremdrate erkauft.
+2. **`crop20` wird mit Center-Crop nicht besser, sondern deutlich schlechter:** TPR 0,083 gegen 0,583 (gestaucht) und 0,846 (SigLIP), Clip-Recall nur Clips mit Segment 0,167 gegen 0,917. Auch `crop10` (0,568 gegen 0,841) und die meisten übrigen Kategorien verlieren, nur `copy` und `pal` annähernd nicht. Die Crop-Variante ist hier keine Abhilfe.
+   **Ursache nicht untersucht.** Vermutung (nicht geprüft): Center-Crop verwirft bei 16:9 seitliche Bildteile, die im zugeschnittenen und neu skalierten Anfrageclip und im Index nicht dieselben sind, während Stauchen immer das ganze Bild abbildet. Ein Fehler im Crop-Pfad ist nicht ausgeschlossen, aber `copy`
+   hat TPR 0,885 und alle Frames laufen durch dieselben Funktionen (`short_side_size`, `pil_resize_bilinear`, `center_crop`) wie Stufe C; nicht gegen eine Python-Referenz geprüft (kein Python im Projekt).
+3. Gestaucht gegen SigLIP und B0 bleibt wie in Stufe D: der `samefilm`-Vorteil geht mit weniger TPR in `crop20` (-0,26 gegen SigLIP, -0,38 gegen B0), `eq` (-0,10, -0,19), `crop10` (-0,08, -0,16) und weniger Kopien-Recall über alle Clips (0,72 gegen 0,98) einher.
+
+**Grenzen.** Kleine, **abhängige** Stichprobe: 8 bis 16 Basisclips je Kategorie (Varianten desselben Basisclips sind nicht unabhängig), `samefilm` aus 12 Fenstern und 3 Filmen (zwei animiert), 287 Segmente (Wilson oben 1,3e-2, FPR cross <= 1e-3 nicht belegt); die Wilson-Intervalle nehmen unabhängige Einheiten an und sind eher zu eng; keine
+Konfidenzintervalle für Differenzen, keine Wiederholung. Teilmenge statt Gesamtmenge (jeder zweite Basisclip, nicht zufällig gezogen; die Auswahl kann die Zahlen verschieben). Nur (8, 4), nur B/32; ausgewertet nur Stufe 50 mit Regel Median (die Reihen `_q0` und `_q50min` stehen in `eval/summary.md`, nicht
+besprochen). Alignment nicht ausgewertet. Last durch fremde Prozesse bei den Kosten (oben). Die Aussage ist eine Empfehlung; die Entscheidung trifft der Auftraggeber.
 
 ### Stufe E: noch nicht begonnen
