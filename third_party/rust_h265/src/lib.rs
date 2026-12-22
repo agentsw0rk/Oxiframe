@@ -106,6 +106,11 @@ mod cu_tree;
 mod deblock;
 #[allow(dead_code)]
 mod inter_pred;
+#[cfg(target_arch = "x86_64")]
+mod mc_x86;
+#[cfg(target_arch = "x86_64")]
+#[doc(hidden)]
+pub use mc_x86::selftest as mc_x86_selftest;
 #[allow(dead_code)]
 mod intra_pred;
 #[allow(dead_code)]

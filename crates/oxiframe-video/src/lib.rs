@@ -30,6 +30,8 @@ pub mod scale;
 pub mod source;
 pub mod swscale;
 pub mod yuv;
+#[cfg(target_arch = "x86_64")]
+mod yuv_x86;
 
 mod bytes;
 

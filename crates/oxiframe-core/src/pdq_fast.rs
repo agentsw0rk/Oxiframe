@@ -110,12 +110,107 @@ mod lane {
     }
 }
 
-#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+/// x86-64: vier Lanes in einem SSE-Register (SSE gehört zur x86-64-Grundausstattung, keine
+/// Laufzeiterkennung nötig). Je Lane genau eine IEEE-754-Operation in f32 (`addps`, `subps`,
+/// `mulps`, `divps`), nie FMA.
+#[cfg(target_arch = "x86_64")]
+mod lane {
+    use core::arch::x86_64::*;
+
+    #[derive(Clone, Copy)]
+    pub struct F4(pub __m128);
+
+    impl F4 {
+        #[inline(always)]
+        pub fn from_array(a: [f32; 4]) -> F4 {
+            // SAFETY: SSE ist auf x86-64 vorhanden; `a` hat 4 lesbare f32.
+            F4(unsafe { _mm_loadu_ps(a.as_ptr()) })
+        }
+        #[inline(always)]
+        pub fn splat(x: f32) -> F4 {
+            // SAFETY: SSE ist auf x86-64 vorhanden.
+            F4(unsafe { _mm_set1_ps(x) })
+        }
+        #[inline(always)]
+        pub fn add(self, o: F4) -> F4 {
+            // SAFETY: SSE ist auf x86-64 vorhanden.
+            F4(unsafe { _mm_add_ps(self.0, o.0) })
+        }
+        #[inline(always)]
+        pub fn sub(self, o: F4) -> F4 {
+            // SAFETY: wie `add`.
+            F4(unsafe { _mm_sub_ps(self.0, o.0) })
+        }
+        #[inline(always)]
+        pub fn mul(self, o: F4) -> F4 {
+            // SAFETY: wie `add`.
+            F4(unsafe { _mm_mul_ps(self.0, o.0) })
+        }
+        #[inline(always)]
+        pub fn div(self, o: F4) -> F4 {
+            // SAFETY: wie `add`.
+            F4(unsafe { _mm_div_ps(self.0, o.0) })
+        }
+        /// # Safety
+        /// `p` muss auf 4 lesbare `f32` zeigen.
+        #[inline(always)]
+        pub unsafe fn load(p: *const f32) -> F4 {
+            // SAFETY: Vorbedingung des Aufrufers; `loadu` verlangt keine Ausrichtung.
+            F4(unsafe { _mm_loadu_ps(p) })
+        }
+        /// # Safety
+        /// `p` muss auf 4 beschreibbare `f32` zeigen.
+        #[inline(always)]
+        pub unsafe fn store(self, p: *mut f32) {
+            // SAFETY: Vorbedingung des Aufrufers; `storeu` verlangt keine Ausrichtung.
+            unsafe { _mm_storeu_ps(p, self.0) }
+        }
+        /// Transponiert die 4 x 4-Matrix aus den vier Vektoren (Zeilen).
+        #[inline(always)]
+        pub fn transpose(m: [F4; 4]) -> [F4; 4] {
+            // SAFETY: SSE ist auf x86-64 vorhanden; reine Umordnung ohne Rechnung.
+            unsafe {
+                let t0 = _mm_unpacklo_ps(m[0].0, m[1].0);
+                let t1 = _mm_unpacklo_ps(m[2].0, m[3].0);
+                let t2 = _mm_unpackhi_ps(m[0].0, m[1].0);
+                let t3 = _mm_unpackhi_ps(m[2].0, m[3].0);
+                [
+                    F4(_mm_movelh_ps(t0, t1)),
+                    F4(_mm_movehl_ps(t1, t0)),
+                    F4(_mm_movelh_ps(t2, t3)),
+                    F4(_mm_movehl_ps(t3, t2)),
+                ]
+            }
+        }
+        /// `*p.add(l * stride) = Lane l`.
+        /// # Safety
+        /// Alle vier Adressen müssen beschreibbar sein.
+        #[inline(always)]
+        pub unsafe fn scatter(self, p: *mut f32, stride: usize) {
+            let mut a = [0.0f32; 4];
+            // SAFETY: `a` hat 4 beschreibbare f32; die Adressen prüft der Aufrufer.
+            unsafe { _mm_storeu_ps(a.as_mut_ptr(), self.0) };
+            for (l, v) in a.into_iter().enumerate() {
+                // SAFETY: Vorbedingung des Aufrufers.
+                unsafe { *p.add(l * stride) = v };
+            }
+        }
+    }
+}
+
+#[cfg(not(any(
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    target_arch = "x86_64"
+)))]
 mod lane {
     #[derive(Clone, Copy)]
     pub struct F4(pub [f32; 4]);
 
     impl F4 {
+        #[inline(always)]
+        pub fn from_array(a: [f32; 4]) -> F4 {
+            F4(a)
+        }
         #[inline(always)]
         pub fn splat(x: f32) -> F4 {
             F4([x; 4])
@@ -407,6 +502,8 @@ mod rows {
 #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 mod rows {
     use super::{BASE64_ERROR, F4, Rows, luma};
+    #[cfg(target_arch = "x86_64")]
+    use super::{LUMA_B, LUMA_G, LUMA_R};
 
     pub struct RgbRows<'a> {
         rgb: &'a [u8],
@@ -433,7 +530,33 @@ mod rows {
         }
         #[inline(always)]
         unsafe fn chunk(&mut self, y: usize, g: usize) -> F4 {
-            F4(core::array::from_fn(|k| self.pixel(y, 4 * g + k)))
+            #[cfg(target_arch = "x86_64")]
+            {
+                use core::arch::x86_64::*;
+                let i = (y * self.w + 4 * g) * 3;
+                let p = &self.rgb[i..i + 12];
+                let px = |k: usize| {
+                    [
+                        i32::from(p[k]),
+                        i32::from(p[3 + k]),
+                        i32::from(p[6 + k]),
+                        i32::from(p[9 + k]),
+                    ]
+                };
+                // SAFETY: SSE2 ist auf x86-64 vorhanden; die Arrays haben je 4 i32 (16 Bytes).
+                unsafe {
+                    let ld = |a: [i32; 4]| _mm_cvtepi32_ps(_mm_loadu_si128(a.as_ptr().cast()));
+                    // Wie `luma`: (r * R + g * G) + b * B, jede Operation einzeln gerundet.
+                    let r = _mm_mul_ps(ld(px(0)), _mm_set1_ps(LUMA_R));
+                    let gg = _mm_mul_ps(ld(px(1)), _mm_set1_ps(LUMA_G));
+                    let b = _mm_mul_ps(ld(px(2)), _mm_set1_ps(LUMA_B));
+                    F4(_mm_add_ps(_mm_add_ps(r, gg), b))
+                }
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                F4::from_array(core::array::from_fn(|k| self.pixel(y, 4 * g + k)))
+            }
         }
         #[inline(always)]
         fn pixel(&mut self, y: usize, x: usize) -> f32 {
@@ -472,7 +595,7 @@ mod rows {
         }
         #[inline(always)]
         unsafe fn chunk(&mut self, y: usize, g: usize) -> F4 {
-            F4(core::array::from_fn(|k| self.pixel(y, 4 * g + k)))
+            F4::from_array(core::array::from_fn(|k| self.pixel(y, 4 * g + k)))
         }
         #[inline(always)]
         fn pixel(&mut self, y: usize, x: usize) -> f32 {

@@ -34,7 +34,7 @@ use crate::once::OnceLock;
 
 use super::scalar::{self, hv_sample, v_sample};
 
-pub use super::scalar::{weighted_bi, weighted_bi_implicit, weighted_uni};
+pub use super::scalar::weighted_uni;
 
 /// Detected CPU capability level, in ascending order. `Scalar` is only
 /// produced by the test-only force-scalar switch.
@@ -619,6 +619,119 @@ unsafe fn avx512_avg_bytes(a: &[u8], b: &[u8], out: &mut [u8], n: usize) {
     }
     // Buffers are at most 16x16 (256 bytes); finish with SSE-wide chunks.
     sse_avg_tail(a, b, out, i, n);
+}
+
+// ---------------------------------------------------------------------------
+// Weighted bi-prediction (8-bit)
+// ---------------------------------------------------------------------------
+//
+// `out = clip(((a * w0 + b * w1 + round) >> shift) + offset)` in i32 lanes: `pmaddwd` on the
+// interleaved (a, b) words gives the exact `a * w0 + b * w1` (weights must fit i16, else the scalar
+// reference runs), then add, arithmetic shift, add and saturating packs (`packssdw` + `packuswb` equal
+// `clamp(0, 255)` for any i32). SSE2 only (x86-64 baseline, no runtime check). Bit-exact with
+// `scalar::weighted_bi` / `weighted_bi_implicit`.
+
+/// Shared body: `((a * w0 + b * w1 + round) >> shift) + offset` clipped to u8 for the first `n`
+/// samples (multiples of 16 only; the caller finishes the tail with the scalar loop).
+#[inline(always)]
+unsafe fn weighted_bi_sse2(
+    a: &[u8],
+    b: &[u8],
+    out: &mut [u8],
+    n: usize,
+    (w0, w1): (i32, i32),
+    (round, shift, offset): (i32, i32, i32),
+) -> usize {
+    let wv = _mm_set1_epi32((w0 as u16 as i32) | (w1 << 16));
+    let (rv, ov) = (_mm_set1_epi32(round), _mm_set1_epi32(offset));
+    let sh = _mm_cvtsi32_si128(shift);
+    let zero = _mm_setzero_si128();
+    let mut i = 0;
+    while i + 16 <= n {
+        let va = _mm_loadu_si128(a.as_ptr().add(i) as *const __m128i);
+        let vb = _mm_loadu_si128(b.as_ptr().add(i) as *const __m128i);
+        let (a_lo, a_hi) = (_mm_unpacklo_epi8(va, zero), _mm_unpackhi_epi8(va, zero));
+        let (b_lo, b_hi) = (_mm_unpacklo_epi8(vb, zero), _mm_unpackhi_epi8(vb, zero));
+        let f = |x: __m128i| {
+            let t = _mm_add_epi32(_mm_madd_epi16(x, wv), rv);
+            _mm_add_epi32(_mm_sra_epi32(t, sh), ov)
+        };
+        let r0 = f(_mm_unpacklo_epi16(a_lo, b_lo));
+        let r1 = f(_mm_unpackhi_epi16(a_lo, b_lo));
+        let r2 = f(_mm_unpacklo_epi16(a_hi, b_hi));
+        let r3 = f(_mm_unpackhi_epi16(a_hi, b_hi));
+        store16(
+            out,
+            i,
+            _mm_packus_epi16(_mm_packs_epi32(r0, r1), _mm_packs_epi32(r2, r3)),
+        );
+        i += 16;
+    }
+    i
+}
+
+/// Apply explicit weighted bi-prediction (spec 8.4.2.3.2).
+/// Formula: `clip((p0*w0 + p1*w1 + round) >> (denom+1) + (o0+o1+1)>>1)`
+#[allow(clippy::too_many_arguments)]
+pub fn weighted_bi(
+    pred_l0: &[u8],
+    pred_l1: &[u8],
+    output: &mut [u8],
+    log2_denom: u32,
+    w0: i32,
+    o0: i32,
+    w1: i32,
+    o1: i32,
+) {
+    let n = output.len().min(pred_l0.len()).min(pred_l1.len());
+    let fits = i16::try_from(w0).is_ok() && i16::try_from(w1).is_ok() && log2_denom <= 7;
+    if level() < SimdLevel::Sse2 || !fits || n < 16 {
+        return scalar::weighted_bi(pred_l0, pred_l1, output, log2_denom, w0, o0, w1, o1);
+    }
+    let offset = (o0 + o1 + 1) >> 1;
+    // SAFETY: SSE2 is the x86-64 baseline; loads and stores stay below `n`.
+    let done = unsafe {
+        weighted_bi_sse2(
+            pred_l0,
+            pred_l1,
+            output,
+            n,
+            (w0, w1),
+            (1i32 << log2_denom, log2_denom as i32 + 1, offset),
+        )
+    };
+    scalar::weighted_bi(
+        &pred_l0[done..n],
+        &pred_l1[done..n],
+        &mut output[done..n],
+        log2_denom,
+        w0,
+        o0,
+        w1,
+        o1,
+    );
+}
+
+/// Apply implicit weighted bi-prediction for B-slices (spec 8.4.2.3.2).
+/// Uses POC-distance-derived weights with fixed log2_denom=5.
+pub fn weighted_bi_implicit(pred_l0: &[u8], pred_l1: &[u8], output: &mut [u8], w0: i32, w1: i32) {
+    let n = output.len().min(pred_l0.len()).min(pred_l1.len());
+    if level() < SimdLevel::Sse2
+        || i16::try_from(w0).is_err()
+        || i16::try_from(w1).is_err()
+        || n < 16
+    {
+        return scalar::weighted_bi_implicit(pred_l0, pred_l1, output, w0, w1);
+    }
+    // SAFETY: SSE2 is the x86-64 baseline; loads and stores stay below `n`.
+    let done = unsafe { weighted_bi_sse2(pred_l0, pred_l1, output, n, (w0, w1), (1 << 5, 6, 0)) };
+    scalar::weighted_bi_implicit(
+        &pred_l0[done..n],
+        &pred_l1[done..n],
+        &mut output[done..n],
+        w0,
+        w1,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1235,6 +1348,55 @@ mod tests {
                 out
             });
             cmp("bi_pred_avg", n, &x, &y);
+        }
+    }
+
+    /// Weighted bi-prediction kernels against `scalar` on random data: lengths around the 16-byte block,
+    /// weights in and beyond the i16 range, denominators 0..=9 (beyond 7 falls back), offsets, extremes.
+    /// Rounds: env `WEIGHTED_ITERS` (default 100 000).
+    #[test]
+    fn differential_weighted_bi() {
+        let iters: u32 = std::env::var("WEIGHTED_ITERS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(100_000);
+        let mut rng = Rng(0x5eed_3e1d);
+        for round in 0..iters {
+            let n =
+                [1usize, 4, 15, 16, 17, 31, 32, 48, 64, 100, 256][(rng.next_u32() % 11) as usize];
+            let a = rng.bytes(n);
+            let b = rng.bytes(n);
+            let w = |rng: &mut Rng| -> i32 {
+                match rng.next_u32() % 8 {
+                    0 => (rng.next_u32() % 256) as i32 - 128,
+                    1 => (rng.next_u32() % 65536) as i32 - 32768,
+                    2 => (rng.next_u32() % 400) as i32 - 200,
+                    3 => 32767 - (rng.next_u32() % 3) as i32,
+                    4 => -32768 + (rng.next_u32() % 3) as i32,
+                    5 => 32768 + (rng.next_u32() % 100) as i32,
+                    _ => (rng.next_u32() % 160) as i32 - 64,
+                }
+            };
+            let (w0, w1) = (w(&mut rng), w(&mut rng));
+            let (o0, o1) = (
+                (rng.next_u32() % 256) as i32 - 128,
+                (rng.next_u32() % 256) as i32 - 128,
+            );
+            let denom = rng.next_u32() % 10;
+            let mut x = vec![0xa5u8; n + 3];
+            let mut y = vec![0xa5u8; n + 3];
+            weighted_bi(&a, &b, &mut x[..n], denom, w0, o0, w1, o1);
+            scalar::weighted_bi(&a, &b, &mut y[..n], denom, w0, o0, w1, o1);
+            assert_eq!(
+                x, y,
+                "weighted_bi round {round} n={n} w=({w0},{w1}) o=({o0},{o1}) denom={denom}"
+            );
+            weighted_bi_implicit(&a, &b, &mut x[..n], w0, w1);
+            scalar::weighted_bi_implicit(&a, &b, &mut y[..n], w0, w1);
+            assert_eq!(
+                x, y,
+                "weighted_bi_implicit round {round} n={n} w=({w0},{w1})"
+            );
         }
     }
 

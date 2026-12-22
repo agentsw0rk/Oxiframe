@@ -92,6 +92,9 @@ pub struct YuvToRgb {
     /// Matrix und Bereich, bei denen ffmpegs Zweischritt-Skalierer (`scale.rs`) ohne Zwischen-RGB läuft
     /// (BT.601, begrenzter Bereich); sonst wandelt `swscale` den ersten Schritt über RGB.
     pub(crate) cascade_ok: bool,
+    /// Parameter des SIMD-Kerns (`yuv_x86.rs`), wenn alle Größen sicher in `i32` passen.
+    #[cfg(target_arch = "x86_64")]
+    simd: Option<crate::yuv_x86::Params>,
 }
 
 /// `c->yuv2rgb_*_coeff` aus `ff_yuv2rgb_c_init_tables` (`yuv2rgb.c`): 13 Bit Nachkomma, Offset 9 Bit.
@@ -143,6 +146,8 @@ impl YuvToRgb {
         let y_offset = (if full_range { 384 } else { 326 }) + HEAD;
         let mut clip = Vec::with_capacity(size as usize);
         let mut base = -(384i64 << 16) - HEAD * cy - oy;
+        #[cfg(target_arch = "x86_64")]
+        let simd = crate::yuv_x86::Params::new(cy, base, y_offset, crv, cbu, cgu, cgv, size);
         for _ in 0..size {
             clip.push(clip_u8((base + 0x8000) >> 16) as u8);
             base += cy;
@@ -162,6 +167,8 @@ impl YuvToRgb {
             clip,
             full,
             cascade_ok: matrix == ColorMatrix::Bt601 && !full_range,
+            #[cfg(target_arch = "x86_64")]
+            simd,
         }
     }
 
@@ -215,7 +222,7 @@ impl YuvToRgb {
     /// Die Luma-Proben dürfen `u16` sein (10-Bit-Eingabe, auf `(x + 2) >> 2` gerundet, also bis 256: swscale
     /// klemmt den Luma-Wert vor der Tabelle nicht, die Chroma-Werte schon).
     #[allow(clippy::too_many_arguments)]
-    pub fn convert_planar<L: Copy + Into<usize>>(
+    pub fn convert_planar<L: Copy + Into<usize> + 'static>(
         &self,
         subsampling: Subsampling,
         width: usize,
@@ -243,6 +250,20 @@ impl YuvToRgb {
             return Err("falsche Puffergrößen für die YUV-Umrechnung");
         }
         let row_bytes = width * 3;
+        // 8-Bit-Luma auf x86-64 mit SSSE3 und SSE4.1: SIMD-Kern für ganze Blöcke, Rest skalar.
+        #[cfg(target_arch = "x86_64")]
+        let simd_luma: Option<&[u8]> = if is_x86_feature_detected!("ssse3")
+            && is_x86_feature_detected!("sse4.1")
+        {
+            if core::any::TypeId::of::<L>() == core::any::TypeId::of::<u8>() {
+                // SAFETY: `L` ist `u8` (TypeId), also gleiche Größe, Ausrichtung und Länge.
+                Some(unsafe { core::slice::from_raw_parts(luma.as_ptr().cast::<u8>(), luma.len()) })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         if !width.is_multiple_of(2) {
             rgb.fill(0);
         }
@@ -253,7 +274,24 @@ impl YuvToRgb {
         {
             let c = (y >> row_shift) * cw;
             let (u_row, v_row) = (&u_plane[c..c + cw], &v_plane[c..c + cw]);
-            for (cx, (&u, &v)) in u_row.iter().zip(v_row).take(pairs).enumerate() {
+            #[cfg(target_arch = "x86_64")]
+            let done = match (simd_luma, &self.simd) {
+                // SAFETY: `simd_luma` ist nur `Some`, wenn SSSE3 und SSE4.1 erkannt wurden.
+                (Some(l8), Some(p)) => unsafe {
+                    crate::yuv_x86::convert_row(
+                        p,
+                        pairs,
+                        &l8[y * width..(y + 1) * width],
+                        u_row,
+                        v_row,
+                        rgb_row,
+                    )
+                },
+                _ => 0,
+            };
+            #[cfg(not(target_arch = "x86_64"))]
+            let done = 0;
+            for (cx, (&u, &v)) in u_row.iter().zip(v_row).take(pairs).enumerate().skip(done) {
                 let (u, v) = (u as usize + HEAD as usize, v as usize + HEAD as usize);
                 let (r, g, b) = (self.rv[v], self.gu[u] + self.gv[v], self.bu[u]);
                 let out = &mut rgb_row[6 * cx..6 * cx + 6];
@@ -366,5 +404,142 @@ mod tests {
         assert_eq!(ColorMatrix::from_code(0), None);
         assert_eq!(ColorMatrix::from_code(8), None);
         assert_eq!(ColorMatrix::from_code(10), None);
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod simd_tests {
+    use super::*;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    /// Der SIMD-Kern (8-Bit-Luma) gegen den Tabellenpfad (`u16`-Luma läuft nie über SIMD): alle Matrizen,
+    /// beide Bereiche, 4:2:0 und 4:2:2, Breiten um die Blockgrenzen (16 Pixel), Zufall und Randwerte.
+    #[test]
+    fn simd_matches_table_path() {
+        let iters: u64 = std::env::var("YUV_ITERS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(300);
+        if !is_x86_feature_detected!("sse4.1") || !is_x86_feature_detected!("ssse3") {
+            return;
+        }
+        let mut rng = Rng(0x9e3779b97f4a7c15);
+        let matrices = [
+            ColorMatrix::Bt709,
+            ColorMatrix::Bt601,
+            ColorMatrix::Fcc,
+            ColorMatrix::Smpte240m,
+            ColorMatrix::Bt2020Nc,
+        ];
+        let widths = [
+            2usize, 4, 14, 16, 18, 30, 32, 34, 46, 47, 48, 50, 64, 66, 100,
+        ];
+        for _ in 0..iters {
+            let matrix = matrices[(rng.next() % 5) as usize];
+            let full = rng.next() & 1 == 1;
+            let conv = YuvToRgb::new(matrix, full);
+            assert!(
+                conv.simd.is_some(),
+                "{matrix:?} full={full}: kein SIMD-Pfad"
+            );
+            let width = widths[(rng.next() % widths.len() as u64) as usize];
+            let height = 2 * (1 + (rng.next() % 3) as usize);
+            for sub in [Subsampling::Yuv420, Subsampling::Yuv422] {
+                let cw = width.div_ceil(2);
+                let ch = if sub == Subsampling::Yuv420 {
+                    height / 2
+                } else {
+                    height
+                };
+                // Muster: Rauschen, Randwerte (0/255, 16/235/240), glatt.
+                let kind = rng.next() % 4;
+                let mut px = |_: usize| -> u8 {
+                    let r = rng.next();
+                    match kind {
+                        0 => r as u8,
+                        1 => [0u8, 255, 16, 235, 240, 128, 1, 254][(r % 8) as usize],
+                        2 => ((r >> 8) % 3) as u8 * 127,
+                        _ => (r >> 20) as u8 / 4 + 100,
+                    }
+                };
+                let y: Vec<u8> = (0..width * height).map(&mut px).collect();
+                let u: Vec<u8> = (0..cw * ch).map(&mut px).collect();
+                let v: Vec<u8> = (0..cw * ch).map(&mut px).collect();
+                let y16: Vec<u16> = y.iter().map(|&b| u16::from(b)).collect();
+                let mut a = vec![7u8; width * height * 3];
+                let mut b = vec![9u8; width * height * 3];
+                conv.convert_planar(sub, width, height, &y, &u, &v, &mut a)
+                    .unwrap();
+                conv.convert_planar(sub, width, height, &y16, &u, &v, &mut b)
+                    .unwrap();
+                assert_eq!(
+                    a, b,
+                    "{matrix:?} full={full} {sub:?} {width}x{height} kind={kind}"
+                );
+            }
+        }
+    }
+
+    /// Alle 256 Luma-Werte mal alle 256 U und V (je Matrix und Bereich) in einem Bild je U-Wert.
+    #[test]
+    fn simd_matches_table_path_exhaustive() {
+        if !is_x86_feature_detected!("sse4.1") || !is_x86_feature_detected!("ssse3") {
+            return;
+        }
+        for matrix in [
+            ColorMatrix::Bt709,
+            ColorMatrix::Bt601,
+            ColorMatrix::Fcc,
+            ColorMatrix::Smpte240m,
+            ColorMatrix::Bt2020Nc,
+        ] {
+            for full in [false, true] {
+                let conv = YuvToRgb::new(matrix, full);
+                // Breite 32 (16 Paare): zwei Blöcke; Höhe 2 (eine Chroma-Zeile). Je Bild 16 feste Paare.
+                let (width, height) = (32usize, 2usize);
+                for uu in 0..256usize {
+                    for v0 in (0..256usize).step_by(16) {
+                        let u = vec![uu as u8; 16];
+                        let v: Vec<u8> = (0..16).map(|i| (v0 + i) as u8).collect();
+                        for l0 in (0..256usize).step_by(64) {
+                            let y: Vec<u8> = (0..64).map(|i| ((l0 + i * 5) & 255) as u8).collect();
+                            let y16: Vec<u16> = y.iter().map(|&b| u16::from(b)).collect();
+                            let mut a = vec![0u8; 192];
+                            let mut b = vec![1u8; 192];
+                            conv.convert_planar(
+                                Subsampling::Yuv420,
+                                width,
+                                height,
+                                &y,
+                                &u,
+                                &v,
+                                &mut a,
+                            )
+                            .unwrap();
+                            conv.convert_planar(
+                                Subsampling::Yuv420,
+                                width,
+                                height,
+                                &y16,
+                                &u,
+                                &v,
+                                &mut b,
+                            )
+                            .unwrap();
+                            assert_eq!(a, b, "{matrix:?} full={full} u={uu} v0={v0} l0={l0}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

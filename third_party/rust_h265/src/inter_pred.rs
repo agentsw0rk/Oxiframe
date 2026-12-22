@@ -346,7 +346,18 @@ fn filter_px<'a, P: Pixel, const N: usize>(
     // blocks (2, 4 or 6 wide).
     let chunks = w / 8;
     if P::BITS == 8 {
-        for c in 0..chunks {
+        // x86-64: ganze Gruppen zu 8 Ausgaben mit SSSE3 (`mc_x86.rs`, bitgleich), der Rest bleibt skalar.
+        #[allow(unused_mut)]
+        let mut done = 0;
+        #[cfg(target_arch = "x86_64")]
+        if core::mem::size_of::<P>() == 1 {
+            // SAFETY: `P` ist 8 Bit breit (`P::BITS == 8`, Größe 1), die Zeilen sind also `u8`-Zeilen.
+            let r8: [&[u8]; N] = std::array::from_fn(|k| unsafe {
+                std::slice::from_raw_parts(rows[k].as_ptr().cast::<u8>(), rows[k].len())
+            });
+            done = crate::mc_x86::filter_u8(out, &r8, f, shift);
+        }
+        for c in done / 8..chunks {
             let mut acc = [0i16; 8];
             for (k, row) in rows.iter().enumerate() {
                 let r: &[P; 8] = row[c * 8..c * 8 + 8].try_into().unwrap();
@@ -433,7 +444,11 @@ fn filter_v_i16<const N: usize>(
     // registers (no per-row array to initialise) and each tap is one
     // widening multiply-add across the chunk.
     let chunks = w / 8;
-    for c in 0..chunks {
+    #[cfg(target_arch = "x86_64")]
+    let done = crate::mc_x86::filter_i16(out, &rows, f, shift);
+    #[cfg(not(target_arch = "x86_64"))]
+    let done = 0usize;
+    for c in done / 8..chunks {
         let mut acc = [0i32; 8];
         for (k, row) in rows.iter().enumerate() {
             let coef = f[k] as i32;

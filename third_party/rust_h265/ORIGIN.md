@@ -61,3 +61,10 @@
 - Videokette (Stufe B): `tests/video_hevc.rs` im Wurzelcrate (Ende-zu-Ende gegen `oxiframe hash`, FATE-Vektoren über
   `OXIFRAME_HEVC_VECTORS`) und `crates/oxiframe-video/tests/hevc_fuzz.rs` (Verstümmelung, `HEVC_FUZZ=<n>`).
 - Aufruf in der Kette: nie `with_threads`, immer `with_limits` und `with_display_order`.
+
+## Performance Stufe 2 (oxiframe)
+
+6. Neue Datei `src/mc_x86.rs` (nur `x86_64`): SSSE3-/SSE2-Kerne für die Interpolationsfilter der Bewegungskompensation, bitgleich zu den
+   skalaren Schleifen in `inter_pred.rs` (Differenztest `mc_x86::selftest`, aufgerufen aus `crates/oxiframe-video/tests/hevc_mc_simd.rs`).
+   `src/inter_pred.rs`: `filter_px` (8 Bit) und `filter_v_i16` rufen die Kerne für ganze Gruppen zu 8 Ausgaben, der Rest bleibt skalar;
+   `src/lib.rs`: `mod mc_x86` und `mc_x86_selftest`. Ergebnis und Fehlerverhalten des Dekoders ändern sich nicht. Siehe `docs/plan-performance.md`, Abschnitt 13.

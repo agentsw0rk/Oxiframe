@@ -491,7 +491,7 @@ fn region<T: Copy>(
 
 /// Tabellenpfad für das ganze Bild `(w, h)`. Ist das Bild kleiner als der Dekoder-Rahmen `(fw, fh)`
 /// (Container-Beschnitt rechts/unten), wird der Ausschnitt oben links genommen.
-fn convert_table<L: Copy + Into<usize>>(
+fn convert_table<L: Copy + Into<usize> + 'static>(
     converter: &YuvToRgb,
     format: &StreamFormat,
     ((w, h), (fw, fh)): ((usize, usize), (usize, usize)),

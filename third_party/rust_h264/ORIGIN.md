@@ -15,3 +15,6 @@
   automatisch Workspace-Mitglied, `exclude` und ein eigenes `[workspace]` gehen nicht): `[lib] test = false`,
   `doctest = false` (die Tests brauchen `testdata/`, das im Crate fehlt) und `[lints.clippy] all = allow`, damit
   `cargo clippy --workspace -- -D warnings` nur eigenen Code beanstandet (auch fuer wasm32).
+- Performance Stufe 2 (oxiframe, nach dem Patch): native x86-64-Kerne nur in `src/simd/x86.rs` (SSE2: Entblockung,
+  Kantentransponierung, gewichtete Bi-Prädiktion `weighted_bi`/`weighted_bi_implicit`), bitgleich zu `src/simd/scalar.rs`
+  (Differenztests in `x86.rs`). WASM- und NEON-Dateien unverändert. Siehe `docs/plan-performance.md`, Abschnitte 12 und 13.
