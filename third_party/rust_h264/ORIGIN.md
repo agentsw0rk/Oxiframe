@@ -18,3 +18,6 @@
 - Performance Stufe 2 (oxiframe, nach dem Patch): native x86-64-Kerne nur in `src/simd/x86.rs` (SSE2: Entblockung,
   Kantentransponierung, gewichtete Bi-Prädiktion `weighted_bi`/`weighted_bi_implicit`), bitgleich zu `src/simd/scalar.rs`
   (Differenztests in `x86.rs`). WASM- und NEON-Dateien unverändert. Siehe `docs/plan-performance.md`, Abschnitte 12 und 13.
+- Performance Stufe 3 (oxiframe): `src/threading.rs`: `ThreadedDecoder<M = ()>` mit Etikett je Bild (`decode_nal_with_meta`, `flush_with_meta`), strenger Modus
+  (`set_strict`, `flush_strict`: jeder fehlgeschlagene Slice und jede Feldkodierung wird ein Fehler statt verdeckt) und `decode_nal`/`flush` für `M = ()` wie zuvor.
+  Genutzt von `oxiframe-video` (`H264Decoder::with_frame_threads`), nie in WASM. Siehe `docs/plan-performance.md`, Abschnitt 14.

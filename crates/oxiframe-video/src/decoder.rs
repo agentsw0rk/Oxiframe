@@ -6,6 +6,7 @@
 //! Implementierungen: [`H264Decoder`] (hier) und `mpeg2::Mpeg2Decoder`.
 
 use rust_h264::decoder::{ChromaFormat, Frame, OrderedDecoder};
+use rust_h264::threading::ThreadedDecoder;
 use std::collections::BTreeMap;
 
 use rust_h264::nal::{NalUnit, NalUnitType, parse_annex_b, parse_avcc, parse_avcc_config};
@@ -96,6 +97,9 @@ pub(crate) fn check_part(k: u32, parts: u32) -> Result<(), VideoError> {
 /// H.264 aus MP4/Matroska-Paketen (`avcC`, längenpräfixierte NAL-Einheiten).
 pub struct H264Decoder {
     decoder: OrderedDecoder<u32>,
+    /// Bildweise parallel dekodieren (streng, siehe [`H264Decoder::with_frame_threads`]); ersetzt dann `decoder` beim
+    /// Dekodieren. `decoder` bekommt weiter alle Parametersätze.
+    threaded: Option<ThreadedDecoder<u32>>,
     length_size: usize,
     /// Annex-B-Pakete (Startcodes; MPEG-TS) statt längenpräfixierter NAL-Einheiten.
     annexb: bool,
@@ -130,6 +134,7 @@ impl H264Decoder {
         }
         Ok(Self {
             decoder,
+            threaded: None,
             length_size: config.length_size,
             annexb: false,
             first_slice: true,
@@ -145,10 +150,33 @@ impl H264Decoder {
         })
     }
 
+    /// Dekodiert mehrere Bilder gleichzeitig (`rust_h264::threading::ThreadedDecoder`) mit `threads` Bildern in Arbeit.
+    /// Streng: jeder Fehler eines Bildes und jede Feldkodierung ist ein Fehler dieses Dekoders (nie Verdecken); der Aufrufer
+    /// wiederholt dann mit dem seriellen Dekoder, der die Fehlermeldung bestimmt. `avcc` sind die Parametersätze von [`H264Decoder::new`].
+    pub fn with_frame_threads(mut self, threads: usize, avcc: &[u8]) -> Result<Self, VideoError> {
+        if threads < 2 {
+            return Ok(self);
+        }
+        let mut threaded: ThreadedDecoder<u32> = ThreadedDecoder::new(threads);
+        threaded.set_strict(true);
+        if !avcc.is_empty() {
+            let config =
+                parse_avcc_config(avcc).map_err(|e| VideoError::Invalid(format!("avcC: {e}")))?;
+            for nal in config.sps_nals.iter().chain(&config.pps_nals) {
+                threaded
+                    .decode_nal_with_meta(nal, u32::MAX)
+                    .map_err(|e| VideoError::Decode(format!("Parametersatz: {e}")))?;
+            }
+        }
+        self.threaded = Some(threaded);
+        Ok(self)
+    }
+
     /// Dekoder für Annex-B-Pakete (eine Zugriffseinheit je Paket); die Parametersätze stehen im Strom.
     pub fn new_annexb() -> Self {
         Self {
             decoder: OrderedDecoder::new(),
+            threaded: None,
             length_size: 4,
             annexb: true,
             first_slice: true,
@@ -196,6 +224,10 @@ impl H264Decoder {
                 self.decoder
                     .decode_nal_with_meta(nal, u32::MAX)
                     .map_err(|e| VideoError::Decode(format!("Parametersatz: {e}")))?;
+                if let Some(t) = self.threaded.as_mut() {
+                    t.decode_nal_with_meta(nal, u32::MAX)
+                        .map_err(|e| VideoError::Decode(format!("Parametersatz: {e}")))?;
+                }
                 if sps.is_none() && nal.nal_unit_type == NalUnitType::Sps {
                     sps = Some(nal.rbsp.to_vec());
                 }
@@ -679,6 +711,16 @@ impl PacketDecoder for H264Decoder {
             {
                 return Err(VideoError::unsupported("svc_mvc", &format!("NAL {t}")));
             }
+            if let Some(t) = self.threaded.as_mut() {
+                let frames = t
+                    .decode_nal_with_meta(nal, index)
+                    .map_err(|e| VideoError::Decode(format!("Paket {index}: {e}")))?;
+                for (f, m) in frames {
+                    let m = m.ok_or_else(|| VideoError::Decode("Bild ohne Etikett".into()))?;
+                    out.push((to_decoded(f), m));
+                }
+                continue;
+            }
             let frames = self
                 .decoder
                 .decode_nal_with_meta(nal, index)
@@ -805,6 +847,16 @@ impl PacketDecoder for H264Decoder {
     }
 
     fn flush(&mut self, out: &mut Output) -> Result<(), VideoError> {
+        if let Some(t) = self.threaded.as_mut() {
+            let frames = t
+                .flush_strict()
+                .map_err(|e| VideoError::Decode(format!("Ende: {e}")))?;
+            for (f, m) in frames {
+                let m = m.ok_or_else(|| VideoError::Decode("Bild ohne Etikett".into()))?;
+                out.push((to_decoded(f), m));
+            }
+            return Ok(());
+        }
         out.extend(
             self.decoder
                 .flush_with_meta()

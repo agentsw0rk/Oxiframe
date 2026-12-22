@@ -756,7 +756,42 @@ fn hash_track_inner(
     track: &Track,
     options: &Options,
     scale: Option<(u32, u32)>,
+    sink: Option<&mut FrameSink<'_>>,
+) -> Result<Report, VideoError> {
+    hash_track_run(src, track, options, scale, sink, 1)
+}
+
+/// Wie [`hash_track_scaled`], dekodiert H.264 aber mit `frame_threads` Bildern gleichzeitig (`rust_h264::threading`,
+/// ab 2; sonst wie [`hash_track_scaled`]). Das Ergebnis ist byte-gleich zum seriellen Lauf und auch die Fehler sind es: der
+/// parallele Dekoder arbeitet streng (er verdeckt nichts) und jeder Fehler, jede Feldkodierung und jede Panik der
+/// parallelen Dekodierung wiederholt den ganzen Lauf mit dem seriellen Dekoder, dessen Ergebnis oder Fehler gilt. Andere
+/// Codecs laufen seriell. Nicht für WASM gedacht (braucht `std::thread`).
+pub fn hash_track_scaled_threads(
+    src: &dyn ByteSource,
+    track: &Track,
+    options: &Options,
+    scale: Option<(u32, u32)>,
+    frame_threads: usize,
+) -> Result<Report, VideoError> {
+    let h264 = matches!(track.codec, Codec::H264 | Codec::H264AnnexB);
+    if frame_threads >= 2 && h264 {
+        let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            hash_track_run(src, track, options, scale, None, frame_threads)
+        }));
+        if let Ok(Ok(report)) = tried {
+            return Ok(report);
+        }
+    }
+    hash_track_run(src, track, options, scale, None, 1).map_err(index_error)
+}
+
+fn hash_track_run(
+    src: &dyn ByteSource,
+    track: &Track,
+    options: &Options,
+    scale: Option<(u32, u32)>,
     mut sink: Option<&mut FrameSink<'_>>,
+    frame_threads: usize,
 ) -> Result<Report, VideoError> {
     // MPEG-PS/TS: die Pakete liegen im Elementarstrom, nicht in der Datei.
     let mapped;
@@ -780,14 +815,18 @@ fn hash_track_inner(
         Codec::H264 | Codec::H264AnnexB => {
             // Annex-B (MPEG-TS): keine `avcC`, die Parametersätze stehen im Strom.
             let (config, mut decoder) = if track.codec == Codec::H264AnnexB {
-                (None, H264Decoder::new_annexb())
+                (
+                    None,
+                    H264Decoder::new_annexb().with_frame_threads(frame_threads, &[])?,
+                )
             } else {
                 (
                     Some(
                         parse_avcc_config(&track.avcc)
                             .map_err(|e| VideoError::Invalid(format!("avcC: {e}")))?,
                     ),
-                    H264Decoder::new(&track.avcc, &track.packet_prefix)?,
+                    H264Decoder::new(&track.avcc, &track.packet_prefix)?
+                        .with_frame_threads(frame_threads, &track.avcc)?,
                 )
             };
             let first = track
@@ -911,6 +950,14 @@ fn hash_track_inner(
     let (warmup, start, end) = match options.part {
         None => (0, 0, samples.len()),
         Some((k, parts)) => decoder.part_range(src, samples, k, parts)?,
+    };
+    // Ein leerer Teil (`start >= end`) gibt kein Bild aus; sein Vorlauf wäre reine Verschwendung (bei HEVC ein
+    // ganzes GOP ab dem vorigen IRAP). Die Pakete des Vorlaufs gehören zu den Bereichen anderer Teile und werden
+    // dort dekodiert, Fehler treten also weiterhin auf.
+    let run_from = if options.part.is_some() && start >= end {
+        start
+    } else {
+        warmup
     };
     let rank_based = options.mode == Mode::SkipNonRef || options.part.is_some();
     if rank_based {
@@ -1112,7 +1159,7 @@ fn hash_track_inner(
 
     let selected = |i: usize| rank[i] != u32::MAX && (rank[i] as u64).is_multiple_of(every);
     let mut produced: Output = Vec::new();
-    for (i, sample) in samples.iter().enumerate().take(end).skip(warmup) {
+    for (i, sample) in samples.iter().enumerate().take(end).skip(run_from) {
         // Überspringen darf der Dekoder nur, was nicht gewählt ist (und Vorlaufbilder), und nur
         // Nicht-Referenzbilder (das entscheidet er selbst).
         let may_skip = i < start || (options.mode == Mode::SkipNonRef && !selected(i));

@@ -103,7 +103,17 @@ fn main() {
         let src = FileSource::open(std::path::Path::new(&path))?;
         match &index {
             Some(index) => hash_video_indexed_scaled(&src, index, &options, scale),
-            None => hash_video_scaled(&src, &options, scale),
+            None => match std::env::var("OXIFRAME_VIDEO_FRAME_THREADS")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                // Messung: Bild-Threads in H.264 (siehe `hash_track_scaled_threads`).
+                Some(n) => {
+                    let track = oxiframe_video::demux::open(&src)?;
+                    oxiframe_video::hash_track_scaled_threads(&src, &track, &options, scale, n)
+                }
+                None => hash_video_scaled(&src, &options, scale),
+            },
         }
     })
     .unwrap_or_else(|_| Err(oxiframe_video::VideoError::Decode("panic".into())));

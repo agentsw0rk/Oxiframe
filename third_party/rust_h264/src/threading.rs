@@ -55,9 +55,10 @@ use crate::sps::Sps;
 type WorkerResult = Result<PictureState, DecodeError>;
 
 /// Picture currently accumulating slices on the coordinator.
-struct OpenPicture {
+struct OpenPicture<M> {
     seq: u64,
     slices: Vec<SlicePlan>,
+    meta: Option<M>,
 }
 
 /// H.264 decoder that decodes several pictures concurrently and emits
@@ -81,13 +82,20 @@ struct OpenPicture {
 ///     println!("POC {}", frame.pic_order_cnt);
 /// }
 /// ```
-pub struct ThreadedDecoder {
+pub struct ThreadedDecoder<M = ()> {
     threads: usize,
     sps_table: BTreeMap<u32, Arc<Sps>>,
     pps_table: BTreeMap<u32, Arc<Pps>>,
     /// DPB of pictures that may still be decoding on workers.
     dpb: Dpb,
-    open: Option<OpenPicture>,
+    open: Option<OpenPicture<M>>,
+    /// Metadata of dispatched pictures, by coded sequence number.
+    metas: HashMap<u64, M>,
+    /// Metadata of the picture that started the pending field pair.
+    pending_meta: Option<M>,
+    /// Strict mode: any failed slice fails its picture (and `flush_strict`)
+    /// instead of being concealed.
+    strict: bool,
     next_seq: u64,
     /// Next picture (in coded order) to hand to the output stage.
     commit_next: u64,
@@ -104,12 +112,12 @@ pub struct ThreadedDecoder {
     last_commit_output: bool,
     first_error: Option<DecodeError>,
     // Display-order reorder buffer with OrderedDecoder semantics.
-    buffer: Vec<(u32, Frame)>,
+    buffer: Vec<(u32, Frame, Option<M>)>,
     gop_id: u32,
     max_depth: usize,
 }
 
-impl ThreadedDecoder {
+impl<M> ThreadedDecoder<M> {
     /// Create a decoder that keeps up to `threads` pictures decoding
     /// concurrently (clamped to at least 1), with the default reorder depth.
     pub fn new(threads: usize) -> Self {
@@ -126,6 +134,9 @@ impl ThreadedDecoder {
             pps_table: BTreeMap::new(),
             dpb: Dpb::new(0),
             open: None,
+            metas: HashMap::new(),
+            pending_meta: None,
+            strict: false,
             next_seq: 0,
             commit_next: 0,
             gops: HashMap::new(),
@@ -164,7 +175,11 @@ impl ThreadedDecoder {
     ///
     /// Errors from slice headers are reported immediately; errors from
     /// macroblock decoding on a worker are reported on a later call.
-    pub fn decode_nal(&mut self, nal: &NalUnit) -> Result<Vec<Frame>, DecodeError> {
+    pub fn decode_nal_with_meta(
+        &mut self,
+        nal: &NalUnit,
+        meta: M,
+    ) -> Result<Vec<(Frame, Option<M>)>, DecodeError> {
         let mut out = Vec::new();
         match nal.nal_unit_type {
             NalUnitType::Sps | NalUnitType::Pps => {
@@ -191,12 +206,19 @@ impl ThreadedDecoder {
 
                 match prepare_slice(&self.sps_table, &self.pps_table, &mut self.dpb, nal) {
                     Ok(plan) => {
+                        // Field pairs would need metadata pairing; strict users fall back to the serial decoder.
+                        if self.strict && plan.header.field_pic_flag {
+                            return Err(DecodeError::Unsupported(
+                                "field pictures in strict threaded mode",
+                            ));
+                        }
                         if self.open.is_none() {
                             let seq = self.next_seq;
                             self.next_seq += 1;
                             self.open = Some(OpenPicture {
                                 seq,
                                 slices: Vec::new(),
+                                meta: Some(meta),
                             });
                         }
                         self.open.as_mut().unwrap().slices.push(plan);
@@ -225,7 +247,27 @@ impl ThreadedDecoder {
 
     /// Finish all in-flight pictures and return every remaining frame in
     /// display order. Call once after the last `decode_nal`.
-    pub fn flush(&mut self) -> Vec<Frame> {
+    pub fn flush_with_meta(&mut self) -> Vec<(Frame, Option<M>)> {
+        self.flush_inner().0
+    }
+
+    /// Strict mode: a picture with any failed slice becomes an error (reported by the
+    /// `decode_nal_with_meta` call that notices it or by `flush_strict`) instead of
+    /// being concealed. Use it when output must match a decoder that stops at the first error.
+    pub fn set_strict(&mut self, strict: bool) {
+        self.strict = strict;
+    }
+
+    /// Like `flush_with_meta`, but returns the first worker error instead of dropping it.
+    pub fn flush_strict(&mut self) -> Result<Vec<(Frame, Option<M>)>, DecodeError> {
+        let (out, error) = self.flush_inner();
+        match error {
+            Some(e) => Err(e),
+            None => Ok(out),
+        }
+    }
+
+    fn flush_inner(&mut self) -> (Vec<(Frame, Option<M>)>, Option<DecodeError>) {
         let closed = self.close_open_picture();
         let mut out = Vec::new();
         while let Some(handle) = self.inflight.pop_front() {
@@ -233,17 +275,18 @@ impl ThreadedDecoder {
             self.pump(&mut out);
         }
         self.pump(&mut out);
-        self.first_error = None;
+        let error = self.first_error.take();
         // Serial flush: finalize the last picture; if that produced no frame,
         // output a lone pending field as a half-height frame.
         if !closed || !self.last_commit_output {
             if let Some(field) = self.pending_field.take() {
-                self.buffer.push((self.gop_id, field));
+                let meta = self.pending_meta.take();
+                self.buffer.push((self.gop_id, field, meta));
             }
         }
-        self.buffer.sort_by_key(|(g, f)| (*g, f.pic_order_cnt));
-        out.extend(self.buffer.drain(..).map(|(_, f)| f));
-        out
+        self.buffer.sort_by_key(|(g, f, _)| (*g, f.pic_order_cnt));
+        out.extend(self.buffer.drain(..).map(|(_, f, m)| (f, m)));
+        (out, error)
     }
 
     /// Dispatch the open picture (if any) to a worker. Returns whether a
@@ -308,15 +351,21 @@ impl ThreadedDecoder {
             self.gop_id += 1;
         }
         self.gops.insert(open.seq, self.gop_id);
+        if let Some(meta) = open.meta {
+            self.metas.insert(open.seq, meta);
+        }
 
         let seq = open.seq;
         let slices = open.slices;
         let done_tx = self.done_tx.clone();
+        let strict = self.strict;
         let handle = std::thread::spawn(move || {
             // A panic drops the writer during unwinding, which completes the
             // picture with stand-in content so no reader waits forever.
-            let result = catch_unwind(AssertUnwindSafe(move || run_picture(slices, writer)))
-                .unwrap_or(Err(DecodeError::InvalidSyntax("decode worker panicked")));
+            let result = catch_unwind(AssertUnwindSafe(move || {
+                run_picture(slices, writer, strict)
+            }))
+            .unwrap_or(Err(DecodeError::InvalidSyntax("decode worker panicked")));
             let _ = done_tx.send((seq, result));
         });
         self.inflight.push_back(handle);
@@ -325,7 +374,7 @@ impl ThreadedDecoder {
 
     /// Collect finished pictures and hand them to the output stage in coded
     /// order, emitting display-ready frames into `out`.
-    fn pump(&mut self, out: &mut Vec<Frame>) {
+    fn pump(&mut self, out: &mut Vec<(Frame, Option<M>)>) {
         while let Ok((seq, res)) = self.done_rx.try_recv() {
             self.results.insert(seq, res);
         }
@@ -333,15 +382,23 @@ impl ThreadedDecoder {
 
         while let Some(res) = self.results.remove(&self.commit_next) {
             let gop = self.gops.remove(&self.commit_next).unwrap_or(self.gop_id);
+            let meta = self.metas.remove(&self.commit_next);
             self.commit_next += 1;
             match res {
-                Ok(ps) => match finish_output(ps, &mut self.pending_field) {
-                    Some(frame) => {
-                        self.last_commit_output = true;
-                        self.push_frame(gop, frame, out);
+                Ok(ps) => {
+                    // The frame carries the metadata of the picture that began it (first field of a pair).
+                    if self.pending_field.is_none() {
+                        self.pending_meta = meta;
                     }
-                    None => self.last_commit_output = false,
-                },
+                    match finish_output(ps, &mut self.pending_field) {
+                        Some(frame) => {
+                            self.last_commit_output = true;
+                            let meta = self.pending_meta.take();
+                            self.push_frame(gop, frame, meta, out);
+                        }
+                        None => self.last_commit_output = false,
+                    }
+                }
                 Err(e) => {
                     if self.first_error.is_none() {
                         self.first_error = Some(e);
@@ -368,10 +425,16 @@ impl ThreadedDecoder {
     /// coded order, so the first frame of a newer GOP proves every older GOP
     /// is complete: drain them as one POC-sorted batch (what OrderedDecoder
     /// does when the IDR NAL arrives), then push and bound the depth.
-    fn push_frame(&mut self, gop: u32, frame: Frame, out: &mut Vec<Frame>) {
-        if self.buffer.iter().any(|(g, _)| *g < gop) {
-            let mut completed: Vec<(u32, Frame)> = Vec::new();
-            let mut remaining: Vec<(u32, Frame)> = Vec::with_capacity(self.buffer.len());
+    fn push_frame(
+        &mut self,
+        gop: u32,
+        frame: Frame,
+        meta: Option<M>,
+        out: &mut Vec<(Frame, Option<M>)>,
+    ) {
+        if self.buffer.iter().any(|(g, _, _)| *g < gop) {
+            let mut completed: Vec<(u32, Frame, Option<M>)> = Vec::new();
+            let mut remaining: Vec<(u32, Frame, Option<M>)> = Vec::with_capacity(self.buffer.len());
             for entry in self.buffer.drain(..) {
                 if entry.0 < gop {
                     completed.push(entry);
@@ -379,25 +442,44 @@ impl ThreadedDecoder {
                     remaining.push(entry);
                 }
             }
-            completed.sort_by_key(|(g, f)| (*g, f.pic_order_cnt));
-            out.extend(completed.into_iter().map(|(_, f)| f));
+            completed.sort_by_key(|(g, f, _)| (*g, f.pic_order_cnt));
+            out.extend(completed.into_iter().map(|(_, f, m)| (f, m)));
             self.buffer = remaining;
         }
-        self.buffer.push((gop, frame));
+        self.buffer.push((gop, frame, meta));
         while self.buffer.len() > self.max_depth {
             let idx = self
                 .buffer
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, (g, f))| (*g, f.pic_order_cnt))
+                .min_by_key(|(_, (g, f, _))| (*g, f.pic_order_cnt))
                 .map(|(i, _)| i)
                 .unwrap();
-            out.push(self.buffer.remove(idx).1);
+            let (_, f, m) = self.buffer.remove(idx);
+            out.push((f, m));
         }
     }
 }
 
-impl Drop for ThreadedDecoder {
+impl ThreadedDecoder<()> {
+    /// Feed one NAL unit and return any frames that have become ready, in
+    /// display order (no metadata).
+    pub fn decode_nal(&mut self, nal: &NalUnit) -> Result<Vec<Frame>, DecodeError> {
+        Ok(self
+            .decode_nal_with_meta(nal, ())?
+            .into_iter()
+            .map(|(f, _)| f)
+            .collect())
+    }
+
+    /// Finish all in-flight pictures and return every remaining frame in
+    /// display order.
+    pub fn flush(&mut self) -> Vec<Frame> {
+        self.flush_with_meta().into_iter().map(|(f, _)| f).collect()
+    }
+}
+
+impl<M> Drop for ThreadedDecoder<M> {
     fn drop(&mut self) {
         // Workers only wait on each other, never on the coordinator, so they
         // all finish on their own.
@@ -419,7 +501,7 @@ fn first_mb_index(plan: &SlicePlan) -> usize {
 
 /// Worker side: decode every slice of one picture, deblocking and publishing
 /// rows as they become final, then complete the shared picture.
-fn run_picture(slices: Vec<SlicePlan>, writer: PictureWriter) -> WorkerResult {
+fn run_picture(slices: Vec<SlicePlan>, writer: PictureWriter, strict: bool) -> WorkerResult {
     let starts: Vec<usize> = slices.iter().map(first_mb_index).collect();
     let mut sync = RowSync {
         writer,
@@ -445,6 +527,13 @@ fn run_picture(slices: Vec<SlicePlan>, writer: PictureWriter) -> WorkerResult {
                     first_error = Some(e);
                 }
             }
+        }
+    }
+    // Strict mode: one failed slice fails the picture (dropping `sync` completes
+    // it as a stand-in so readers do not wait).
+    if strict {
+        if let Some(e) = first_error {
+            return Err(e);
         }
     }
     // With no decoded state, dropping `sync` completes the picture as a
