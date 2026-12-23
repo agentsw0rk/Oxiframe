@@ -1,6 +1,6 @@
 # Plan: X-CLIP als zweiter Filter hinter der SigLIP-Suche (Kaskade gegen `samefilm`)
 
-Stand 2026-12-22. **Nur ein Plan:** kein Code, keine Messung, nichts am Hauptprogramm geändert. Grundlage sind die Studie
+Stand 2026-12-23. Der Plan (2026-12-22) enthielt keinen Code und keine Messung; **Stufe 0 ist ausgeführt, Ergebnis und Entscheidung in Abschnitt 13: Plan beenden.** Nichts am Hauptprogramm geändert. Grundlage sind die Studie
 [plan-video-embeddings.md](plan-video-embeddings.md) (Abschnitt 8 und Abschnitt 10, Stufen A bis D und „Stufe D, Nachmessung“),
 [kalibrierung.md](kalibrierung.md) (Abschnitte 3 und 12), [technik.md](technik.md) (Abschnitte 6, 8 und 12) und
 [anwenden.md](anwenden.md) sowie die Rohdaten der Stufe D außerhalb des Repos unter `/work/xclip-stufe-d/`.
@@ -24,6 +24,7 @@ des Plans.
 10. [Datenschutz und Privates](#10-datenschutz-und-privates)
 11. [Offene Fragen an den Nutzer](#11-offene-fragen-an-den-nutzer)
 12. [Was gelesen und was nur angenommen ist](#12-was-gelesen-und-was-nur-angenommen-ist)
+13. [Stufe 0: Ergebnis](#13-stufe-0-ergebnis)
 
 ## 1. Ausgangslage
 
@@ -209,6 +210,8 @@ auf SigLIP allein [Festlegung]; sonst sähe der Nutzer ungefilterte Treffer, ohn
 
 ## 4. Stufe 0: Offline-Auswertung auf vorhandenen Vektoren
 
+**Ausgeführt am 2026-12-23, Ergebnis in [Abschnitt 13](#13-stufe-0-ergebnis).**
+
 Ziel: Für wenige Stunden Arbeit klären, ob H-A auf den vorhandenen Daten trägt. **Keine neue Modellrechnung.**
 
 ### 4.1 Daten
@@ -314,6 +317,7 @@ Nur wenn Stufe 0 trägt. Ziel: die Kaskade mit echten Indexdateien und echter An
   Entscheidung; Beispielprogramm für Aufbau und Anfrage). `oxiframe` bleibt dort Entwicklungsabhängigkeit, solange der Prototyp ein Beispiel
   ist; wird er Bibliothek, wird es eine normale Abhängigkeit (Pfad, schon im Lockfile [geschätzt]; Prüfung: `git diff --exit-code Cargo.lock`).
 - **Hauptprogramm, `OXIEMB01`, CLI und Standardverhalten unverändert.**
+- **WASM-Randbedingung (eigener Satz):** Der Prototyp darf den WASM-Pfad nicht verändern: Die Kaskade ist ausschließlich eine optionale, native Zusatzfunktion, `oxiframe-core`, `oxiframe-wasm` und `oxiframe-video-wasm` bekommen weder Code noch Abhängigkeiten, und alles bleibt im Crate `oxiframe-xclip` (nicht in `default-members`, X-CLIP und SigLIP laufen nicht in WASM). Prüfung: Clippy für `wasm32-unknown-unknown` (`oxiframe-wasm`, `oxiframe-video-wasm`) ohne Warnungen, WASM-Tests unverändert grün, `git diff` ohne Änderung unter `crates/oxiframe-core`, `crates/oxiframe-wasm`, `crates/oxiframe-video-wasm`.
 - **Zweiter Index:** X-CLIP-Segmentindex neben dem SigLIP-Index, gleiche Videonamen und Reihenfolge, je Video Abtastabstand H = 4 s, Sekunden =
   Segmentanfang, int8. Segmentlänge L in einer Begleitdatei (z. B. `<index>.xclip.json` mit L, H, Modell-Summe) [Festlegung, offen ob
   Begleitdatei oder Namenskonvention].
@@ -377,6 +381,7 @@ Die Stichprobe der Stufen D und 0 (12 Fenster, 3 Filme, zwei animiert) trägt ke
 - **WASM:** Modellrechnung von X-CLIP in WASM ist wie bei SigLIP nicht vorgesehen (Gewichte weit über 64 MiB je Instanz,
   [offen.md](offen.md) Abschnitt 3, Einschätzung). Die Entscheidungsregel selbst ist reine Arithmetik über fertige Vektoren; ob sie in den
   WASM-Kern soll, ist nicht Teil dieses Plans.
+- **WASM-Randbedingung (eigener Satz):** Das Gesamtprojekt soll als WASM-Programm lauffähig bleiben; die Kaskade ist deshalb ausschließlich eine optionale, native Zusatzfunktion mit Feature- und Crate-Trennung im Crate `oxiframe-xclip` (nicht Standard-Mitglied des Workspace), und weder Auswertungs- noch Prototypcode noch neue Abhängigkeiten dürfen den WASM-Kern (`oxiframe-core`, `oxiframe-wasm`, `oxiframe-video-wasm`) berühren.
 - **Rechenzeit:** Aufbau +46 % Modellzeit [gemessen], dazu ggf. Dekodieren; Anfrage +1,16 CPU-s je Segment [gemessen].
 - **Determinismus über CPUs:** für SigLIP und X-CLIP nicht geprüft ([plan-video-embeddings.md](plan-video-embeddings.md) Abschnitt 7); eine
   Kaskade mit harter Schwelle kann an der Schwelle kippen, wenn die letzten Bits abweichen.
@@ -390,7 +395,7 @@ Die Stichprobe der Stufen D und 0 (12 Fenster, 3 Filme, zwei animiert) trägt ke
 
 | Stufe | Inhalt | Aufwand [geschätzt] | Rechenzeit [geschätzt] | Abbruch |
 |---|---|---|---|---|
-| 0 | Offline-Auswertung auf `vec/` | 1,5 bis 3 Tage (Lesen, Reproduktion, Kaskade, LOFO, Bootstrap, Bericht) | Minuten (nur Skalarprodukte) | Abschnitt 4.6 |
+| 0 | Offline-Auswertung auf `vec/` (ausgeführt 2026-12-23, Abschnitt 13) | 1,5 bis 3 Tage (Lesen, Reproduktion, Kaskade, LOFO, Bootstrap, Bericht) | Minuten (nur Skalarprodukte) | Abschnitt 4.6 |
 | 1 | Prototyp mit zweitem Index, Kosten | 3 bis 5 Tage | Aufbau der 3 Filme: Modell rund 0,29 CPU-s je s bei 2256 s Film, also rund 11 CPU-Minuten, dazu Dekodieren (in Stufe D mehrere Minuten je Film) | Abschnitt 5.3 |
 | 2 | Neues Material, Entscheidung, ggf. Integration | 3 bis 6 Tage plus Korpus; Integration weitere 2 bis 4 Tage | abhängig vom Material, grob 1,3 CPU-s je s Film (Abschnitt 6.1) | Abschnitt 6.2 |
 
@@ -438,9 +443,165 @@ Filmdauern für die Rechnung [gelesen, `vec/*.txt`]: letzter Frame bei 634,5 s, 
   `eval/kurz.md`, `nachmessung/eval/kurz.md`, `nachmessung/eval/vergleich.md`; `manifest.tsv` und `holdouts.tsv` des Korpus;
   `scripts/make-corpus.sh` (Hilfetext, Hold-out-Teil).
 - **Gezählt:** Dateien in `vec/` (205 `sig`, 205 `xcl`, 40 `fail`), 138 Zeilen in `nachmessung/subset.txt`, Länge der `samefilm`-Clips (20 s).
-- **Nur angenommen** (in Stufe 0 bzw. 1 zu prüfen): gleiche Frames für SigLIP und X-CLIP bei (8, 4); dass die Kaskade mit niedrigerer X-CLIP-Schwelle
-  Recall zurückholt; die Überdeckung der `samefilm`-Paare beider Modelle; Kosten der Anfrage; Unveränderlichkeit von `Cargo.lock` bei einer
+- **Nur angenommen** (Stand vor Stufe 0; in Stufe 0 geprüft: gleiche Zeiten für SigLIP und X-CLIP bei (8, 4) belegt, Abschnitt 13.1; Recall bei der nach Regel 3.5 gewählten X-CLIP-Schwelle: in den Falten `big_buck_bunny` und `sintel` ohne Verlust, in `tears_of_steel` 7 Positive verloren, 13.4; die Überdeckung der `samefilm`-Paare beider Modelle wurde nicht einzeln ausgezählt): Kosten der Anfrage; Unveränderlichkeit von `Cargo.lock` bei einer
   Pfadabhängigkeit; alle Aufwände.
 - `eval/vergleich.md` der Stufe D wurde nicht gelesen und `nachmessung/eval/vergleich.md` nur bis zu den Betriebspunkten; die Zahlen daraus stammen aus der Studie und aus `summary.md`.
 
-**Stufe 0 noch nicht begonnen.**
+## 13. Stufe 0: Ergebnis
+
+**Entscheidung nach Abschnitt 4.6 [gemessen, 2026-12-23]: Plan beenden (nichts weiter bauen).** Die Hauptvariante (G1, A1, tau = H/2, X = Maximum) erfüllt
+die Abbruchkriterien 2, 3 und 5; Kriterium 4 ist erfüllt (nicht ausgelöst), Kriterium 1 entfällt (Reproduktion bestanden). Die Aussage lautet: **auf diesen
+Daten schlägt die Kaskade den besten SigLIP-Betriebspunkt ohne X-CLIP nicht; für den `samefilm`-Befund ist die Stellschraube die Kalibrierung von SigLIP
+(größeres `min_share`, [kalibrierung.md](kalibrierung.md) Abschnitt 5), nicht ein zweites Modell.** Das heißt ausdrücklich nicht, dass SigLIP mit größerem `min_share`
+ein guter Betriebspunkt wäre: R verliert außerhalb der Falte Recall (0,925, Tabelle 2), und die Stichprobe ist klein (Grenzen unten). Stufe 1 und 2 werden nicht begonnen.
+
+**Randbedingung WASM** (gilt für alle Stufen): Die Kaskade ist ausschließlich eine optionale, native Zusatzfunktion; X-CLIP (candle) und SigLIP laufen nicht in WASM, und
+das Gesamtprojekt bleibt als WASM-Programm lauffähig. Die Auswertung der Stufe 0 liegt deshalb allein im Versuchscrate `oxiframe-xclip` (nicht in `default-members`) als
+Beispiel `crates/oxiframe-xclip/examples/kaskade.rs`, Rust only, und berührt `oxiframe-core`, `oxiframe-wasm`, `oxiframe-video-wasm`, `src/eval.rs`, `OXIEMB01`, `Cargo.lock`
+und `testdata` nicht; neue Abhängigkeiten gibt es nicht.
+
+### 13.1 Ausführung und Reproduktion
+
+- **Befehl [gemessen, 2026-12-23]:** `CARGO_TARGET_DIR=/work/ahornblatt-target cargo build --release -p oxiframe-xclip --example kaskade`, dann
+  `kaskade /work/oxiframe/testdata/corpus /work/xclip-stufe-d/vec /work/oxiframe/testdata/corpus/films-all-aus.idx /work/xclip-stufe-d/kaskade /work/xclip-stufe-d/nachmessung/subset.txt`.
+  Laufzeit rund 13 s (2 Threads, Maschine unter fremder Last, Lastmittel 4 bis 6); der Rohbericht liegt in `/work/xclip-stufe-d/kaskade/bericht.md`. Je zwei Läufe
+  mit demselben Stand (vor und nach dem Aufräumen des Codes für Clippy) geben bis auf die Zeile „Datum“ bitgleichen Text; das Aufräumen änderte keine Zahl.
+- **Reproduktionsprüfung (Tabelle 1): bestanden.** Alle 31 Einzelwerte (SigLIP und X-CLIP (8, 4), 202 und 138 Clips: Ziel A, `samefilm` bei Ziel A, Schwelle und `samefilm`
+  beim Recall-0,96-Punkt, Clip-Recall bei Ziel A, TPR `crop20`, TPR und FPR cross auf Frame-/Segmentebene) stimmen auf drei Stellen mit den veröffentlichten Werten überein
+  (u. a. SigLIP 0,870 / 0,250 / 0,910 / 0,176; X-CLIP 0,875 / 0,083 / 0,880 / 0,056; 138er-Menge SigLIP 0,895 / 0,241, X-CLIP 0,885 / 0,056).
+- **Framezeiten (Abschnitt 4.2) [gemessen]:** Bei allen 1192 X-CLIP-Segmenten (8, 4) liegen alle 8 Framezeiten genau (Abstand 0 s) auf Zeiten der SigLIP-Frames
+  desselben Videos. Die Annahme „ein Dekodiervorgang reicht“ ist für das 1-s-Raster damit belegt (nur Zeitgleichheit; dass die Bilder byteweise gleich sind, folgt aus
+  `Sampling::downsample`, wurde aber nicht verglichen).
+- **Festlegungen bei der Ausführung.** Der Plan ließ Folgendes offen; es wurde im Code festgelegt, bevor eine Kaskadenzahl gesehen wurde (nur die Einzelreihen der
+  Reproduktion waren bekannt). Hauptstufe der Kaskade: SigLIP bei Ziel A (Frame-Ebene, in jeder Trainingsmenge neu gewählt) und `min_share` 0,1; `x_threshold` nach der
+  Regel aus 3.5. Das Raster der SigLIP-Schwelle für R, die Punkte `sig_op96` und die Kaskade beginnt bei 0,800 (wie `EMB_MIN_THR`); Ziel A selbst nutzt das volle Raster.
+  R: unter den Punkten mit Trainingsrecall >= 0,96 die kleinste Zahl `samefilm`-Paare, bei Gleichstand höherer Recall, dann größere Schwelle, dann größeres `min_share`.
+  Fremdpaare der Rangnormierung: alle Negativpaare der Trainingsfalten, die SigLIP als Treffer vorschlägt und für die X vorliegt. Logistische Regel: Merkmale S und X
+  standardisiert, L2-Strafe 1,0, 25 IRLS-Schritte; Grenze der Kombinationen im Raster 0,005 nach derselben Regel wie `x_threshold`. „Mehr Falten in dieselbe Richtung“ heißt:
+  strikt weniger `samefilm`-Paare als R. Synthetische Clips (6) gehen nicht in die Anpassung ein, zählen aber in jeder Falte als Negative (18 Paare je Falte; die Nenner der
+  FPR cross außerhalb der Falte sind deshalb 374 statt 338). Der Ein-Fenster-weg-Test rechnet nur die Zählungen neu (feste Schwellen), er passt nicht neu an. Die
+  int8-Gegenprobe quantisiert den Index (Filmvektoren) beider Modelle, die Anfragevektoren bleiben f32.
+- **Nach dem ersten Lauf ergänzt, erkundend (ohne Einfluss auf die Entscheidung):** die Variante G1fb (Rückfall auf den Mehrheitsversatz, wenn kein Segment im Abschnitt liegt) und
+  die Prüfung der Bedingungen 2 bis 5 für G0 und G1fb; dazu Aufräumen des Codes (Clippy) und ein Tabellenformatfehler. Hauptvariante, Regeln und Schwellen blieben unverändert
+  (Zahlen der drei Läufe gleich).
+
+### 13.2 Tabelle 2: Hauptergebnis außerhalb der Falte (LOFO, 202 Clips, [gemessen])
+
+Je Falte (Testfilm in der Reihenfolge `big_buck_bunny`, `sintel`, `tears_of_steel`) wurden Schwellen nur auf den Clips der beiden anderen Filme gewählt; die Spalten zeigen
+die zusammengezählten Testergebnisse. „Mit Segment“ sind die 114 Positiven mit mindestens einem verwertbaren X-CLIP-Segment (46 Positive haben keins: 40 zu kurz, 6 ohne Qualität). `crop20` und alle Zählungen sind Treffer von 16 Clips; `samefilm` zählt Paare von 108; Fenster von 12.
+
+| Verfahren | SigLIP-Schwelle / `min_share` je Falte | `x_threshold` je Falte | Recall alle (160) | Recall mit Segment (114) | `crop20` | `samefilm` | Fenster | FPR cross Clip [Wilson] | Enthaltungen |
+|---|---|---|---|---|---|---|---|---|---|
+| SigLIP allein, Ziel A, 0,1 | 0,895; 0,875; 0,875 / 0,1 | | 0,988 (158) | 0,982 | 16 | 0,250 (27) | 9 | 0 von 374 [0; 0,010] | |
+| SigLIP allein, Recall >= 0,96, 0,1 (`sig_op96`) | 0,910; 0,910; 0,935 / 0,1 | | 0,931 (149) | 0,930 | 16 | 0,176 (19) | 7 | 0 von 374 | |
+| **SigLIP allein, bester Punkt (Referenz R)** | 0,890; 0,890; 0,920 / 0,3 | | 0,925 (148) | 0,921 | 16 | 0,111 (12) | 4 | 0 von 374 | |
+| X-CLIP (8, 4) allein, Ziel A, 0,1 | | 0,865; 0,875; 0,875 | 0,694 (111) | 0,974 | 11 | 0,083 (9) | 3 | 3 von 374 [0,003; 0,023] | |
+| Kaskade G0 (ohne Ortung), A1 | wie Ziel A | 0,855; 0,855; 0,900 | 0,944 (151) | 0,921 | 14 | 0,083 (9) | 3 | 0 von 374 | 46 |
+| **Kaskade G1, A1, tau = H/2 (Hauptvariante)** | wie Ziel A | 0,850; 0,855; 0,900 | **0,944 (151)** | 0,921 | 14 | **0,176 (19)** | 8 | 0 von 374 | 59 |
+| Kaskade G1, tau = H | wie Ziel A | 0,850; 0,855; 0,900 | 0,944 | 0,921 | 14 | 0,185 (20) | 8 | 0 von 374 | 59 |
+| Kaskade G1, Median statt Maximum | wie Ziel A | 0,835; 0,835; 0,835 | 0,975 (156) | 0,965 | 16 | 0,176 (19) | 8 | 0 von 374 | 59 |
+| Kaskade G1, A2 (Enthaltung verwerfen) | wie Ziel A | wie G1 | 0,650 | 0,912 | 10 | 0,065 (7) | 3 | 0 von 374 | 59 |
+| Kaskade G1, A3 (Enthaltung nur bei Anteil >= 0,3) | wie Ziel A | wie G1 | 0,944 | 0,921 | 14 | 0,130 (14) | 6 | 0 von 374 | 59 |
+| Kombination Minimum der Rangwerte | wie Ziel A | Grenzen 0,885; 0,140; 0,355 | 0,981 (157) | 0,974 | 16 | 0,213 (23) | 8 | 0 von 374 | 59 |
+| Kombination Produkt S mal X | wie Ziel A | Grenzen 0,335; 0,490; 0,485 | 0,969 (155) | 0,956 | 16 | 0,194 (21) | 8 | 0 von 374 | 59 |
+| Kombination logistisch | wie Ziel A | Grenzen 0,750; 0,550; 0,650 | 0,950 (152) | 0,930 | 14 | 0,194 (21) | 8 | 0 von 374 | 59 |
+| erkundend: G1 mit Rückfall auf Mehrheitsversatz (G1fb) | wie Ziel A | wie G1 | 0,944 | 0,921 | 14 | 0,074 (8) | 4 | 0 von 374 | 47 |
+| erkundend: G1 auf dem Punkt `sig_op96` | 0,910; 0,910; 0,935 / 0,1 | 0,850; 0,850; 0,900 | 0,906 (145) | 0,895 | 15 | 0,111 (12) | 4 | 0 von 374 | 56 |
+| erkundend: G1 auf dem Punkt R | wie R | 0,850; 0,850; 0,815 | 0,925 (148) | 0,921 | 16 | 0,111 (12) | 4 | 0 von 374 | 49 |
+| erkundend: G1, `min_share` 0,05 / 0,2 / 0,3 / 0,5 | Ziel A | wie G1 | 0,944 / 0,944 / 0,938 / 0,938 | | 14 | 0,176 (19) / 0,139 (15) / 0,130 (14) / 0,083 (9) | 8 / 7 / 6 / 4 | je 0 von 374 | |
+
+Dieselben Verfahren mit Anpassung auf allen Daten (Überanpassung, nicht als Ergebnis zu lesen): SigLIP Ziel A 0,870 / 0,1: Recall 0,994, `samefilm` 0,250 (27); `sig_op96`
+0,910: 0,969, 0,176 (19); R 0,905 / 0,3: 0,963, 0,102 (11); G0: 0,988, 0,083 (9); **G1: 0,988, 0,204 (22)**; G1fb: 0,988, 0,083 (9); Kombination logistisch 0,988, 0,194 (21). Der Recall der Kaskade fällt von 158 auf 151 Positive; die 7 Verluste gegen SigLIP entstehen ganz in der Falte `tears_of_steel`.
+
+### 13.3 Bedingungen aus 4.6 und den Hypothesen (Hauptvariante, außerhalb der Falte, [gemessen])
+
+| Punkt | Prüfgröße | Wert | Ergebnis |
+|---|---|---|---|
+| 1 | Reproduktionsprüfung | bestanden (Tabelle 1) | nicht ausgelöst |
+| 2 | `samefilm` bei Recall >= 0,96 höchstens die Hälfte von R | G1 19 Paare (Recall 0,944), R 12 Paare (Recall 0,925), Hälfte von R = 6; gegen `sig_op96` 19, gegen SigLIP bei Ziel A 27 | **ausgelöst** (nicht halbiert, und der Recall 0,96 wird außerhalb der Falte weder von G1 noch von R erreicht) |
+| 3 | Recall-Verlust gegen SigLIP bei gleicher Schwelle höchstens 0,02 | 7 von 160 = 0,044 (je Falte 0, 0, 7) | **ausgelöst** |
+| 4 | `crop20` verliert höchstens 2 von 16 | 2 (`crop10`: 1; `logo`: 2; `combo_b`: 2) | nicht ausgelöst (genau an der Grenze); H-C nicht im schädlichen Sinn bestätigt, aber knapp |
+| 5 | mindestens 2 von 3 Falten besser als R; Ein-Fenster-weg | Falten mit weniger Paaren als R: 0 von 3 (`big_buck_bunny` 10 gegen 9, `sintel` 4 gegen 3, `tears_of_steel` 5 gegen 0); Halbierung ohne ein Fenster in 0 von 12, ohne zwei Fenster in 0 von 66 Fällen erfüllt | **ausgelöst** |
+
+Hypothesen: **H-A nicht bestätigt** (Punkt 2 und 3). **H-A' nicht bestätigt, eher widerlegt:** G1 hat nicht mindestens 3 Paare weniger als G0 in 2 Falten, sondern in keiner
+(G0 6, 3, 0 gegen G1 10, 4, 5 Paare je Falte; gesamt 9 gegen 19) bei gleichem Recall 0,944. **H-B nicht bestätigt:** keine der drei Kombinationen hat in 2 von 3 Falten
+mindestens 3 Paare weniger als der Filter (gesamt 23, 21, 21 gegen 19 Paare). **H-C:** `crop20` verliert 2 von 16, nicht mehr als 2. **H-D:** der Recall der 40 Positiven ohne
+Segment ist 40 von 40, gleich SigLIP allein (folgt aus Regel A1); der `samefilm`-Teil ist auf diesem Korpus nicht prüfbar. Die Prüfung der Bedingungen 2 bis 5 für G0 und G1fb
+(erkundend) löst für beide ebenfalls aus: G0 9 Paare (nicht <= 6), 1 von 3 Falten besser als R, 7 verlorene Positive; G1fb 8 Paare, ebenso 1 von 3 Falten, 7 verlorene Positive.
+Auch eine andere Wahl der Variante rettet Stufe 0 also nicht.
+
+### 13.4 Weitere Tabellen [gemessen]
+
+**Tabelle 3, je Falte** (`samefilm` Paare von 36; Recall von 60, 40, 60 Positiven):
+
+| Testfilm | Verfahren | Recall alle | `crop20` | `samefilm` | Fenster (von 4) | verloren gegen SigLIP bei gleicher Schwelle |
+|---|---|---|---|---|---|---|
+| `big_buck_bunny` | SigLIP Ziel A / `sig_op96` / R | 58 / 58 / 58 | 6 / 6 / 6 | 12 / 10 / 9 | 4 / 4 / 3 | |
+| | G0 / **G1** | 58 / 58 | 6 / 6 | 6 / **10** | 2 / 4 | 0 / 0 |
+| `sintel` | SigLIP Ziel A / `sig_op96` / R | 40 / 39 / 39 | 4 / 4 / 4 | 9 / 6 / 3 | 3 / 2 / 1 | |
+| | G0 / **G1** | 40 / 40 | 4 / 4 | 3 / **4** | 1 / 2 | 0 / 0 |
+| `tears_of_steel` | SigLIP Ziel A / `sig_op96` / R | 60 / 52 / 51 | 6 / 6 / 6 | 6 / 3 / 0 | 2 / 1 / 0 | |
+| | G0 / **G1** | 53 / 53 | 4 / 4 | 0 / **5** | 0 / 2 | 7 / 7 |
+
+Die Falte `tears_of_steel` zeigt die Übertragbarkeit der Schwelle: `x_threshold` 0,900 (gewählt auf den beiden animierten Filmen `big_buck_bunny` und `sintel`) verwirft dort 7 von
+60 Positiven, die SigLIP behält; in den beiden anderen Falten geht kein Positiver verloren.
+
+**Tabelle 4, Fenster** (je 9 Paare, Treffer außerhalb der Falte): `samefilm`-Paare nach Fenster für SigLIP Ziel A / `sig_op96` / R / G0 / G1: `big_buck_bunny` h0 3/1/0/0/3, h1 3/3/3/3/1,
+h2 3/3/3/3/3, h3 3/3/3/0/3; `sintel` h0 0/0/0/0/0, h1 3/0/0/0/0, h2 3/3/0/0/1, h3 3/3/3/3/3; `tears_of_steel` h0 3/0/0/0/2, h1 0/0/0/0/0, h2 0/0/0/0/0, h3 3/3/0/0/3. Die Treffer
+sind in Dreiergruppen gebündelt (3 Varianten desselben Fensters), also weit weniger unabhängig als 108 Paare.
+
+**Tabelle 5, Clip-Recall je Kategorie** (außerhalb der Falte, Treffer von 16): SigLIP Ziel A / R / X-CLIP allein / G0 / G1: `copy` 16/16/12/16/16; `eq` 16/16/12/16/16; `pal` 16/16/6/16/16;
+`crop10` 16/16/12/15/15; `scale50` 16/16/12/16/16; `crop20` 16/16/11/14/14; `crf35` 16/16/12/16/16; `hflip` 15/14/12/15/15; `logo` 16/14/11/14/14; `combo_b` 15/8/11/13/13. R verliert vor allem `combo_b` (8 von 16), die Kaskade verliert `crop10`, `crop20`, `logo` und `combo_b`.
+
+**Tabelle 6, Verteilung von X** (Quantile 5 / 25 / 50 / 75 / 95 %, Kandidaten bei SigLIP 0,870 und `min_share` 0,1, Anpassung auf allen Daten; Zahl der Paare in Klammern):
+
+| Menge | G0, alle Paare | G0, Kandidaten | G1 tau = H/2, Kandidaten |
+|---|---|---|---|
+| Positive | 0,885 / 0,932 / 0,962 / 0,980 / 0,991 (114) | 0,885 / 0,932 / 0,963 / 0,980 / 0,991 (113) | 0,885 / 0,931 / 0,957 / 0,976 / 0,990 (109) |
+| `samefilm`, eigener Film | 0,656 / 0,698 / 0,824 / 0,854 / 0,924 (36) | 0,656 / 0,698 / 0,834 / 0,879 / 0,924 (27) | 0,602 / 0,658 / 0,859 / 0,873 / 0,884 (14) |
+| `samefilm`, fremder Film | -inf / -inf / 0,537 / 0,596 / 0,632 (72) | 0 Kandidaten | 0 |
+| Fremdpaare (Positive und synthetisch gegen andere Filme) | -inf / 0,508 / 0,570 / 0,641 / 0,852 (231) | 0 Kandidaten | 0 |
+
+Die Verteilungen von Positiven und `samefilm` im eigenen Film überlappen sich zwischen etwa 0,85 und 0,92; eine Schwelle, die alle Positiven hält (0,85 bis 0,90), lässt einen Teil der
+`samefilm`-Kandidaten durch. Von den 27 `samefilm`-Kandidaten im eigenen Film hat G1 nur für 14 einen Wert; die anderen 13 haben kein Anfrage-Segment, das einen SigLIP-Abschnitt um mindestens 4 s überlappt, und werden nach Regel A1 durchgelassen.
+
+**Ortung** (Kandidaten bei 0,870, `min_share` 0,1): Quelle 1 (Alignment-Abschnitte) für 158 von 159 Positiven und 24 von 27 `samefilm`-Kandidaten, Quelle 2 (Mehrheitsversatz) für 1 und 3,
+Quelle 3 nie. Fehler des übergebenen Versatzes gegen die Wahrheit (391 abgebildete Segmente positiver Kandidaten): Median 0,40 s, 95 % 2,79 s, 86,4 % höchstens 2 s (tau = H/2).
+**Enthaltungen** der Hauptvariante: 59 Paare (40 Anfrage kürzer als ein Segment, 13 kein Segment im SigLIP-Abschnitt, 6 kein Segment mit Qualität), darunter 12 `samefilm`-Paare.
+Dass die Regel „durchlassen“ diese Kandidaten ungeprüft lässt, ist die Ursache für den Abstand von G1 zu G0 (dass es schwach getroffene Kandidaten mit kurzen Abschnitten sind, ist [geschätzt], nicht einzeln geprüft); G1fb (Rückfall auf den
+Mehrheitsversatz) holt ihn auf (8 gegen 19 Paare), löst aber die Kriterien 2, 3 und 5 trotzdem aus.
+
+**Unsicherheit, Cluster-Bootstrap** (2000 Ziehungen, Startwert 20261223; 12 Fenster, 16 Basisclips; Differenz G1 minus Vergleich, außerhalb der Falte):
+
+| Vergleich | `samefilm` Differenz | 95 %-Intervall | Recall Differenz | 95 %-Intervall |
+|---|---|---|---|---|
+| G1 minus R | +0,065 | [-0,019; 0,157] | +0,019 | [-0,037; 0,069] |
+| G1 minus SigLIP Ziel A | -0,074 | [-0,139; -0,019] | -0,044 | [-0,106; 0,000] |
+| G1 minus `sig_op96` | 0,000 | [-0,074; 0,074] | +0,012 | [-0,044; 0,056] |
+| G1 minus G0 | +0,093 | [0,000; 0,185] | 0,000 | [0,000; 0,000] |
+
+Die Intervalle sind breit (12 Fenster) und nur ein Hinweis; die Kaskade G1 senkt `samefilm` gegenüber SigLIP am selben Punkt (27 auf 19 Paare), aber nicht gegenüber den anderen
+SigLIP-Punkten, und sie kostet dabei Recall.
+
+**int8-Gegenprobe** (Index beider Modelle int8): Ziel A SigLIP 0,870 und X-CLIP 0,875, `samefilm` 0,250 und 0,083, also wie f32. Außerhalb der Falte: Recall und `samefilm` (f32 / int8):
+SigLIP Ziel A 158 / 158 und 27 / 27; `sig_op96` 149 / 149 und 19 / 18; R 148 / 148 und 12 / 12; X-CLIP allein 111 / 111 und 9 / 9; G0 151 / 151 und 9 / 9; G1 151 / 151 und 19 / 20. Abweichung höchstens ein
+Paar; dieselben Kriterien (2, 3, 5) lösen aus.
+
+**138er-Teilmenge** (nur Abgleich der Rechnung, kein unabhängiger Test): G1 Recall 0,958 (92 von 96), `samefilm` 0,185 (20); G0 0,958 und 0,083 (9); R 0,927 und 0,111 (12); `sig_op96` 0,938 und
+0,194 (21). Dieselben Kriterien (2, 3, 5) lösen aus.
+
+### 13.5 Grenzen (ausdrücklich)
+
+- **12 `samefilm`-Fenster aus 3 Filmen**, zwei davon animiert; die 108 Paare sind in Dreiergruppen (3 Varianten je Fenster) und mit den 160 Positiven über denselben Film und dieselben
+  Clips abhängig. Eine Differenz von einigen Paaren ist kein Beleg; Wilson-Grenzen und Bootstrap nehmen mehr Unabhängigkeit an, als es gibt.
+- **Keine kurzen `samefilm`-Clips** (alle 20 s): Wie die Kaskade bei Anfragen unter 8 s auf `samefilm` wirkt (Regel A1 gegen A3), ist auf diesem Korpus nicht messbar; die 40 kurzen
+  Positiven (6 s) gehen in A1 unverändert durch (Recall 40 von 40), in A2 gehen sie verloren (Recall 0,650).
+- **Schwellenübertragung zwischen Filmen:** die Falte `tears_of_steel` kostet 7 Positive; das ist eine Aussage über drei Filme, nicht über Realmaterial im Allgemeinen.
+- **R ist eine Auswahl auf dem Trainingsrecall:** Außerhalb der Falte erreicht R den Recall 0,96 nicht (0,925), und die Wahl über 40 Schwellen mal 5 `min_share` mit der kleinsten
+  `samefilm`-Zahl ist selbst überangepasst; R ist daher eher optimistisch bei `samefilm`, pessimistisch beim Recall. Das ändert die Entscheidung nicht, weil G1 auch gegen `sig_op96`
+  (19 gegen 19 Paare bei Recall 0,944 gegen 0,931) nichts gewinnt.
+- **Phase, Tempo, Versatzfehler:** nur die vorhandenen Segmentraster (Anfragesegmente ab 0 s, Abstand 4 s) wurden gemessen; phasengleiche Anfragesegmente (3.3) und neue Anfragen
+  sind nicht Teil von Stufe 0. Kosten, Speicher, Determinismus über CPUs und Lizenz wurden nicht untersucht.
+- **Nicht geprüft:** Median als Gegenprobe der Anfrage-Qualität bei anderer Qualitätsregel (nur Regel Median, Stufe 50), PDQ-Qualität der Anfrage-Segmente außerhalb der Cache-Dateien
+  der Stufe D, Wirkung bei mehr als 3 Filmen.
+
