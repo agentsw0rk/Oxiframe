@@ -28,6 +28,7 @@ RGB-Umrechnung wie `ffmpeg -cpuflags 0`, gleiche PDQ-Hashes wie Metas Referenz).
 13. Stufe 2, Teil 2: weitere SIMD-Kerne nach Messbefund (2026-12-22)
 14. Stufe 3: Pipeline und Parallelität (2026-12-22)
 
+15. WASM-Laufzeitprüfung nach Stufe 3 (2026-12-23)
 ## 0. Kurzfassung
 
 - **Gegen den einkernigen Voll-Lauf der eigenen Kette** (`--threads 1`, `tears60.mov` 17,7 s) ist 20-fach unter
@@ -1063,3 +1064,52 @@ und von der fremden Last bestimmt (nicht weiter untersucht). Ein-IDR-Filme errei
 - **Risiken:** (1) Der strenge Modus ersetzt das Verdecken des Originals nur durch Fehler und Wiederholen; liefe ein paralleler Dekoder ohne Fehler an einem Strom, den der serielle ablehnt, wäre das Ergebnis anders. Für alle geprüften Ströme (auch beschädigte)
   war es nicht der Fall, bewiesen ist es nicht. (2) Die Zuordnung Bild zu Paketnummer (Etikett) nutzt das erste Slice des Bildes wie der serielle Dekoder; Bilder mit Slices, die nicht bei `first_mb_in_slice == 0` beginnen, sind
   nicht eigens geprüft. (3) Die Schätzung der Arbeit je Teil zählt Pakete zwischen Schlüsselbildern; bei offenem GOP oder sehr ungleichen B-Anteilen ist die Reihenfolge nur eine Heuristik (ändert nie das Ergebnis).
+
+## 15. WASM-Laufzeitprüfung nach Stufe 3 (2026-12-23)
+
+**Frage:** Laufen `oxiframe-video-wasm` und `oxiframe-wasm` nach den Stufen 1 bis 3 (`0fa431c`, `8eb3fef`, `742f14f`, `bbf39e7`, geteilter Code: `pipeline.rs`, `decoder.rs`, `pdq_fast.rs`, `yuv*.rs`, `third_party/rust_h264`, `rust_h265`) weiter bitgleich, und hat sich Fuel oder Speicher geändert?
+
+**Ergebnis: WASM weiterhin bitgleich.** 32 Läufe (4 Clips, je neues und altes Modul, 4 Betriebsarten) lieferten alle `BITGLEICH`. Der Fuel liegt bei 0,2 bis 0,9 % über dem Modul vom 2026-12-17, der Modul-Speicher ist unverändert. Keine Abweichung, nichts einzugrenzen.
+
+**Messung** [gemessen, 2026-12-23, `uptime` zu Beginn: `load average: 2.68, 3.11, 3.11`, 12 Tage Laufzeit, Fremdlast; Wanduhr unsicher, Fuel exakt]:
+
+```
+CARGO_TARGET_DIR=/work/ahornblatt-target CARGO_BUILD_JOBS=2 cargo build --release -p oxiframe-video-wasm -p oxiframe-wasm --target wasm32-unknown-unknown
+(cd scripts/wasmrun && CARGO_TARGET_DIR=/work/ahornblatt-target/wasmrun cargo build --release)   # Cargo.lock unverändert
+wasmrun <modul>.wasm video <clip> --mode full|skip [--parts 8 --threads 4] --mem 256 --ref <clip>.ref.sph1.json
+```
+
+Referenz: für `tears60.mov`, `bbb30.mp4`, `hevc720.mp4` die ffmpeg-Referenz-JSON (`*.ref.sph1.json`, gleich dem Inhalt in `/work/perf-stage2/ref`; die native CLI `oxiframe hash` ist dazu zusätzlich byte-gleich); für `mpeg2.ts` (MPEG-2, Transportstrom, `/work/oxiframe-measure`) die native CLI `oxiframe hash` (keine ffmpeg-Referenz im Ordner). „Alt“ = das vorhandene Modul vom 2026-12-17 21:15 (nach Etappe 6, vor den Stufen), „Neu“ = Bau von `647df44` (2,48 MB gegen 2,41 MB). Alle Zeilen BITGLEICH (Frame-Zeiten und Hashes als Textvergleich).
+
+| Clip (Bilder) | Modus | Teile / Threads | Fuel alt | Fuel neu | Änderung | Modul-Speicher alt / neu | Prozess-RSS neu |
+|---|---|---|---|---|---|---|---|
+| `tears60.mov` (61) | voll | 1 / 1 | 2,2345·10¹¹ | 2,2388·10¹¹ | +0,19 % | 37,9 / 37,9 MiB | 120 MiB |
+| `tears60.mov` | skip | 1 / 1 | 1,1417·10¹¹ | 1,1461·10¹¹ | +0,39 % | 28,4 / 28,6 MiB | 113 MiB |
+| `tears60.mov` | skip | 8 / 4 | 1,1420·10¹¹ | 1,1464·10¹¹ | +0,39 % | 28,6 / 28,6 MiB | 188 MiB |
+| `tears60.mov` | voll | 8 / 4 | 2,2357·10¹¹ | 2,2402·10¹¹ | +0,20 % | 38,1 / 38,4 MiB | 224 MiB |
+| `bbb30.mp4` (31) | voll | 1 / 1 | 2,3637·10¹¹ | 2,3701·10¹¹ | +0,27 % | 114,4 / 115,2 MiB | 197 MiB |
+| `bbb30.mp4` | skip | 1 / 1 | 1,3792·10¹¹ | 1,3855·10¹¹ | +0,46 % | 114,9 / 115,2 MiB | 198 MiB |
+| `bbb30.mp4` | skip | 8 / 4 | 1,3804·10¹¹ | 1,3866·10¹¹ | +0,45 % | 121,1 / 115,6 MiB | 528 MiB |
+| `bbb30.mp4` | voll | 8 / 4 | 2,3654·10¹¹ | 2,3717·10¹¹ | +0,27 % | 119,2 / 119,2 MiB | 523 MiB |
+| `hevc720.mp4` (20) | voll | 1 / 1 | 5,8931·10¹⁰ | 5,9116·10¹⁰ | +0,31 % | 33,8 / 33,8 MiB | 115 MiB |
+| `hevc720.mp4` | skip | 1 / 1 | 3,2766·10¹⁰ | 3,2950·10¹⁰ | +0,56 % | 33,8 / 33,8 MiB | 115 MiB |
+| `hevc720.mp4` | skip | 8 / 4 | 5,0099·10¹⁰ | 5,0283·10¹⁰ | +0,37 % | 33,8 / 33,8 MiB | 205 MiB |
+| `hevc720.mp4` | voll | 8 / 4 | 7,6264·10¹⁰ | 7,6449·10¹⁰ | +0,24 % | 33,8 / 33,8 MiB | 199 MiB |
+| `mpeg2.ts` (20) | voll | 1 / 1 | 2,2469·10¹⁰ | 2,2605·10¹⁰ | +0,61 % | 17,3 / 17,3 MiB | 102 MiB |
+| `mpeg2.ts` | skip | 1 / 1 | 2,2515·10¹⁰ | 2,2651·10¹⁰ | +0,60 % | 17,3 / 17,3 MiB | 102 MiB |
+| `mpeg2.ts` | skip | 8 / 4 | 2,6930·10¹⁰ | 2,7062·10¹⁰ | +0,49 % | 17,3 / 17,3 MiB | 143 MiB |
+| `mpeg2.ts` | voll | 8 / 4 | 2,6914·10¹⁰ | 2,7045·10¹⁰ | +0,49 % | 17,3 / 17,3 MiB | 144 MiB |
+
+Größter Einzelaufruf (Fuel-Budget, 8 Teile): `tears60.mov` skip 1,57·10¹⁰ (alt 1,56·10¹⁰), voll 3,02·10¹⁰; `bbb30.mp4` skip 3,79·10¹⁰, voll 6,03·10¹⁰; `hevc720.mp4` skip 8,84·10⁹, voll 1,42·10¹⁰; `mpeg2.ts` 3,97·10⁹.
+
+**Vergleich mit Abschnitt 1.4 (wasm-video.md 5a):** `tears60.mov` voll 2,23·10¹¹ → 2,239·10¹¹ (+0,4 %), skip 1,14·10¹¹ → 1,146·10¹¹ (+0,5 %); `bbb30.mp4` voll 2,36·10¹¹ → 2,370·10¹¹ (+0,4 %), skip 1,38·10¹¹ → 1,386·10¹¹ (+0,4 %). Keine Änderung über 5 %. Speicher je Instanz (36,9 MiB tears, 117,9 MiB bbb in wasm-video.md 5c) bestätigt (37,9 bzw. 115 bis 119 MiB, Modul-Speicher); `bbb30.mp4` mit 4 Threads Prozess-RSS 523 bis 528 MiB (490 MiB bei 16 Teilen in 5c, andere Teilezahl).
+
+**Einordnung des Aufschlags von 0,2 bis 0,9 %:** Er ist bei Voll und Skip, mit und ohne Teile gleich groß und tritt auch bei `mpeg2.ts` auf (dort kein H.264/HEVC-Code beteiligt). Eine Ursache wurde nicht bis zum Commit eingegrenzt: es wurde nur Alt (Modul vom 17.12.) gegen Neu gemessen, nicht jede Stufe einzeln. Die Stufen 2 und 3 änderten den WASM-Pfad nach Lage der Dateien kaum (`pdq_fast.rs`: nur SSE-Pfad nativ, v128 unverändert; `simd/x86.rs`, `mc_x86.rs`, `threading.rs` sind x86 bzw. Thread-Code); der Aufschlag stammt vermutlich aus Codeverschiebungen in den geteilten Teilen (`pipeline.rs`, `decoder.rs`) oder anderen Änderungen seit dem 17.12. [Vermutung, nicht belegt]. Mit 8 Teilen steigt der Gesamt-Fuel gegenüber dem Einzelaufruf bei H.264 um 0,0 bis 0,04 %, bei `hevc720.mp4` skip um etwa 53 % (Vorlauf der Teile, Voll +30 %) und bei `mpeg2.ts` skip um etwa 19 %; das ist im alten Modul gleich (+0,4 bis +0,5 % Abstand alt/neu), also keine Folge der Stufen.
+
+**Tests:** `cargo test --release -p oxiframe-video -p oxiframe-video-wasm` alle grün (u. a. 31 Einheiten, `frame_threads`, `hevc_bitexact`, `hevc_mc_simd`, `mpeg_ps_ts_index`, `parallel_parts`, `reject`, `robust`, `scale_bitexact`, `swscale`; 1 bzw. 2 ignorierte Tests unverändert); `cargo test --release -p oxiframe-core -p oxiframe-wasm` grün (61 + 4 Tests). Die Tests laufen nativ; ein eigener WASM-Testlauf (z. B. `wasm32` mit Laufzeit) ist im Repo nicht vorgesehen, die Prüfung der Module ist `scripts/wasmrun --ref`.
+
+**Nicht geprüft:**
+- `tests/reference.rs` **nicht ausgeführt** (`THREATEXCHANGE_DIR` nicht gesetzt).
+- `oxiframe-wasm` (Kern-Modul): nur gebaut, Unit-Tests nativ und ein `info`-Aufruf in wasmtime (17 430 Fuel, 1,1 MiB). Der Korpus-Lauf von `wasmrun` (`testdata/corpus`) ist nicht vorhanden, `hash_frames`/`compare` im Modul daher nicht gegen die native Ausgabe verglichen. Das Modul ist gegenüber dem alten Bau (2026-12-14) nicht byte-gleich; wegen der Änderung an `pdq_fast.rs` (v128-Pfad unverändert) ist die PDQ-Prüfung indirekt durch die Video-Läufe belegt (dort läuft derselbe v128-PDQ).
+- Kein ffmpeg-Referenzlauf für `mpeg2.ts` (nur native CLI); kein PS-Clip (nur ein Transportstrom vorhanden); nur `--seconds-per-hash 1`, keine `--downsample`-/Embedding-Läufe, keine Läufe bei 4K, nur 4 Threads (nicht 6).
+- Keine Aufschlüsselung des Fuel-Aufschlags nach Commits (siehe oben); Wanduhr nicht ausgewertet (Fremdlast).
