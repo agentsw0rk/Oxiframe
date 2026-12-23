@@ -24,7 +24,7 @@ Bereich Anwenden, Karte: [docs/README.md](README.md). Dieses Dokument ist die Re
 3. Nur für Embeddings: das Modell SigLIP (`google/siglip-base-patch16-224`, Apache-2.0, ca. 813 MB, liegt nicht im Git, `models/` ist in `.gitignore`) laden:
 
 ```sh
-scripts/fetch-model.sh   # lädt config.json und model.safetensors nach models/siglip und prüft die SHA-256-Summen
+scripts/fetch-model.sh   # lädt config.json und model.safetensors nach models/siglip und prüft die SHA-256-Summen (Quelle Hugging Face; alternativ das GitHub-Release `models-siglip-base-patch16-224`, siehe Skriptkopf)
 ```
 
 Das Modell wird mit `--model models/siglip` oder `OXIFRAME_MODEL_DIR=models/siglip` angegeben.
