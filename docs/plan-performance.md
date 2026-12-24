@@ -31,6 +31,8 @@ RGB-Umrechnung wie `ffmpeg -cpuflags 0`, gleiche PDQ-Hashes wie Metas Referenz).
 15. WASM-Laufzeitprüfung nach Stufe 3 (2026-12-23)
 
 16. Stufe 4: Reste (HEVC-Threads, Embedding-Threads) (2026-12-24)
+
+17. Stufe 5: AVX2 (2026-12-24)
 ## 0. Kurzfassung
 
 - **Gegen den einkernigen Voll-Lauf der eigenen Kette** (`--threads 1`, `tears60.mov` 17,7 s) ist 20-fach unter
@@ -511,6 +513,8 @@ Stand: **Stufe 0 gemessen** (2026-12-21, Abschnitt 10) und **Stufe 1 durchgefüh
 
 **Stufe 4, Reste (2026-12-24, Abschnitt 16):** (A) HEVC-Bild-Threads (`rust_h265::Decoder::with_threads`) streng im Hash-Pfad angeschlossen (jeder Fehler, jede Panik, jede Abweichung wiederholt den Lauf seriell): 1080p-x265 mit einem IRAP oder kurz 2,1- bis 2,5-fach schneller (-53 bis -60 % Wand), mit 7 IRAP -9 bis -13 %, `hevc720.mp4` nur bei 6 Threads -5 % (sonst unverändert); 608 Läufe, 384 Vergleiche auf beschädigten Dateien und 224 Golden-Vergleiche ohne Abweichung, kein stiller Rückfall. (B) Bild-Threads bei Läufen mit Bildern (Embeddings): Teile puffern ihre Bilder und liefern sie erst nach dem erfolgreichen parallelen Lauf (sonst seriell wie bisher, nie ein Bild doppelt), `embed-index build` auf `bbb30.mp4` mit 6 Threads -10 bis -11 % (12,6 -> 11,4 s), `hevc1080one.mp4` -14 bis -16 %, bei 2 und 4 Threads auf `bbb30.mp4` keine Wirkung (-1,6/-1,8 %, unter 3 %); Indexdateien in 180 Läufen byte-gleich, Speicher unverändert. WASM unverändert (Fuel identisch, 8 Läufe bitgleich); `compare-films` 3 gleich, Tests 392 bestanden (1 bekannter Fehler `query_sampling`).
 
+**Stufe 5, AVX2 (2026-12-24, Abschnitt 17):** neu profiliert (17.1), vier Kerne mit AVX2 gebaut und je gegen den SSE-Kern bitgleich geprüft (Millionen Differenzrunden), aber **alle zurückgenommen, kein AVX2-Code im Baum**: YUV→RGB 32 Pixel je Durchlauf (-4,4 % / -1,8 % / -2,3 % CPU auf `hevc720.mp4` / `bbb30.mp4` / `tears60.mov`, jeder Frame, einkernig; Mittel -2,8 %, unter 3 %), PDQ-Graustufen 8 x 8 (einkernig, jeder Frame, -5,6 % / -2,6 % / -6,9 %, aber mit 6 Threads nur -1,6 % / -0,4 % / -0,1 % CPU und bei 1 Hash/s 0; Patch außerhalb des Repositories gesichert), PDQ-Transponierung 8 x 8 (Mittel -1,8 %), HEVC-MC-Filter 32 Bytes (+1,8 % / +0,6 % / -0,3 %, kein Gewinn). Das ganze Programm mit `-C target-feature=+avx2` übersetzt (Obergrenze der automatischen Vektorisierung) spart nur 2 bis 6 %. Nicht gebaut, mit Profilbeleg: PDQ-Filterdurchläufe (Division je Ausgabe), H.264-MC (`div` und Cache-Ladebefehle), Entblockung (2,6 %). Ergebnis: AVX2 bringt auf dieser Maschine (i5-8500, ohne AVX-512) bei 1 Hash/s nichts und bei jedem Frame mit 6 Threads unter 2 %; 20-fach weiter ungeprüft.
+
 ## 10. Stufe 0: Messung (2026-12-21)
 
 Alle Zahlen dieses Abschnitts sind **[gemessen]**, am 2026-12-21 (17:10 bis 17:45 Uhr) auf demselben Rechner (6 Kerne), mit
@@ -821,7 +825,7 @@ Je Schritt: Entblockungskerne allein 9,0 % (`tears60.mov`) und 6,6 % (`bbb30.mp4
 
 ### 12.3 Verworfen, nicht umgesetzt, nicht geprüft
 
-- **AVX2/AVX-512 für die Entblockung: nicht gebaut.** Die Kerne arbeiten auf 16 Linien je Aufruf, das ist genau ein 128-Bit-Register je Probe; 256 Bit hätten nichts zu füllen, solange die Aufrufer
+- **AVX2/AVX-512 für die Entblockung: nicht gebaut.** (Stufe 5, Abschnitt 17: Entblockung auch dort nicht gebaut, Profilbeleg 17.3.) Die Kerne arbeiten auf 16 Linien je Aufruf, das ist genau ein 128-Bit-Register je Probe; 256 Bit hätten nichts zu füllen, solange die Aufrufer
   (`filter_h_lines`/`filter_v_lines`) je Kante aufrufen. Zwei Kanten zusammenzufassen wäre ein Umbau von `deblock.rs` und wurde nicht gemessen.
 - **Nicht gemessen:** neue Zeitaufteilung (`perf record`) nach Stufe 2; die Restkosten von `deblock::filter_frame_inner` (Bestimmung von bS, Schleifen, 10-Bit-Pfad, `u16` bleibt skalar) sind unbekannt.
 - **Nicht umgesetzt (kein Messbefund in dieser Runde, Zeit):** `weighted_*`, `luma_mc_block`, `inverse_dct_4x4/8x8`, `add_residual_row`, `put_pred_residual_row` (nativ weiter skalar), PDQ x86
@@ -919,7 +923,7 @@ offen genannt. Das Ziel „Decoder-CPU 1,3- bis 2-fach“ bleibt bei 1 Hash/s ve
   wäre der Gewinn je Kern unter der 3-%-Grenze → **nicht umgesetzt** (aus dem Profil geschätzt, nicht gebaut).
 - **H.264 `luma_mc_stride`, `chroma_mc`:** laut `perf annotate` dominieren Ladebefehle des Voll-Pel-Kopierens (`copy_row`) und eine Ganzzahl-Division in der Randbehandlung, nicht Rechnung; die Halbpel- und Bilinearkerne sind schon SIMD (Teil 1/Vorbestand) → nicht umgesetzt.
 - **HEVC:** `mc_luma_i16`/`motion_compensation_pu` (zusammen noch rund 25 %) sind bereits in 8-Lanes-i16-Schleifen für LLVM geschrieben (SSE2-Vektorisierung sichtbar); `filter_luma_edge` (5 %), `idct_32x32_skip` (3 %) nicht angefasst.
-- **AVX2/AVX-512:** nicht gebaut. Die neuen Kerne arbeiten auf 16 (YUV, Gewichtung, HEVC 8 Bit) bzw. 8 Ausgaben je Durchlauf; ein Gewinn durch 256 Bit ist nicht belegt (nicht gemessen), und der PDQ-Kern braucht mit dem 4-Lane-Entwurf (`F4`) einen Umbau für 8 Lanes.
+- **AVX2/AVX-512:** nicht gebaut. (In Abschnitt 17 nachgeholt und gemessen: nichts davon bleibt übernommen.) Die neuen Kerne arbeiten auf 16 (YUV, Gewichtung, HEVC 8 Bit) bzw. 8 Ausgaben je Durchlauf; ein Gewinn durch 256 Bit ist nicht belegt (nicht gemessen), und der PDQ-Kern braucht mit dem 4-Lane-Entwurf (`F4`) einen Umbau für 8 Lanes.
 - **Lanczos-Skalierer** (nur mit `--downsample`): 0,1 % der CPU (Profil 10.2) → nicht angefasst. **YUV→RGB für 10-Bit-Luma (`u16`)** und ungerade Breite bleiben im Tabellenpfad (nicht gemessen, kein Clip).
 - **CAVLC/CABAC:** nicht angefasst. **NEON/WASM:** keine Datei verändert (`wasm.rs`, `neon.rs`, `selftest.rs` unberührt); WASM-Builds: Clippy `wasm32-unknown-unknown` (`oxiframe-wasm`, `oxiframe-video-wasm`) sauber, `oxiframe-core` zusätzlich mit `+simd128` geprüft (`cargo check`).
 - **Nicht gemessen:** WASM-Laufzeit (`scripts/wasmrun`), 10-Bit-H.264/HEVC-Main10-Hashes gegen Referenz (`filter_u8` läuft nur für 8-Bit-Pixel; `filter_i16` läuft auch für 10 Bit und ist dort nur über den Differenztest geprüft, ein 10-Bit-HEVC-Clip stand nicht zur Verfügung), Rechner ohne SSSE3/SSE4.1 (Rückfall vorhanden, im Differenztest nicht erzwungen), `tests/reference.rs` mit `THREATEXCHANGE_DIR`.
@@ -1228,3 +1232,125 @@ Die `Cargo.lock`-Dateien (Wurzel, `testdata`, `scripts/wasmrun`) sind unverände
   bewiesen. `generated_reference_count` (fehlende Referenzen, `unsupported:hevc_missing_reference`) wird im Hauptthread gezählt; mit Threads nicht eigens mit fehlenden Referenzen gegen die Reihenfolge der Fehlermeldungen geprüft (jeder Fehler führt ohnehin zum seriellen Lauf). (2) `rust_h265` benutzt `unsafe`-Tabellen (`shared.rs`),
   deren Soundness nicht unabhängig bewiesen ist (`ORIGIN.md`); Bild-Threads nutzen diesen Pfad stärker. (3) Die Schätzung der Arbeit je HEVC-Teil nimmt für jeden Teil ab dem zweiten ein Vorlauf-GOP an; bei IDR-Strömen ist sie dann zu hoch (nur Reihenfolge und Thread-Zahl, nie das Ergebnis). (4) Mit Bildern hält ein Arbeiter bis zu 32 MiB Bilder bis der Hauptthread sie abnimmt;
   bei vielen gleichzeitig fertigen Teilen und kleinem Fenster ist das höchstens `threads · 32 MiB`.
+
+## 17. Stufe 5: AVX2 (2026-12-24)
+
+Auftrag: AVX2 für die nativen x86-Kerne prüfen und nur umsetzen, wo es sich belegt lohnt (Reste aus 4.1, 12.3 und 13.4). Abbruchkriterium: unter 3 % Gesamt-CPU gewonnen → zurücknehmen.
+**Ergebnis: Es bleibt kein AVX2-Code im Baum.** Vier Kerne wurden gebaut und gemessen, alle bitgleich; keiner erreicht die 3 % in allen Messreihen (Zahlen unten, Verworfenes mit Zahl). Der Quelltext
+steht auf dem Stand von `a3fb55d` (nur diese Doku ist geändert). Der beste Kandidat (PDQ-Graustufen mit AVX2) liegt als Patch außerhalb des Repositories (`/work/perf-reste/stage5/avx2-pdq-gray.patch`, gegen `a3fb55d`).
+
+Alle Zahlen **[gemessen]** am 2026-12-24 (19:40 bis 22:07 Uhr) auf demselben Rechner: i5-8500 (6 Kerne ohne SMT; `/proc/cpuinfo`: AVX2 ja, **AVX-512 nein**), Release-Build, `CARGO_TARGET_DIR=/work/ahornblatt-target`, `CARGO_BUILD_JOBS=2`.
+**Die Maschine war nicht leer** (fremde Prozesse: `chrome`, `rustc`, k3s; `uptime`-Last 1 bis 13); deshalb **abwechselnd** gemessen (Binärdatei A, B, A, B, ...; erster Durchgang verworfen), Median aus 3 bis 7 Läufen mit [Min..Max], CPU = user + sys
+(`/usr/bin/time -f "%e %U %S"`), zusätzlich `perf stat -e cycles:u,instructions:u` (Zyklen sind von der Taktfrequenz unabhängig). Die Messschleifen (Shell, im Scratchpad) und ihre Rohausgaben liegen unter `/work/perf-reste/stage5/series1.out` bis `series4.out`.
+Python wurde nicht benutzt. Messungen der Kerne einzeln: `oxiframe-video --seconds-per-hash S CLIP` (einkernig, gleiche Bibliotheken wie `oxiframe hash --threads 1`); Endstand: `oxiframe --threads T --seconds-per-hash S hash CLIP`.
+
+### 17.1 Neues Profil (`perf record -F 999`, 1 Thread, Stand `a3fb55d`, Anteil an der CPU)
+
+| Clip, Modus | größte Symbole |
+|---|---|
+| `tears60.mov`, 1 Hash/s | `parse_residual_block_cavlc` 13,5 %, `deblock::filter_frame_inner` 9,1 %, `decode_cavlc_mb` 7,6 %, `chroma_mc` 4,2 %, `luma_mc_stride` 3,7 %, `predict_chroma_part` 3,1 %, `ssse3_chroma_bilinear_block` 2,9 %, `deblock_luma_lines` 2,6 % |
+| `bbb30.mp4`, 1 Hash/s | `chroma_mc` 8,2 %, `filter_frame_inner` 7,9 %, `luma_mc_stride` 7,8 %, `decode_cabac_mb` 6,9 %, `predict_chroma_part` 5,2 %, `memset` 3,8 %, `decode_residual_cabac_field` 3,5 %, `finalize_mb_info_range` 3,1 %, `decode_b_skip_mb` 3,1 %, `weighted_bi_implicit` 2,4 % |
+| `hevc720.mp4`, 1 Hash/s | `mc_luma_i16` 10,4 %, `motion_compensation_pu` 9,1 % (+ Closure 7,2 %), `filter_luma_edge` 5,6 %, `filter_u8_ssse3::<8>` 5,5 %, `mc_luma` 4,1 %, `decode_residual_coding` 4,1 %, `memmove` 3,9 %, `filter_u8_ssse3::<4>` 3,7 %, `idct_32x32_skip` 3,2 % |
+| `hevc1080s.mp4`, 1 Hash/s | `motion_compensation_pu` 9,8 % (+ Closure 4,1 %), `mc_luma_i16` 9,2 %, `filter_luma_edge` 6,6 %, `decode_residual_coding` 6,1 %, `idct_32x32_skip` 6,0 %, `filter_u8_ssse3::<8>` 5,9 %, `memmove` 5,0 %, `sao_edge_filter` 3,3 %, `filter_u8_ssse3::<4>` 2,8 %, `filter_i16::<8>` 2,4 % |
+| `tears60.mov`, jeder Frame | `pdq_fast::hash_rgb24` 13,4 %, `parse_residual_block_cavlc` 8,7 %, `filter_frame_inner` 6,3 %, `decode_cavlc_mb` 5,1 %, `yuv_x86::convert_row` 5,0 %, `pass_x` 2,8 %, `pass_y` 2,0 % |
+| `bbb30.mp4`, jeder Frame | `hash_rgb24` 21,6 %, `pass_x` 6,1 %, `convert_row` 5,9 %, `pass_y` 4,9 %, `filter_frame_inner` 3,6 %, `chroma_mc` 3,5 %, `luma_mc_stride` 3,3 %, `pass_x_decimated` 2,5 % |
+| `hevc720.mp4`, jeder Frame | `hash_rgb24` 21,3 %, `convert_row` 7,9 %, `pass_x` 5,3 %, `pass_y` 3,9 %, `mc_luma_i16` 3,5 %, `motion_compensation_pu` 3,4 % |
+| `hevc1080s.mp4`, jeder Frame | `hash_rgb24` 24,0 %, `pass_x` 7,0 %, `convert_row` 6,6 %, `pass_y` 5,6 %, `motion_compensation_pu` 3,4 %, `mc_luma_i16` 3,0 % |
+
+(`hash_rgb24` enthält die inlined Graustufen-Umwandlung, `fill_t` und die beiden Transponierungen; laut `perf annotate` rund 35 bis 40 % davon Graustufen (`pinsrw`, `mulps`, `addps`), rund 20 bis 25 % strided Laden/Speichern der Transponierung.)
+
+### 17.2 Obergrenze: ganzes Programm mit AVX2 übersetzt
+
+Bevor Kerne von Hand verbreitert wurden, ein Probelauf als Obergrenze der automatischen Vektorisierung: `RUSTFLAGS="-C target-feature=+avx2"`, eigenes Zielverzeichnis, `oxiframe-video` einkernig, 3 Läufe abwechselnd gegen den normalen Build
+(gleiche Ausgabe: SHA-256 auf `hevc720.mp4`, jeder Frame, gleich). Das verbreitert nur, was LLVM selbst vektorisiert (und kodiert alle SSE-Intrinsics als VEX), nicht die handgeschriebenen 128-Bit-Kerne:
+
+| Clip | 1 Hash/s normal / AVX2 | Änderung | jeder Frame normal / AVX2 | Änderung |
+|---|---|---|---|---|
+| `hevc720.mp4` | 2,78 / 2,61 s | -6,1 % | 7,72 / 7,47 s | -3,2 % |
+| `bbb30.mp4` | 14,75 / 14,08 s | -4,5 % | 34,90 / 34,21 s | -2,0 % |
+| `tears60.mov` | 14,81 / 14,40 s | -2,8 % | 22,56 / 22,15 s | -1,8 % |
+
+Mehr als 2 bis 6 % liegen für automatische AVX2-Vektorisierung nicht drin; sie ist keine Quelle für 3 % je Kern. `uptime` zu Beginn 19:45 `1,57 2,37 3,64`.
+
+### 17.3 Auswahl der Kandidaten (Begründung aus dem Profil)
+
+- **YUV→RGB** (`convert_row`, 5,0 bis 7,9 % bei jedem Frame, 0 bei 1 Hash/s): reine Ganzzahlrechnung auf 16 Pixeln je Durchlauf; 256 Bit füllt sich (32 Pixel). **Gebaut.**
+- **PDQ-Graustufen** (Teil von `hash_rgb24`, 13 bis 24 % bei jedem Frame): `pinsrw`-Einzelladungen und 4 x 4-Transponierung; 8 Pixel je Durchlauf und 8 x 8-Block sind natürlich. **Gebaut.**
+- **PDQ-Transponierung** (der strided Rest von `hash_rgb24`): 8 x 8 statt 4 x 4. **Gebaut** (nach 13.4 war Cache-Blockung wirkungslos, deshalb nur als Test).
+- **HEVC-MC-Filter** (`filter_u8_ssse3` beide Breiten zusammen 8,7 bis 9,1 %, `filter_i16` 2,4 % bei 1 Hash/s): `vpmaddubsw`/`vpmaddwd` auf 32 Bytes bzw. 16 `i16`. **Gebaut.** Die in 13.4 als LLVM-vektorisiert genannten `mc_luma_i16`/`motion_compensation_pu` (zusammen rund 25 %) sind mit der Obergrenze aus 17.2 (hevc720, 1 Hash/s -6,1 % für *alles*) abgedeckt.
+- **PDQ `pass_x`/`pass_y`/`pass_x_decimated`** (zusammen 6 bis 15 % bei jedem Frame): **nicht gebaut.** Die Durchläufe sind durch die Division je Ausgabe begrenzt (`divps`; die Fensterbreite ist keine Zweierpotenz, ein Kehrwert wäre nicht bitgleich). Nach den Durchsatzwerten für Skylake (aus
+  dem Gedächtnis, **nicht gemessen**: `divps` xmm 4 Lanes je 3 Takte, ymm 8 Lanes je 5 Takte, also 0,75 gegen 0,625 Takte je Lane) wären höchstens rund 17 % dieser 6 bis 15 % zu holen (unter 2,5 % gesamt) und der Umbau auf einen 8-Lane-Typ `F8` mit gemeinsamem `box_seq` ist groß. [geschätzt]
+- **H.264 `chroma_mc`, `luma_mc_stride`** (zusammen 8 bis 16 % bei 1 Hash/s): **nicht gebaut.** `perf annotate` (`bbb30.mp4`, 1 Hash/s): in `chroma_mc` entfallen 26,7 % der Funktion auf drei `div`-Befehle (14,6 + 10,1 + 2,0 %), in `luma_mc_stride` 33,7 % auf *einen* `movups`-Ladebefehl des Voll-Pel-Kopierens (Cache), 5,2 % auf `div`. Weder Division noch Laden werden mit 256 Bit schneller; die
+  Halbpel-/Bilinearkerne sind schon SSE (`ssse3_chroma_bilinear_block` 2,9 %, ebenfalls unter 3 %).
+- **H.264-Entblockung:** `deblock_luma_lines` 2,6 % (`tears60.mov`), auch eine kostenlose Verdopplung läge unter 3 %; die 8 bis 9 % in `filter_frame_inner` sind die skalare Bestimmung von bS und die Schleifen, kein Breitenproblem. Zwei Kanten gleichzeitig wäre ein Umbau von `deblock.rs` (12.3) und würde nur die 2,6 % verdoppeln. **Nicht gebaut.**
+- **`weighted_bi_implicit`** 2,4 %, **IDCT/Residuum/Intra** je 2 bis 2,5 % (13.4), **`idct_32x32_skip`** 3,2 bis 6,0 % (HEVC, zeilenweise, nicht untersucht), **CAVLC/CABAC**: nicht gebaut (unter 3 % bzw. nicht SIMD-tauglich).
+
+### 17.4 Gebaute Kerne und Messung (alle bitgleich, alle zurückgenommen)
+
+Jeder Kern: Laufzeiterkennung `is_x86_feature_detected!("avx2")`, Rückfall auf den SSE-Kern, `unsafe` nur im Kern mit `// SAFETY:`, `#[target_feature(enable = "avx2")]`; kein FMA (AVX2 schließt es nicht ein, Intrinsics verschmelzen nie), `vzeroupper` setzt LLVM beim Verlassen
+der `target_feature`-Funktionen selbst (`objdump` der Binärdatei: 29 `vzeroupper` in `convert_row_avx2` und `fill_rows8`).
+
+| Kern | Datei | Modus, 1 Thread | vorher / nachher (CPU s, Median [Min..Max]) | Änderung | Entscheidung |
+|---|---|---|---|---|---|
+| YUV→RGB, 32 Pixel je Durchlauf (`convert_row_avx2`, 16 Paare; Rest SSE) | `yuv_x86.rs`, `yuv.rs` | jeder Frame, `hevc720.mp4` (7 Läufe) | 7,75 [7,68..7,95] / 7,41 [7,39..7,54] | **-4,4 %** (Zyklen -5,3 %) | |
+| | | jeder Frame, `bbb30.mp4` (3) | 34,78 [34,67..34,96] / 34,16 [34,02..34,57] | -1,8 % (Zyklen -2,5 %) | |
+| | | jeder Frame, `tears60.mov` (3) | 22,40 [22,37..22,53] / 21,88 [21,82..21,94] | -2,3 % (Zyklen -2,5 %) | **Mittel -2,8 % (unter 3 %) → zurückgenommen** |
+| PDQ-Graustufen AVX2 (8 Pixel, 8 x 8-Block; `fill_rows8`) | `pdq_fast.rs` | jeder Frame, `hevc720.mp4` (7) | 7,41 / 7,08 [6,98..7,21] (auf dem YUV-Stand) | -4,4 % (Zyklen -7,0 %) | |
+| | | jeder Frame, `bbb30.mp4` (3) | 34,16 / 33,22 [32,89..33,37] | -2,8 % | |
+| | | jeder Frame, `tears60.mov` (3) | 21,88 / 21,13 [20,99..21,24] | -3,4 % | |
+| PDQ-Transponierung 8 x 8 (`avx2_gray::transpose`) | `pdq_fast.rs` | jeder Frame, `hevc720.mp4` (7) | 7,08 / 7,02 [6,92..7,33] | -0,8 % | |
+| | | jeder Frame, `bbb30.mp4` (3) | 33,22 / 32,04 [31,96..32,24] | -3,6 % | |
+| | | jeder Frame, `tears60.mov` (3) | 21,13 / 20,93 [20,55..20,93] | -0,9 % | **Mittel -1,8 % → zurückgenommen** |
+| HEVC-MC AVX2 (`filter_u8_avx2` 32 Ausgaben, `filter_i16_avx2` 16 Ausgaben) | `mc_x86.rs` | 1 Hash/s, `hevc720.mp4` (5) | 2,76 [2,74..2,77] / 2,81 [2,78..2,86] | **+1,8 %** (schlechter) | |
+| | | 1 Hash/s, `hevc1080s.mp4` (5) | 5,01 [4,98..5,03] / 5,04 [5,02..5,11] | +0,6 % | |
+| | | jeder Frame, `hevc720.mp4` (5) | 7,13 [6,92..7,14] / 7,11 [6,94..7,22] | -0,3 % | **kein Gewinn → zurückgenommen** |
+
+`uptime` (Last 1, 5, 15 Minuten): YUV und Graustufen/Transponierung (Reihe 3, `series3.out`) von 21:04 bis 21:23: Beginn `2,11 2,74 3,17`, Ende `1,46 1,50 1,93` (ruhig, enge Spannweiten); MC-Reihe 20:38 bis 20:41 `1,85 1,92 3,20` bis `1,53 1,69 2,88`.
+Frühere, stärker gestörte Reihen (Last 3 bis 12; `series1.out`, `series2.out`) streuen für YUV von +1,5 % bis -8,4 % (`hevc720.mp4`), -1,6 % bis -2,3 % (`bbb30.mp4`), -1,5 % bis -2,8 % (`tears60.mov`) und bestätigen nur, dass der Gewinn um die 3 % herum liegt. Die MC-Reihe unter Last 9 bis 12 gab +0,6 % / +5,1 % (verworfen, Last).
+Der YUV-Kern ist damit knapp unter der Grenze (Mittel -2,8 % CPU-Zeit, -3,4 % Zyklen); er wurde nach der Vorgabe zurückgenommen. Der Quelltext ist nicht aufgehoben (nur Beschreibung oben: 16 Paare je Durchlauf, `vpmulld`, `vpackssdw`/`vpackuswb`, `vpshufb` je 128-Bit-Lane, `vpermq` für die Chroma-Bytes).
+
+**Endstand-Messung des besten Kandidaten (PDQ-Graustufen allein gegen `a3fb55d`, `oxiframe --threads T --seconds-per-hash S hash CLIP`, Median aus 5 [Min..Max], `series4.out`):**
+
+| Clip | Modus | Threads | Basis CPU (Wand) | AVX2-Graustufen CPU (Wand) | Änderung CPU |
+|---|---|---|---|---|---|
+| `tears60.mov` | jeder Frame | 1 | 22,71 [22,21..22,94] | 21,44 [21,18..22,08] | **-5,6 %** |
+| `bbb30.mp4` | jeder Frame | 1 | 38,76 [35,22..40,69] (Last) | 37,76 [33,72..40,23] | -2,6 % (unsicher) |
+| `hevc720.mp4` | jeder Frame | 1 | 7,81 [7,74..7,91] | 7,27 [7,23..7,37] | **-6,9 %** |
+| `tears60.mov` | jeder Frame | Standard (6) | 28,88 (5,46) | 28,43 (5,39) | -1,6 % (Wand -1,3 %) |
+| `bbb30.mp4` | jeder Frame | Standard (6) | 46,58 (10,14) | 46,39 (10,04) | -0,4 % (Wand -1,0 %) |
+| `hevc720.mp4` | jeder Frame | Standard (6) | 13,62 (2,81) | 13,61 (2,77) | -0,1 % (Wand -1,4 %) |
+| `tears60.mov` | 1 Hash/s | 1 | 14,65 (14,66) | 14,78 (14,79) | +0,9 % |
+| `bbb30.mp4` | 1 Hash/s | 1 | 14,77 (14,78) | 14,69 (14,70) | -0,5 % |
+| `hevc720.mp4` | 1 Hash/s | 1 | 2,82 (2,82) | 2,78 (2,79) | -1,4 % |
+| `tears60.mov` | 1 Hash/s | Standard (6) | 8,17 (1,58) | 8,15 (1,55) | -0,2 % |
+| `bbb30.mp4` | 1 Hash/s | Standard (6) | 10,98 (2,50) | 10,93 (2,48) | -0,5 % |
+| `hevc720.mp4` | 1 Hash/s | Standard (6) | 3,71 (0,76) | 3,69 (0,77) | -0,5 % |
+
+`uptime` zu Beginn 21:42 `2,02 2,17 2,17`, am Ende 22:06 `5,54 3,24 2,96` (die 6-Thread-Reihen belasten den Rechner selbst). Einkernig bei jedem Frame spart der Kern 3 bis 7 % (die `bbb30.mp4`-Reihe war durch Fremdlast gestört, Spannweite 35 bis 41 s), im Standardlauf mit 6 Threads nur 0 bis 1,6 % CPU
+(1,0 bis 1,4 % Wand) und bei 1 Hash/s nichts (der Kern kommt dort mit 2 % im Profil kaum vor). Die Vermutung: bei 6 Threads begrenzen die strided Zugriffe der Transponierung Last/Cache/Speicher, nicht die Rechnung. **Das ist eine Vermutung, nicht gemessen.** Weil der Standardlauf und der 1-Hash/s-Lauf unter 3 % bleiben,
+wurde der Kern zurückgenommen (der Patch bleibt unter `/work/perf-reste/stage5/avx2-pdq-gray.patch` für den Fall, dass die einkernige Dichtabtastung wichtig wird: `git apply`, Tests `pdq_fast::tests`, dazu `PDQ_AVX2_ITERS`).
+
+### 17.5 Bitgleichheit [gemessen]
+
+- PDQ-Graustufen: neuer Test `avx2_gray_matches_scalar_luma` (Bits gleich der skalaren Formel `luma`, Formen 8..47 x 1..40, `r4` größer als die Höhe, Rauschen/Randwerte/glatt, unfertige Zeilen unberührt): **200 000 Runden** (`PDQ_AVX2_ITERS`); die vorhandenen Tests gegen `pdqhash` (`all_patterns_all_small_sizes`, `random_images_5000_bit_equal`,
+  `large_frames_bit_equal`, `base64_errors_match_decode_exact`) bestanden mit AVX2-Pfad und mit der Transponierung 8 x 8; die Base64-Wege prüfen daneben den SSE-Rückfall (B64Rows läuft nie über AVX2).
+- YUV→RGB: neuer Test `avx2_matches_sse_kernel` (AVX2-Kern gegen den SSE-Kern direkt auf derselben Zeile; alle 5 Matrizen, beide Bereiche, Paarzahlen 0..100 um die Blockgrenzen 8 und 16, Zufall und Randwerte; der AVX2-Kern allein deckt genau die 16er-Blöcke und lässt den Rest unberührt): **2 Mio. Runden**; dazu `simd_matches_table_path` und `_exhaustive` bestanden.
+- HEVC-MC: `mc_x86::selftest` (alle Breiten 1..=70, N = 8 und 4, echte und Zufallskoeffizienten, Zwischenwerte bis `i16::MIN/MAX`) mit AVX2-Pfaden: **2 Mio. Runden** bestanden.
+- `hash` (Ausgabe plus Exit-Code, SHA-256) der Binärdatei mit AVX2-Graustufen gegen die Basis: **136 Vergleiche gleich, 0 Abweichungen** (34 Dateien: `tears60.mov`, `bbb30.mp4`, `hevc720.mp4`, `hevc1080.mp4`, `hevc1080one.mp4`, `hevc1080s.mp4` und alle 28 Clips von `tests/golden/clips`
+  einschließlich der abgelehnten und defekten; je 1 und 6 Threads, `--seconds-per-hash` 0 und 1). Für die zurückgenommenen Kerne YUV/MC/Transponierung: `hash --seconds-per-hash 0` von `hevc720.mp4` im Probe-Build und in den Zwischenbinärdateien gleich (SHA-256 `2122ef78...fe564`).
+
+### 17.6 Prüfungen am Endstand (Quelltext unverändert gegen `a3fb55d`)
+
+`cargo fmt --check` sauber. `cargo clippy --release --workspace --all-targets`: keine Warnungen. `cargo clippy --release -p oxiframe-wasm -p oxiframe-video-wasm --target wasm32-unknown-unknown`: sauber. `cargo test --release --workspace --no-fail-fast`: 392 bestanden, 8 ignoriert, 1 Fehler (`query_sampling`,
+`dense_query_against_sparse_index`, bekannt, nicht angefasst; gleiche Zahlen wie in 16.3). `scripts/compare-films.sh --threads 6 --ref-dir /work/perf-stage2/ref` auf `tears60.mov`, `bbb30.mp4`, `hevc720.mp4` (läuft zusätzlich einkernig): gleich 3, abgelehnt 0, Abweichungen 0. Die `Cargo.lock`-Dateien und `testdata` sind unverändert,
+keine neuen Abhängigkeiten, keine Symlinks. WASM/NEON-Code wurde nicht berührt; die Kerne liegen (lagen) in `x86_64`-Dateien oder hinter `cfg(target_arch = "x86_64")`.
+
+### 17.7 Nicht gemessen, nicht geprüft
+
+- **AVX-512:** die CPU hat es nicht (`/proc/cpuinfo`); nicht gebaut, nicht gemessen. **Andere CPUs** (AMD Zen mit AVX2 ohne Frequenzabsenkung, neuere Intel-Kerne mit schnellerer 256-Bit-Division/Verschiebung): die Ergebnisse gelten für den i5-8500; auf anderen Kernen kann ein AVX2-Kern mehr bringen. Eine AVX2-Frequenzabsenkung wurde nicht eigens
+  gemessen (Zyklen und Zeit weichen nur im Rahmen der Last-Streuung ab: z. B. `hevc720.mp4`, jeder Frame, Basis 21,7 G Zyklen in 7,75 s gegen AVX2-Graustufen 19,1 G in 7,08 s; Verhältnis Zyklen/Zeit 2,80 bzw. 2,70 GHz auf dem Stand mit YUV-Kern).
+- **Rechner ohne AVX2:** der Rückfall (SSE-Kern) wurde nur über die Base64-Wege und die Reste jenseits der AVX2-Blöcke ausgeführt, nicht auf einer CPU ohne AVX2 und nicht durch Abschalten der Erkennung (kein Schalter dafür gebaut). Da nichts übernommen wurde, ist der Befund hier gegenstandslos.
+- **PDQ-Filterdurchläufe mit 8 Lanes** und **H.264-Entblockung mit zwei Kanten je Aufruf**: nicht gebaut (Begründung in 17.3), nicht gemessen; die Schätzung für `divps` beruht auf Erinnerung an die Durchsatzwerte, nicht auf einer Messung hier.
+- **Zusammenspiel mit Bild-Threads/Pipeline** (Stufe 3/4) nur über die Standard-Läufe mit 6 Threads in 17.4 erfasst; 2- und 4-Thread-Läufe nicht gemessen. 10-Bit-Pfade (`u16`) und ungerade Breiten laufen in YUV/PDQ-Graustufen weiter über die alten Pfade.
+- **Messstreuung:** die Maschine war während der Reihen nie leer; die bbb30-Reihe bei jedem Frame (einkernig, Endstand) streut 35 bis 41 s und ist nur als Richtung zu lesen. Die Grenze von 3 % liegt für YUV (-2,8 %) und die Graustufen (Standardlauf -0,1 bis -1,6 %) nahe genug an der Streuung, dass ein Wiederholen auf leerer Maschine
+  das Ergebnis für YUV kippen könnte (Zyklen: -3,4 % Mittel).
