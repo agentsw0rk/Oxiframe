@@ -33,7 +33,7 @@
   also nicht nur bei `with_threads(n)`; die Soundness dieser Tabellen ist **nicht** unabhängig bewiesen (siehe unten).
 - Threads: `std::thread::scope`/`spawn`, `mpsc`, `Condvar` nur bei `with_threads(n > 1)`. Standard ist 1 Thread: dann
   läuft alles auf dem aufrufenden Thread (`parallel.rs`: „with one band, or one thread, the work runs directly").
-  Die Pipeline darf `with_threads` nie aufrufen (WASM hat keine Threads).
+  Die Pipeline ruft `with_threads` nur nativ im Hash-Pfad und in Läufen mit Bildern auf (`HevcDecoder::with_threads`, streng: jeder Fehler wiederholt den Lauf seriell, siehe `docs/plan-performance.md` Abschnitt 16); im WASM-Modul nie (keine Threads).
 - `std` nötig (`Arc`, `Mutex`, `Condvar`, `OnceLock`), kein `no_std`; `wasm32-unknown-unknown` baut (Modul 0,85 MB)
   und läuft in wasmtime (gemessen, siehe `docs/plan-weitere-formate.md`, Etappe 5 Stufe A).
 - Panics: kein `deny` wie bei filmcraft; 479 `unwrap/expect/panic/assert` im Code, die meisten in `#[cfg(test)]`.

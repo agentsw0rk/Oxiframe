@@ -37,9 +37,10 @@ mod bytes;
 
 pub use oxiframe_core::hash::FrameHash;
 pub use pipeline::{
-    FrameSink, Mode, Options, Report, Stats, hash_track, hash_track_scaled,
-    hash_track_scaled_threads, hash_track_with_frames, hash_track_with_frames_scaled, hash_video,
-    hash_video_indexed, hash_video_indexed_scaled, hash_video_scaled,
+    BufferedImage, FrameSink, Mode, Options, Report, Stats, hash_track,
+    hash_track_buffered_threads, hash_track_scaled, hash_track_scaled_threads,
+    hash_track_with_frames, hash_track_with_frames_scaled, hash_video, hash_video_indexed,
+    hash_video_indexed_scaled, hash_video_scaled,
 };
 pub use source::{ByteSource, SliceSource};
 

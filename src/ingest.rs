@@ -15,8 +15,8 @@ use anyhow::{Result, ensure};
 use image::RgbImage;
 use oxiframe_core::hash::FrameHash;
 use oxiframe_video::{
-    FileSource, Mode, Options, Stats, VideoError, demux, hash_track_scaled_threads,
-    hash_track_with_frames_scaled,
+    FileSource, Mode, Options, Stats, VideoError, demux, hash_track_buffered_threads,
+    hash_track_scaled_threads, hash_track_with_frames_scaled,
 };
 
 /// Wie Frames aus dem Video gewählt und skaliert werden (Metas vPDQ als Vorbild).
@@ -54,10 +54,13 @@ pub const MAX_THREADS_LARGE_FRAMES: usize = 4;
 /// werden alle Teile verworfen und ein einkerniger Voll-Lauf entscheidet; Lesefehler (`io:`) werden nicht
 /// wiederholt.
 ///
-/// Bei H.264 ohne Bilder an `on_frame` (reiner Hash-Lauf) dekodieren große Teile, Filme mit wenigen IDR und kurze Filme
-/// (unter [`MIN_PACKETS_FOR_PARTS`]) zusätzlich bis zu vier Bilder gleichzeitig (`rust_h264::threading`, streng; jeder
+/// Bei H.264 und HEVC dekodieren große Teile, Filme mit wenigen IDR und kurze Filme (unter [`MIN_PACKETS_FOR_PARTS`])
+/// zusätzlich bis zu vier Bilder gleichzeitig (`rust_h264::threading`, `rust_h265::Decoder::with_threads`, streng; jeder
 /// Fehler wiederholt den Lauf seriell, siehe `oxiframe_video::hash_track_scaled_threads`); die Gesamtzahl der Threads
-/// bleibt `threads`. Die Teile laufen dabei nach geschätzter Arbeit absteigend, nicht nach Nummer.
+/// bleibt `threads`. Im reinen Hash-Lauf laufen die Teile nach geschätzter Arbeit absteigend. **Mit Bildern an
+/// `on_frame`** (Embeddings) bleibt die Teilnummer aufsteigend; ein Teil mit mehreren Bild-Threads puffert seine Bilder
+/// (höchstens 32 MiB) und liefert sie erst nach dem erfolgreichen parallelen Lauf (sonst rechnet er seriell und streamt
+/// wie bisher): kein Bild kommt doppelt, die Bilder sind byte-gleich zum seriellen Lauf.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Decode {
     pub threads: usize,
@@ -343,8 +346,28 @@ fn run_full(
     run_full_threads(src, track, sampling, on_frame, 1)
 }
 
-/// Wie [`run_full`]; bei H.264 ohne Bilder an `on_frame` dekodieren `frame_threads` Bilder gleichzeitig (strenger
-/// paralleler Dekoder, bei jedem Fehler der serielle Lauf: byte-gleiches Ergebnis und gleiche Fehler).
+/// Obergrenze der Bildbytes, die ein Lauf (Teil oder kurzer Film) mit Bild-Threads puffert, bevor er sie ausliefert
+/// (Speicher der Embedding-Läufe: höchstens ein Puffer je Arbeiter).
+const MAX_BUFFERED_BYTES: usize = 32 << 20;
+
+/// Passen die erwarteten Bilder (Größe nach Skalierung oder Bildgröße, gewählte Bilder des Anteils `share` des Films)
+/// in [`MAX_BUFFERED_BYTES`]? Wenn nicht, rechnet der Lauf seriell und streamt (sonst wäre ein Abbruch des Puffers
+/// verlorene Arbeit).
+fn buffering_fits(track: &demux::Track, sampling: Sampling, share: f64) -> bool {
+    let Some((w, h)) = sampling.downsample.or(track.dims) else {
+        return false;
+    };
+    let Some(rate) = oxiframe_video::pipeline::frame_rate(track) else {
+        return false;
+    };
+    let every = ((sampling.seconds_per_hash * rate) as u64).max(1) as f64;
+    let images = (track.samples.len() as f64 * share.min(1.0) / every).ceil() + 1.0;
+    images * f64::from(w) * f64::from(h) * 3.0 <= MAX_BUFFERED_BYTES as f64
+}
+
+/// Wie [`run_full`]; bei H.264 und HEVC dekodieren `frame_threads` Bilder gleichzeitig (strenger paralleler Dekoder, bei
+/// jedem Fehler der serielle Lauf: byte-gleiches Ergebnis und gleiche Fehler; mit Bildern an `on_frame` erst nach dem
+/// erfolgreichen parallelen Lauf, siehe [`hash_track_buffered_threads`]).
 fn run_full_threads(
     src: &FileSource,
     track: &demux::Track,
@@ -359,17 +382,39 @@ fn run_full_threads(
     };
     match on_frame {
         None => hash_track_scaled_threads(src, track, &options, sampling.downsample, frame_threads),
-        Some(on_frame) => hash_track_with_frames_scaled(
-            src,
-            track,
-            &options,
-            sampling.downsample,
-            &mut |number, w, h, rgb| {
-                if let Some(image) = RgbImage::from_raw(w, h, rgb.to_vec()) {
-                    on_frame(Frame { number, image });
+        Some(on_frame) => {
+            // Mit Bild-Threads: erst der ganze parallele Lauf, Bilder erst nach seinem Erfolg (kein Bild je doppelt);
+            // bei jedem Fehler oder zu großem Puffer rechnet der serielle Lauf und streamt wie bisher.
+            if frame_threads >= 2
+                && buffering_fits(track, sampling, 1.0)
+                && let Some((report, images)) = hash_track_buffered_threads(
+                    src,
+                    track,
+                    &options,
+                    sampling.downsample,
+                    frame_threads,
+                    MAX_BUFFERED_BYTES,
+                )
+            {
+                for (number, w, h, rgb) in images {
+                    if let Some(image) = RgbImage::from_raw(w, h, rgb) {
+                        on_frame(Frame { number, image });
+                    }
                 }
-            },
-        ),
+                return Ok(report);
+            }
+            hash_track_with_frames_scaled(
+                src,
+                track,
+                &options,
+                sampling.downsample,
+                &mut |number, w, h, rgb| {
+                    if let Some(image) = RgbImage::from_raw(w, h, rgb.to_vec()) {
+                        on_frame(Frame { number, image });
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -429,8 +474,23 @@ mod parts {
     const PARTS_PER_THREAD: u32 = 4;
     /// Bilder, die je laufendem Teil im Kanal liegen dürfen.
     const IMAGES_PER_PART: usize = 2;
+    /// Nur für Tests: Nummer des Teils, dessen Arbeiter mitten im Lauf panikt (-1: keiner).
+    #[cfg(test)]
+    pub(super) static INJECT_PANIC: std::sync::atomic::AtomicI64 =
+        std::sync::atomic::AtomicI64::new(-1);
+
     /// Höchstzahl der Bilder, die ein H.264-Teil gleichzeitig dekodiert (mehr bringt nach Messung nichts, Speicher).
     pub(super) const MAX_FRAME_THREADS: usize = 4;
+
+    /// Gemessene Beschleunigung eines Teils mit 1 bis [`MAX_FRAME_THREADS`] Bild-Threads (grob); `None`: der Codec dekodiert
+    /// seriell. H.264: `bbb30.mp4`, Teil 20/24 (Abschnitt 14.3); HEVC: 1080p-x265 mit einem IRAP (Abschnitt 16).
+    fn frame_thread_speedup(codec: demux::Codec) -> Option<[f64; MAX_FRAME_THREADS]> {
+        match codec {
+            demux::Codec::H264 | demux::Codec::H264AnnexB => Some([1.0, 1.5, 1.8, 2.0]),
+            demux::Codec::Hevc => Some([1.0, 2.2, 2.4, 2.6]),
+            _ => None,
+        }
+    }
 
     /// Ein RGB-Bild eines Teils: Nummer, Breite, Höhe, Bytes.
     type Image = (u64, u32, u32, Vec<u8>);
@@ -481,6 +541,19 @@ mod parts {
         n: usize,
     }
 
+    impl Tokens<'_> {
+        /// Gibt alle Marken bis auf `keep` zurück (z. B. sobald der Teil nur noch Bilder ausliefert oder seriell weiterläuft).
+        fn release_to(&mut self, keep: usize) {
+            if self.n > keep {
+                let give = self.n - keep;
+                self.n = keep;
+                let mut g = lock(&self.shared.gate);
+                g.1 += give;
+                self.shared.gate_wake.notify_all();
+            }
+        }
+    }
+
     impl Drop for Tokens<'_> {
         fn drop(&mut self) {
             let mut g = lock(&self.shared.gate);
@@ -502,9 +575,9 @@ mod parts {
 
     /// Ausführungsplan: die Reihenfolge, in der die Arbeiter die Teile nehmen, und die Zahl der Bild-Threads je Teil.
     ///
-    /// Mit `with_images` (Bilder an `on_frame`) gilt die aufsteigende Teilnummer und jeder Teil einen Thread. Sonst nach
-    /// geschätzter Arbeit absteigend (Zahl der Pakete zwischen den Schlüsselbildern der Teilgrenzen, bei gleichem Wert
-    /// aufsteigende Nummer); bei H.264 bekommt ein Teil, dessen Arbeit die mittlere Last je Thread übersteigt, mehrere
+    /// Mit `with_images` (Bilder an `on_frame`) gilt die aufsteigende Teilnummer (Fenster). Sonst nach geschätzter Arbeit
+    /// absteigend (Zahl der Pakete zwischen den Schlüsselbildern der Teilgrenzen, bei gleichem Wert aufsteigende Nummer).
+    /// Bei H.264 und HEVC bekommt ein Teil, dessen Arbeit die mittlere Last je Thread übersteigt, mehrere
     /// Bild-Threads (`round(Arbeit / mittlere Last)`, 1 bis [`MAX_FRAME_THREADS`]). Nur Reihenfolge und Threadzahl ändern
     /// sich, die Ergebnisse werden nach Teilnummer zusammengesetzt; die Schätzung ist eine Heuristik und beeinflusst nie
     /// das Ergebnis.
@@ -516,36 +589,45 @@ mod parts {
     ) -> (Vec<u32>, Vec<usize>, Vec<bool>) {
         let mut order: Vec<u32> = (0..parts).collect();
         let mut need = vec![1usize; parts as usize];
-        if with_images {
-            return (order, need, vec![true; parts as usize]);
-        }
         let samples = &track.samples;
         let keys: Vec<usize> = std::iter::once(0)
             .chain((1..samples.len()).filter(|&i| samples[i].flags & demux::KEY != 0))
             .collect();
         let (n, total) = (keys.len() as u64, parts as u64);
         let at = |j: u64| keys.get(j as usize).copied().unwrap_or(samples.len());
+        // HEVC: ein nicht leerer Teil an einem CRA dekodiert zusätzlich das GOP davor (Vorlauf, `HevcDecoder::part_range`);
+        // ohne Scan ist der Nal-Typ unbekannt, die Schätzung nimmt den Vorlauf für jeden Teil ab dem zweiten an.
+        let warmup = track.codec == demux::Codec::Hevc;
         let cost = |k: u32| {
             let k = k as u64;
-            at(n * (k + 1) / total).saturating_sub(at(n * k / total))
+            let (a, b) = (n * k / total, n * (k + 1) / total);
+            let own = at(b).saturating_sub(at(a));
+            if warmup && own > 0 && a > 0 {
+                at(b).saturating_sub(at(a - 1))
+            } else {
+                own
+            }
         };
-        order.sort_by_key(|&k| std::cmp::Reverse(cost(k)));
-        let h264 = matches!(track.codec, demux::Codec::H264 | demux::Codec::H264AnnexB);
+        if !with_images {
+            order.sort_by_key(|&k| std::cmp::Reverse(cost(k)));
+        }
         let sum: usize = (0..parts).map(cost).sum();
-        if h264 && threads >= 2 && sum > 0 {
-            // Gemessene Beschleunigung mit 1 bis 4 Bild-Threads (grob): 1,0 / 1,5 / 1,8 / 2,0. Ein Teil bekommt so viele
-            // Threads, wie nötig sind, damit seine Dauer die mittlere Last je Thread (mit 10 % Spiel) nicht übersteigt.
-            const SPEEDUP: [f64; MAX_FRAME_THREADS] = [1.0, 1.5, 1.8, 2.0];
+        if let Some(speedup) = frame_thread_speedup(track.codec)
+            && threads >= 2
+            && sum > 0
+        {
+            // Gemessene Beschleunigung mit 1 bis 4 Bild-Threads (grob, je Codec). Ein Teil bekommt so viele Threads, wie
+            // nötig sind, damit seine Dauer die mittlere Last je Thread (mit 10 % Spiel) nicht übersteigt.
             let load = 1.1 * sum as f64 / threads as f64;
             for k in 0..parts {
-                let f = SPEEDUP
+                let f = speedup
                     .iter()
                     .position(|s| cost(k) as f64 <= load * s)
                     .map_or(MAX_FRAME_THREADS, |p| p + 1);
                 need[k as usize] = f.min(threads);
             }
         }
-        let busy = (0..parts).map(|k| cost(k) > 0).collect();
+        let busy = (0..parts).map(|k| with_images || cost(k) > 0).collect();
         (order, need, busy)
     }
 
@@ -582,11 +664,10 @@ mod parts {
             wake: Condvar::new(),
         };
         // Ohne Bilder ist die Reihenfolge der Teile frei: die größten zuerst (sonst setzt ein spät gestarteter großer
-        // Teil die Wandzeit über seine eigene Dauer hinaus), und große H.264-Teile dekodieren mehrere Bilder zugleich.
+        // Teil die Wandzeit über seine eigene Dauer hinaus), und große H.264- und HEVC-Teile dekodieren mehrere Bilder zugleich.
         // Mit Bildern gilt die Teilnummer (Fenster).
         let (order, need, busy) = plan(track, parts, threads, with_images);
-        let boost =
-            !with_images && matches!(track.codec, demux::Codec::H264 | demux::Codec::H264AnnexB);
+        let boost = frame_thread_speedup(track.codec).is_some();
         verbose(|| {
             format!(
                 "{}: Reihenfolge {order:?}, Bild-Threads {need:?}",
@@ -646,7 +727,7 @@ mod parts {
                             }
                             (k, got)
                         };
-                        let _tokens = Tokens {
+                        let mut held = Tokens {
                             shared: &shared,
                             n: tokens,
                         };
@@ -671,7 +752,7 @@ mod parts {
                                     track,
                                     sampling,
                                     (k, parts),
-                                    tokens.max(1),
+                                    &mut held,
                                     &shared,
                                     &sender,
                                 ) {
@@ -753,12 +834,17 @@ mod parts {
     }
 
     /// Rechnet einen Teil; ein Abbruch wegen eines Fehlers anderswo ist `Skipped`.
+    ///
+    /// Mit Bildern und mehreren Bild-Threads (`held.n`, H.264/HEVC) wird erst der ganze Teil parallel gerechnet und
+    /// gepuffert; nur wenn das ohne Fehler und Panik gelingt, gibt der Teil die Marken zurück und liefert die Bilder
+    /// (aufsteigend, byte-gleich zum seriellen Lauf) in den Kanal. Sonst rechnet er seriell und streamt wie bisher, und
+    /// dessen Ergebnis oder Fehler gilt: kein Bild kommt je doppelt.
     fn run_part(
         src: &FileSource,
         track: &demux::Track,
         sampling: Sampling,
         (k, parts): (u32, u32),
-        frame_threads: usize,
+        held: &mut Tokens<'_>,
         shared: &Shared,
         sender: &Option<SyncSender<Image>>,
     ) -> Outcome {
@@ -767,22 +853,57 @@ mod parts {
             mode: Mode::SkipNonRef,
             part: Some((k, parts)),
         };
-        let run = catch_unwind(AssertUnwindSafe(|| match sender {
-            None => {
-                hash_track_scaled_threads(src, track, &options, sampling.downsample, frame_threads)
+        let frame_threads = held.n.max(1);
+        let run = catch_unwind(AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if INJECT_PANIC.load(Ordering::SeqCst) == i64::from(k) {
+                panic!("eingeschleuste Panik im Arbeiter");
             }
-            Some(tx) => hash_track_with_frames_scaled(
+            let send = |n, w, h, rgb: Vec<u8>| {
+                // Der Empfänger hat aufgegeben oder ein Teil ist gescheitert: den Teil abbrechen.
+                if let Some(tx) = sender
+                    && (shared.is_failed() || tx.send((n, w, h, rgb)).is_err())
+                {
+                    resume_unwind(Box::new(Aborted));
+                }
+            };
+            let Some(_) = sender else {
+                return hash_track_scaled_threads(
+                    src,
+                    track,
+                    &options,
+                    sampling.downsample,
+                    frame_threads,
+                );
+            };
+            if frame_threads >= 2 {
+                if buffering_fits(track, sampling, 4.0 / f64::from(parts))
+                    && let Some((report, images)) = hash_track_buffered_threads(
+                        src,
+                        track,
+                        &options,
+                        sampling.downsample,
+                        frame_threads,
+                        MAX_BUFFERED_BYTES,
+                    )
+                {
+                    // Der parallele Lauf ist fertig: die Marken sind frei, während die Bilder (langsam) abgenommen werden.
+                    held.release_to(0);
+                    for (n, w, h, rgb) in images {
+                        send(n, w, h, rgb);
+                    }
+                    return Ok(report);
+                }
+                // Seriell weiter (kein Puffer möglich oder der parallele Lauf scheiterte): ein Thread genügt.
+                held.release_to(1);
+            }
+            hash_track_with_frames_scaled(
                 src,
                 track,
                 &options,
                 sampling.downsample,
-                &mut |n, w, h, rgb| {
-                    // Der Empfänger hat aufgegeben oder ein Teil ist gescheitert: den Teil abbrechen.
-                    if shared.is_failed() || tx.send((n, w, h, rgb.to_vec())).is_err() {
-                        resume_unwind(Box::new(Aborted));
-                    }
-                },
-            ),
+                &mut |n, w, h, rgb| send(n, w, h, rgb.to_vec()),
+            )
         }));
         match run {
             Ok(Ok(report)) => Outcome::Done(report),
@@ -1097,24 +1218,89 @@ mod parts_tests {
 
     #[test]
     fn parts_equal_the_single_core_run_with_images() {
-        let (hashes, images) = reference("h264_b3.mp4");
-        assert!(hashes.len() > 5);
-        for threads in [2, 4, 8] {
-            let (h, i) = parts_run("h264_b3.mp4", threads, None).unwrap();
-            assert_eq!(json(&h), json(&hashes), "{threads} Threads: Hashes");
-            assert_eq!(i, images, "{threads} Threads: Bilder");
+        // Teile mit Bildern rechnen große Teile mit Bild-Threads (gepuffert, erst nach dem Erfolg geliefert).
+        for name in [
+            "h264_b3.mp4",
+            "h264_b3.ts",
+            "hevc_main.mp4",
+            "hevc_main10.mkv",
+        ] {
+            let (hashes, images) = reference(name);
+            assert!(hashes.len() > 5, "{name}");
+            for threads in [2, 3, 4, 6, 8] {
+                let (h, i) = parts_run(name, threads, None).unwrap();
+                assert_eq!(json(&h), json(&hashes), "{name}, {threads} Threads: Hashes");
+                assert_eq!(i, images, "{name}, {threads} Threads: Bilder");
+            }
         }
     }
 
     #[test]
     fn failing_part_falls_back_without_duplicate_or_missing_images() {
-        let (hashes, images) = reference("h264_b3.mp4");
-        // K = 16 bei 4 Threads: Teil 0 (nichts geliefert), mitten drin, letzter Teil. Die nicht leeren Teile
-        // liegen im vorderen Bereich, also liefern auch spätere Teile schon Bilder vor dem Rückfall.
-        for inject in [0, 1, 2, 5, 15] {
-            let (h, i) = parts_run("h264_b3.mp4", 4, Some(inject)).unwrap();
-            assert_eq!(json(&h), json(&hashes), "Teil {inject}: Hashes");
-            assert_eq!(i, images, "Teil {inject}: Bilder (aufsteigend, einmal)");
+        for name in ["h264_b3.mp4", "hevc_main.mp4"] {
+            let (hashes, images) = reference(name);
+            // K = 16 bei 4 Threads: Teil 0 (nichts geliefert), mitten drin, letzter Teil. Die nicht leeren Teile
+            // liegen im vorderen Bereich, also liefern auch spätere Teile schon Bilder vor dem Rückfall.
+            for inject in [0, 1, 2, 5, 15] {
+                let (h, i) = parts_run(name, 4, Some(inject)).unwrap();
+                assert_eq!(json(&h), json(&hashes), "{name}, Teil {inject}: Hashes");
+                assert_eq!(
+                    i, images,
+                    "{name}, Teil {inject}: Bilder (aufsteigend, einmal)"
+                );
+            }
+        }
+    }
+
+    /// Ein Arbeiter panikt mitten in einem Teil (mit Bild-Threads und Marken, mit und ohne Bilder): kein Hänger (die
+    /// Marken kommen zurück, wartende Arbeiter wachen auf), Ergebnis und Bilder wie einkernig (Rückfall).
+    #[test]
+    fn worker_panic_does_not_hang_and_gives_the_single_core_result() {
+        for name in ["h264_b3.mp4", "hevc_main.mp4"] {
+            let (hashes, images) = reference(name);
+            let path = clip(name);
+            let src = FileSource::open(&path).unwrap();
+            let track = demux::open_with(&src, u64::MAX).unwrap();
+            for threads in [2, 4, 6] {
+                for k in [0u32, 1, 3, 4 * threads as u32 - 1] {
+                    for with_images in [false, true] {
+                        parts::INJECT_PANIC
+                            .store(i64::from(k), std::sync::atomic::Ordering::SeqCst);
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        std::thread::scope(|scope| {
+                            scope.spawn(|| {
+                                let mut got = Images::new();
+                                let r = if with_images {
+                                    parts::run(
+                                        &path,
+                                        &src,
+                                        &track,
+                                        SAMPLING,
+                                        threads,
+                                        Some(&mut |f: Frame| {
+                                            got.push((f.number, f.image.into_raw()))
+                                        }),
+                                        None,
+                                    )
+                                } else {
+                                    parts::run(&path, &src, &track, SAMPLING, threads, None, None)
+                                };
+                                let _ = tx.send(r.map(|r| (json(&r.frames), got)));
+                            });
+                            let (h, i) = rx
+                                .recv_timeout(std::time::Duration::from_secs(120))
+                                .expect("kein Hänger")
+                                .unwrap();
+                            let what = format!("{name}, {threads} Threads, Panik in Teil {k}");
+                            assert_eq!(h, json(&hashes), "{what}: Hashes");
+                            if with_images {
+                                assert_eq!(i, images, "{what}: Bilder");
+                            }
+                        });
+                        parts::INJECT_PANIC.store(-1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            }
         }
     }
 
@@ -1163,7 +1349,13 @@ mod parts_tests {
     /// einkernig, auch mit eingeschleustem Fehler in jedem Teil (Rückfall, kein Hänger bei wartenden Arbeitern).
     #[test]
     fn hash_only_parts_with_frame_threads_equal_the_single_core_run() {
-        for name in ["h264_b3.mp4", "h264_b3.mkv", "h264_b3.ts"] {
+        for name in [
+            "h264_b3.mp4",
+            "h264_b3.mkv",
+            "h264_b3.ts",
+            "hevc_main.mp4",
+            "hevc_main10.mkv",
+        ] {
             let (hashes, _) = reference(name);
             let path = clip(name);
             let src = FileSource::open(&path).unwrap();

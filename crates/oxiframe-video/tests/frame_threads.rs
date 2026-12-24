@@ -1,4 +1,4 @@
-//! Bild-Threads im H.264-Dekoder (`hash_track_scaled_threads`): Ergebnis und Fehler müssen die des seriellen Laufs
+//! Bild-Threads im H.264- und HEVC-Dekoder (`hash_track_scaled_threads`): Ergebnis und Fehler müssen die des seriellen Laufs
 //! sein, auch bei beschädigten Strömen (der parallele Dekoder arbeitet streng und wiederholt bei jedem Fehler seriell).
 //! Mehrfach wiederholt, weil ein Rennen nur manchmal sichtbar wird.
 
@@ -70,6 +70,9 @@ fn threaded_decoding_equals_serial_on_golden_clips() {
         "h264_hi10.mkv",
         "h264_gray.mp4",
         "reject_444.mp4",
+        "hevc_main.mp4",
+        "hevc_main10.mkv",
+        "reject_hevc.ts",
     ] {
         check(&clip(name), 5);
     }
@@ -78,27 +81,66 @@ fn threaded_decoding_equals_serial_on_golden_clips() {
 /// Beschädigte Kopien (feste Zufallsfolge): gleiches Ergebnis, gleiche Fehlermeldung wie der serielle Lauf.
 #[test]
 fn threaded_decoding_equals_serial_on_damaged_streams() {
+    for name in [
+        "h264_b3.mp4",
+        "h264_b3.mkv",
+        "h264_b3.ts",
+        "hevc_main.mp4",
+        "hevc_main10.mkv",
+    ] {
+        damaged(&clip(name), 1..=10, 2);
+    }
+}
+
+/// Beschädigte Kopien von `path` (je Startwert der festen Zufallsfolge 1 bis 5 überschriebene Bytes): Ergebnis und
+/// Fehlertext gleich dem seriellen Lauf.
+fn damaged(path: &Path, seeds: std::ops::RangeInclusive<u64>, repeats: usize) {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("frame_threads");
     std::fs::create_dir_all(&dir).unwrap();
-    for name in ["h264_b3.mp4", "h264_b3.mkv", "h264_b3.ts"] {
-        let data = std::fs::read(clip(name)).unwrap();
-        let ext = name.rsplit('.').next().unwrap();
-        for seed in 1..=10u64 {
-            let mut bytes = data.clone();
-            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-            let mut next = || {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                state
-            };
-            for _ in 0..=(next() % 5) {
-                let at = bytes.len() / 10 + (next() as usize) % (bytes.len() * 8 / 10);
-                bytes[at] = next() as u8;
-            }
-            let path = dir.join(format!("{seed}.{ext}"));
-            std::fs::write(&path, &bytes).unwrap();
-            check(&path, 2);
+    let data = std::fs::read(path).unwrap();
+    let name = path.file_stem().unwrap().to_string_lossy().to_string();
+    let ext = path.extension().unwrap().to_string_lossy().to_string();
+    for seed in seeds {
+        let mut bytes = data.clone();
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..=(next() % 5) {
+            let at = bytes.len() / 10 + (next() as usize) % (bytes.len() * 8 / 10);
+            bytes[at] = next() as u8;
         }
+        let copy = dir.join(format!("{name}_{seed}.{ext}"));
+        std::fs::write(&copy, &bytes).unwrap();
+        check(&copy, repeats);
+        let _ = std::fs::remove_file(&copy);
+    }
+}
+
+/// Optional (`OXIFRAME_THREAD_CLIPS` = Ordner mit `*.mp4`/`*.mkv`/`*.ts`, z. B. die 18 mit `libx265` erzeugten Clips von
+/// `hevc_bitexact.rs`): jeder Clip und beschädigte Kopien davon, 2 bis 4 Bild-Threads.
+#[test]
+fn threaded_decoding_equals_serial_on_a_clip_directory() {
+    let Some(dir) = std::env::var_os("OXIFRAME_THREAD_CLIPS") else {
+        return;
+    };
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            matches!(
+                p.extension().and_then(|e| e.to_str()),
+                Some("mp4" | "mkv" | "ts")
+            )
+        })
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "keine Clips im Ordner");
+    for path in &files {
+        check(path, 3);
+        damaged(path, 1..=4, 1);
     }
 }

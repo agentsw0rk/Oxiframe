@@ -29,6 +29,8 @@ RGB-Umrechnung wie `ffmpeg -cpuflags 0`, gleiche PDQ-Hashes wie Metas Referenz).
 14. Stufe 3: Pipeline und Parallelität (2026-12-22)
 
 15. WASM-Laufzeitprüfung nach Stufe 3 (2026-12-23)
+
+16. Stufe 4: Reste (HEVC-Threads, Embedding-Threads) (2026-12-24)
 ## 0. Kurzfassung
 
 - **Gegen den einkernigen Voll-Lauf der eigenen Kette** (`--threads 1`, `tears60.mov` 17,7 s) ist 20-fach unter
@@ -506,6 +508,8 @@ Prüfung der Bitgleichheit in jeder Stufe: `cargo test --release --workspace` (G
 ## 9. Ergebnis
 
 Stand: **Stufe 0 gemessen** (2026-12-21, Abschnitt 10) und **Stufe 1 durchgeführt** (2026-12-21, Abschnitt 11). Von den fünf Hebeln ist nur e (mehrere Videos gleichzeitig bei `index build` und `embed-index build`) übernommen: Wand 1,78-fach (`index build`, 12 Clips) und 1,65-fach (`embed-index build`, 8 Clips), Dateien byte-gleich zum seriellen Lauf. a (LTO/`codegen-units`, höchstens 2,3 % CPU) und c (`hevc::scan` teilen, höchstens 1,1 %, `scan` hat nur 0,01 % der CPU) sind verworfen, b (Puffer-Pool, Obergrenze 3,3 %) nicht umgesetzt, d (`MAX_DEFAULT_THREADS`) auf 6 Kernen nicht belegbar und unverändert. Die CPU-Zeit einzelner Videos ist durch Stufe 1 **nicht** gesunken (Ziel 5 bis 15 % verfehlt); 20-fach bleibt ungeprüft. Die Kette `hash` ist unverändert (Hashes und Fehlercodes gleich: `scripts/compare-films.sh` 3 von 3 gleich). `cargo test --release --workspace --no-fail-fast`: 382 bestanden, 1 Fehler (`query_sampling`, bekannt: Versatz +5,1 statt +5,0, abhängig vom Inhalt von `testdata`, nicht angefasst). Stufe 2 teilweise durchgeführt (Abschnitt 12): native SSE2-Kerne für die H.264-Entblockung und die Kantentransponierung, bitgleich zu `scalar`, CPU einkernig -17,2 % (`tears60.mov`) und -10,6 % (`bbb30.mp4`), HEVC unverändert; AVX2, weitere Kerne und PDQ x86 nicht umgesetzt. **Stufe 2, Teil 2 (2026-12-22, Abschnitt 13):** vier weitere native Kerne nach Messbefund, alle bitgleich (Differenztests, `compare-films` 3 gleich): PDQ mit SSE (-8,1 % bei jedem Frame, `bbb30.mp4`), YUV→RGB als Ganzzahlkern mit SSSE3/SSE4.1 (-13,8 %), HEVC-Bewegungskompensation (-9,2 %, `hevc720.mp4`), H.264 gewichtete Bi-Prädiktion (-6,3 %, `bbb30.mp4`). Gesamt gegen `8eb3fef`, einkernig: bei 1 Hash/s -1,0 % (`tears60.mov`), -8,3 % (`bbb30.mp4`), -11,8 % (`hevc720.mp4`), bei jedem Frame -17,0 % / -22,1 % / -25,7 %; mit 6 Threads -3 bis -7 % (1 Hash/s) und -10 bis -13 % (jeder Frame). Verworfen: Cache-Blockung der PDQ-Transponierung (+2 %, Rauschen); nicht umgesetzt wegen unter 3 %: H.264-IDCT/Residuum/Intra, Skalierer; AVX2 nicht belegt. Das Ziel 1,3- bis 2-fach auf die Decoder-CPU bleibt bei 1 Hash/s verfehlt (höchstens 1,13-fach), 20-fach ungeprüft. **Stufe 3 (2026-12-22, Abschnitt 14, teilweise):** (3a) HEVC-CPU bei 6 Threads: Ursache war der Vorlauf leerer Teile (nicht `hevc::scan`), behoben bitgleich, CPU 5,17 -> 3,76 s, Wand 1,07 -> 0,83 s (`hevc720.mp4`); (3b) Teile nach geschätzter Arbeit absteigend verteilt (Hash-Pfad), Referenzbilder vor der Teilgrenze überspringen (4.3) **nicht gebaut** (würde Fehler in unbenutzten Referenzpaketen verbergen, Gewinn höchstens wenige %); (3c) `ThreadedDecoder` angeschlossen, **streng** (jeder Fehler wiederholt den Lauf seriell, gleiche Meldungen und Exit-Codes): `bbb30.mp4` 6 Threads 3,10 -> 2,76 s (-11 %, Ziel 2,1 bis 2,7 s knapp verfehlt), 4 Threads 3,69 -> 2,92 s, Ein-IDR-Film 6 Threads 2,3-fach, kurzer 1080p-Film 2,1-fach; 608 Läufe und 384 Vergleiche auf beschädigten Dateien ohne Abweichung, `compare-films` 3 gleich, Tests 388 bestanden (1 bekannter Fehler `query_sampling`); (3d) MPEG-2 ohne Messbefund nicht begonnen; Bild-Threads nur im Hash-Pfad ohne Bilder, nicht für WASM. Stufe 4 nicht begonnen.
+
+**Stufe 4, Reste (2026-12-24, Abschnitt 16):** (A) HEVC-Bild-Threads (`rust_h265::Decoder::with_threads`) streng im Hash-Pfad angeschlossen (jeder Fehler, jede Panik, jede Abweichung wiederholt den Lauf seriell): 1080p-x265 mit einem IRAP oder kurz 2,1- bis 2,5-fach schneller (-53 bis -60 % Wand), mit 7 IRAP -9 bis -13 %, `hevc720.mp4` nur bei 6 Threads -5 % (sonst unverändert); 608 Läufe, 384 Vergleiche auf beschädigten Dateien und 224 Golden-Vergleiche ohne Abweichung, kein stiller Rückfall. (B) Bild-Threads bei Läufen mit Bildern (Embeddings): Teile puffern ihre Bilder und liefern sie erst nach dem erfolgreichen parallelen Lauf (sonst seriell wie bisher, nie ein Bild doppelt), `embed-index build` auf `bbb30.mp4` mit 6 Threads -10 bis -11 % (12,6 -> 11,4 s), `hevc1080one.mp4` -14 bis -16 %, bei 2 und 4 Threads auf `bbb30.mp4` keine Wirkung (-1,6/-1,8 %, unter 3 %); Indexdateien in 180 Läufen byte-gleich, Speicher unverändert. WASM unverändert (Fuel identisch, 8 Läufe bitgleich); `compare-films` 3 gleich, Tests 392 bestanden (1 bekannter Fehler `query_sampling`).
 
 ## 10. Stufe 0: Messung (2026-12-21)
 
@@ -1051,12 +1055,12 @@ und von der fremden Last bestimmt (nicht weiter untersucht). Ein-IDR-Filme errei
 ### 14.5 Nicht umgesetzt, verworfen, nicht geprüft
 
 - **3d MPEG-2 Zeilen/Slices (3.4/10):** nicht begonnen, **kein Messbefund**: `mpeg2.ts` (480 Pakete, 1,05 s) liegt unter der Grenze für Teile, ein langer MPEG-2-Clip fehlt (10.6).
-- **HEVC `with_threads` / Frame-Threads (3.4/5):** nicht begonnen (nicht Teil der Etappen 3a bis 3d dieser Stufe); HEVC profitierte nur von 3a.
+- **HEVC `with_threads` / Frame-Threads (3.4/5):** in Stufe 4 umgesetzt (Abschnitt 16.1); hier nicht begonnen.
 - **Referenzbilder vor einer Teilgrenze überspringen (4.3):** nicht gebaut, Begründung in 14.2.
 - **Pipeline-Stufen (Dekodieren | Skalieren/PDQ, 3.4/1):** nicht gebaut und nicht gemessen: bei 1 Hash/s sind YUV→RGB und PDQ 2 bis 5 % der CPU (10.2), unter der Grenze; bei jedem Frame (ein Drittel der CPU)
   wurden weder Pipeline-Stufen noch Bild-Threads gemessen (`--seconds-per-hash 0` fehlt für `bbb30.mp4` und `oneidr.mp4`).
 - **Slice-Threads H.264 (3.4/4), WPP:** nicht begonnen.
-- **Bild-Threads für Läufe mit Bildern an `on_frame`** (Embeddings, `--downsample`-Bilder): nicht freigegeben, weil das Wiederholen nach einem Fehler Bilder doppelt liefern würde; dort laufen die Teile wie bisher aufsteigend.
+- **Bild-Threads für Läufe mit Bildern an `on_frame`** (Embeddings, `--downsample`-Bilder): in Stufe 4 umgesetzt (Abschnitt 16.2, gepuffert); hier nicht freigegeben, weil das Wiederholen nach einem Fehler Bilder doppelt liefern würde; dort laufen die Teile wie bisher aufsteigend.
 - **Feldkodierung (MBAFF/PAFF)** läuft über den seriellen Rückfall (`h264_mbaff.mp4`/`.ts` in den Tests geprüft; der parallele Dekoder lehnt Feldbilder im strengen Modus ab, MBAFF-Bilder (Vollbilder) nicht);
   4:2:2- und 10-Bit-H.264 durch den Test mit den Golden-Clips bitgleich, aber **nicht** auf Zeit gemessen.
 - **Nicht gemessen:** Bild-Threads bei `--seconds-per-hash 0`; `tears60.mov` bei 2 und 4 Threads; Speicher bei 4K; Auswirkung auf `index build`/`embed-index build` (Bild-Threads dort nur im Hash-Pfad; Embeddings laufen ohne); WASM-Läufe (`scripts/wasmrun --ref`);
@@ -1113,3 +1117,114 @@ Größter Einzelaufruf (Fuel-Budget, 8 Teile): `tears60.mov` skip 1,57·10¹⁰ 
 - `oxiframe-wasm` (Kern-Modul): nur gebaut, Unit-Tests nativ und ein `info`-Aufruf in wasmtime (17 430 Fuel, 1,1 MiB). Der Korpus-Lauf von `wasmrun` (`testdata/corpus`) ist nicht vorhanden, `hash_frames`/`compare` im Modul daher nicht gegen die native Ausgabe verglichen. Das Modul ist gegenüber dem alten Bau (2026-12-14) nicht byte-gleich; wegen der Änderung an `pdq_fast.rs` (v128-Pfad unverändert) ist die PDQ-Prüfung indirekt durch die Video-Läufe belegt (dort läuft derselbe v128-PDQ).
 - Kein ffmpeg-Referenzlauf für `mpeg2.ts` (nur native CLI); kein PS-Clip (nur ein Transportstrom vorhanden); nur `--seconds-per-hash 1`, keine `--downsample`-/Embedding-Läufe, keine Läufe bei 4K, nur 4 Threads (nicht 6).
 - Keine Aufschlüsselung des Fuel-Aufschlags nach Commits (siehe oben); Wanduhr nicht ausgewertet (Fremdlast).
+
+## 16. Stufe 4: Reste (HEVC-Threads, Embedding-Threads) (2026-12-24)
+
+Zwei Reste aus 14.5: (A) HEVC `with_threads` im Hash-Pfad, (B) Bild-Threads auch bei Läufen mit Bildern an `on_frame` (Embeddings). Alle Zahlen **[gemessen]** am 2026-12-24 (17:00 bis 19:20 Uhr), derselbe Rechner
+(6 Kerne), Release-Build, `CARGO_TARGET_DIR=/work/ahornblatt-target`. Basis ist `HEAD` (`6a95a72`) als Binärkopie (`oxiframe.base`), neu der Stand dieser Stufe (`oxiframe.new`), beide aus demselben Quellbaum;
+**die Maschine war nicht leer** (fremde Dauerlast, `uptime` je Reihe unten, Last 1 bis 9). Deshalb **abwechselnd** gemessen (Basis, neu, Basis, neu, ...), Median aus 5 [Min..Max] nach einem verworfenen Vorlauf je Binärdatei.
+Befehl je Zeile: `/usr/bin/time -f "%e %U %S %M" oxiframe.<base|new> --threads T hash CLIP` (CPU = user + sys, Speicher = Spitzen-RSS); Schleife in Shell im Scratchpad (nicht im Repository). Python wurde nicht benutzt.
+Testmaterial (nicht im Repository, `/work/perf-reste/`, mit lokalem `ffmpeg`/`libx265` aus `bbb30.mp4` erzeugt, `-preset veryfast -crf 24`, nur als Werkzeug): `hevc1080.mp4` (1920x1080, 902 Pakete, 7 IRAP),
+`hevc1080one.mp4` (902 Pakete, **1 IRAP**, `keyint=9999`), `hevc1080s.mp4` (die ersten 14 s, 420 Pakete, 5 IRAP, kurzer Film); dazu `hevc720.mp4` (`/work/oxiframe-measure`, 600 Pakete, 13 IRAP). Die Hashes aller vier
+Clips sind bei 1, 2, 4, 6 Threads gleich dem einkernigen Lauf der Basis; `scripts/compare-films.sh --threads 6` mit ffmpeg-Referenz auf den drei 1080p-Clips: gleich 3, Abweichungen 0.
+
+### 16.1 Etappe A: HEVC-Bild-Threads (`rust_h265::Decoder::with_threads`) [umgesetzt, streng]
+
+**Was:** `HevcDecoder::with_threads(n)` (`crates/oxiframe-video/src/hevc.rs`) schaltet `with_threads` des Dekoders ein (Bild-Threads, bei `entropy_coding_sync_enabled_flag` auch Wellenfront). `hash_track_scaled_threads` (`pipeline.rs`) ruft ihn
+jetzt auch für HEVC auf, mit derselben Regel wie bei H.264 (3c): **streng**, jeder Fehler (auch ein später gemeldeter aus `Decoder::next_error`, geprüft nach jedem NAL und nach `flush`), jede Panik und jede Abweichung der Bildzahl
+wiederholt den **ganzen Lauf mit dem seriellen Dekoder**, dessen Ergebnis oder Fehler gilt (gleiche `unsupported:<grund>`-Meldungen und Exit-Codes). Zuteilung je Teil in `parts::plan` (`src/ingest.rs`) wie bei H.264: Bild-Threads nach
+geschätzter Arbeit, Gesamtzahl der Marken bleibt `threads`, 1 bis 4 je Teil, Beschleunigungstabelle HEVC `1,0 / 2,2 / 2,4 / 2,6` (gemessen an einem Teil, siehe unten). Dazu eine Korrektur der Schätzung: ein nicht leerer HEVC-Teil dekodiert
+zusätzlich das GOP vor seinem CRA (Vorlauf, 3a); die Schätzung zählt dieses GOP jetzt für jeden Teil ab dem zweiten mit (ohne Scan ist der NAL-Typ unbekannt, also eine Obergrenze). `third_party/rust_h265` ist **nicht** geändert
+(nur `ORIGIN.md`). Nicht für WASM: `HevcDecoder::new` bleibt einkernig, `frame_threads` ist dort immer 1 (Abschnitt 16.4).
+
+**Skalierung eines einzelnen Teils** (`oxiframe-video --skip hevc1080one.mp4`, `OXIFRAME_VIDEO_FRAME_THREADS=n`, gleiche Hashes bei allen n): Wand 6,18 / 2,74 / 2,59 / 2,31 / 2,13 s bei 1 / 2 / 3 / 4 / 6 Bild-Threads (2,25 / 2,4 / 2,7 / 2,9-fach),
+CPU 6,2 / 6,7 / 6,9 / 6,9 / 7,0 s, RSS 68 / 94 / 106 / 123 / 147 MiB (rund 16 MiB je zusätzlichem Thread, unter der Grenze 150 MiB je Thread bei 1080p). x265 setzt Wellenfront standardmäßig; ob andere Encoder (ohne WPP) ähnlich skalieren, ist **nicht gemessen**.
+
+**Wand / CPU, Median aus 5 [Min..Max], abwechselnd:**
+
+| Clip, 1 Hash/s | Threads | Basis Wand / CPU | neu Wand / CPU | Änderung Wand | RSS Basis / neu |
+|---|---|---|---|---|---|
+| `hevc1080.mp4` (7 IRAP) | 2 | 6,50 [6,40..6,61] / 11,41 | **5,91** [5,80..6,11] / 11,36 | **-9 %** | 145 / 145 MiB |
+| | 4 | 3,95 [3,90..4,08] / 12,10 | **3,45** [3,42..3,51] / 12,37 | **-13 %** | 252 / 270 MiB |
+| | 6 | 3,53 [3,42..3,67] / 12,68 | **3,16** [2,84..3,27] / 13,10 | **-10 %** | 350 / 337 MiB |
+| `hevc1080one.mp4` (1 IRAP) | 2 | 6,05 [6,01..6,22] / 6,07 | **2,83** [2,60..2,87] / 6,78 | **-53 %** | 69 / 92 MiB |
+| | 4 | 6,02 [5,95..6,09] / 6,06 | **2,42** [2,38..2,60] / 7,12 | **-60 %** | 69 / 122 MiB |
+| | 6 | 6,00 [5,86..6,27] / 6,07 | **2,53** [2,35..4,68] / 7,21 | **-58 %** | 70 / 132 MiB |
+| `hevc1080s.mp4` (14 s, 420 Pakete) | 2 | 5,10 [5,08..6,04] / 5,08 | **2,37** [2,35..2,59] / 5,59 | **-54 %** | 70 / 91 MiB |
+| | 4 | 5,07 [5,05..5,14] / 5,07 | **2,03** [2,01..2,06] / 6,04 | **-60 %** | 70 / 122 MiB |
+| | 6 | 5,07 [5,05..5,12] / 5,07 | **2,01** [2,00..2,08] / 6,01 | **-60 %** | 70 / 122 MiB |
+| `hevc720.mp4` (13 IRAP) | 2 | 1,31 [1,30..1,37] / 2,61 | 1,34 [1,33..1,38] / 2,57 | +2 % (Rauschen) | 65 / 66 MiB |
+| | 4 | 0,94 [0,93..0,97] / 3,45 | 0,95 [0,93..0,98] / 3,43 | +1 % (Rauschen) | 117 / 119 MiB |
+| | 6 | 0,76 [0,72..0,87] / 3,65 | **0,72** [0,69..0,81] / 3,67 | -5 % | 165 / 167 MiB |
+
+`uptime` der Reihe: Beginn 17:12 `2,09 2,17 1,66`, Ende 17:26 `3,38 3,40 2,70`. Die zwei Zielklassen: **Filme mit wenigen IRAP und kurze Filme** (1080p) werden 2,1- bis 2,5-fach schneller (CPU +10 bis +19 %); die Teile-Läufe mit gleichmäßigen Teilen
+(`hevc720.mp4`) bekommen **keine** Bild-Threads (jeder Teil liegt unter der mittleren Last), dort ändert sich nur bei 6 Threads etwas (-5 %, durch die genauere Schätzung und die Zusatz-Marken am Ende; bei 2 und 4 Threads +1 bis +2 %
+innerhalb des Rauschens). Das Abbruchkriterium (unter 3 % auf den Zielclips) greift für die 1080p-Clips nicht; für `hevc720.mp4` ist der Gewinn bei 2 und 4 Threads **null** (nicht freigegeben als Gewinn, nur als „nicht schlechter“).
+Speicher je Thread liegt bei 1080p unter 25 MiB (Spitze `hevc1080one.mp4` 6 Threads: 132 MiB gegen 70 MiB mit 4 Bild-Threads).
+
+**Fehlerverhalten und Bitgleichheit [gemessen]:**
+
+- **608 Läufe** (`hevc720.mp4`, `hevc1080.mp4`, `hevc1080one.mp4`, `hevc1080s.mp4`; je Clip 50 Läufe bei 2, 4 und 6 Threads und 2 bei 1 Thread) mit `OXIFRAME_VERBOSE`: SHA-256 der Ausgabe gleich dem einkernigen Lauf der Basis, **0 Abweichungen, 0 Rückfälle**
+  (neu: `OXIFRAME_VERBOSE` meldet auch den stillen Rückfall eines Teils auf den seriellen Dekoder, „Lauf mit Bild-Threads verworfen“; ohne diese Zeile wäre ein dauernd scheiternder paralleler Pfad nur an der Zeit zu erkennen).
+- 224 Vergleiche Basis gegen neu (Ausgabe, Exit-Code, Fehlertext) auf allen 28 Clips von `tests/golden/clips` (darunter `hevc_main.mp4`, `hevc_main10.mkv`, `reject_hevc.ts`) bei 1, 2, 4, 6 Threads, mit und ohne erzwungene Teile (`OXIFRAME_MIN_PACKETS_FOR_PARTS=0`): 0 Abweichungen.
+- **384 Vergleiche auf 48 beschädigten Kopien** (1 bis 6 zufällige Bytes überschrieben, 12 Kopien je von `hevc_main.mp4`, `hevc_main10.mkv`, `open_gop.mkv`, `pyramid.mp4`; 1/2/4/6 Threads, mit und ohne erzwungene Teile): Ausgabe, Exit-Code und Fehlertext gleich, 0 Abweichungen;
+  36 dieser Läufe fielen auf den seriellen Dekoder zurück (der parallele Lauf war gescheitert).
+- Tests: `crates/oxiframe-video/tests/frame_threads.rs` jetzt mit `hevc_main.mp4`, `hevc_main10.mkv`, `reject_hevc.ts` (drei Modi, 2/3/4 Bild-Threads, je 5-mal), beschädigten Kopien beider HEVC-Clips (je 10 Startwerte) und einem optionalen Lauf über einen
+  Ordner (`OXIFRAME_THREAD_CLIPS`): mit den 18 von `hevc_bitexact.rs` beschriebenen `libx265`-Fällen (u. a. `slices`, `wpp`, `nowpp_nosao`, `open_gop`, `interlaced`, `lossless`, `weighted`, `main10`, `bt2020_10`) und je 4 beschädigten Kopien: alle gleich seriell.
+- **Panik-Test:** `hevc::tests::panic_during_a_threaded_run_falls_back_to_the_serial_result` löst in einem Lauf mit 4 Bild-Threads eine Panik des aufrufenden Threads mitten im Strom aus (Paket 0, 1, 9, 20, 40; Haken nur in `#[cfg(test)]`): kein Hänger (120-s-Wächter,
+  der Dekoder mit laufenden Bild-Threads wird beim Abwickeln freigegeben), Ergebnis gleich seriell. `ingest::parts_tests::worker_panic_does_not_hang_and_gives_the_single_core_result`: Panik des Arbeiters in Teil 0, 1, 3 und dem letzten (2/4/6 Threads, H.264 und HEVC, mit und ohne
+  Bilder; Marken kommen zurück, wartende Arbeiter wachen auf, Rückfall liefert das Ergebnis des einkernigen Laufs). Eine Panik **in einem Arbeiter-Thread von `rust_h265`** selbst wurde nicht ausgelöst (kein Haken im Fremdcode); laut Code (`parallel.rs`) fängt der Pool die Panik
+  ab und gibt sie über `join` zurück (`picture_thread`: abgebrochenes Bild wird zum Fehler `picture abandoned before its end`).
+
+### 16.2 Etappe B: Bild-Threads bei Läufen mit Bildern (Embeddings) [umgesetzt, gepuffert]
+
+**Entwurf (kein Bild doppelt, byte-gleiche Bilder):** `oxiframe_video::hash_track_buffered_threads` (`pipeline.rs`) rechnet einen Teil (oder einen kurzen Film) mit Bild-Threads im strengen Modus und **sammelt** die Bilder; nur wenn der Lauf ohne
+Fehler und Panik zu Ende ist, kommen Bericht und Bilder zurück (aufsteigende Nummer, byte-gleich zum seriellen Lauf). Bei jedem Fehler, jeder Panik, Feldkodierung, einem anderen Codec oder wenn der Puffer `MAX_BUFFERED_BYTES` (32 MiB je Lauf) überschreitet,
+liefert die Funktion `None`, **ohne dass je ein Bild geliefert wurde**; `parts::run_part` rechnet dann seriell und streamt wie bisher (dessen Ergebnis oder Fehler gilt, die Prüfung der gelieferten Bilder im Rückfall von `parts::run` bleibt unverändert).
+Nach dem erfolgreichen parallelen Lauf gibt der Teil seine Marken zurück, bevor er die Bilder in den Kanal schreibt (der Hauptthread bettet langsam ein); vor dem seriellen Weiterlaufen behält er nur eine Marke. Mit Bildern bleibt die Teilreihenfolge
+aufsteigend (Fenster `2 · threads` Teile), aber `parts::plan` vergibt auch hier Bild-Threads nach der Schätzung. Kurze Filme (unter 600 Pakete) mit Bildern nutzen `min(threads, 4)` Bild-Threads im Voll-Lauf (`run_full_threads`), ebenfalls gepuffert.
+Vorab-Prüfung (`buffering_fits`): passen die erwarteten Bildbytes (Größe nach Skalierung, Zahl der gewählten Bilder des Teils) nicht in den Puffer (z. B. 1080p ohne `--downsample`, jedes Bild), läuft der Teil seriell wie bisher; ein Abbruch des
+Puffers wäre sonst verlorene Arbeit. Embeddings skalieren auf 224x224 (150 KiB je Bild): ein Puffer fasst rund 200 Bilder.
+
+**Wand, `oxiframe embed-index build --no-cache --model /work/siglip-model -o X bbb30.mp4`** (SigLIP base-patch16-224 aus `scripts/fetch-model.sh`, Prüfsumme geprüft; 1 Bild/s, 31 Bilder; Median aus 5, abwechselnd; Basis gegen neu):
+
+| Clip | Threads | Basis Wand / CPU | neu Wand / CPU | Änderung Wand | RSS |
+|---|---|---|---|---|---|
+| `bbb30.mp4` | 1 | 23,63 [22,63..24,38] / 43,7 | 23,67 [22,41..24,16] / 43,8 | 0 % (kein Bild-Thread bei 1 Thread) | 1555 / 1556 MiB |
+| | 2 | 13,49 [13,05..13,72] / 37,8 | 13,27 [13,11..13,37] / 38,1 | -1,6 % (**unter 3 %**, keine Bild-Threads zugeteilt) | 1556 / 1556 MiB |
+| | 4 | 12,80 [12,48..13,23] / 38,6 | 12,57 [12,54..12,95] / 38,5 | -1,8 % (**unter 3 %**, keine Bild-Threads zugeteilt) | 1556 / 1556 MiB |
+| | 6 | 12,60 [12,52..12,70] / 38,9 | **11,36** [11,17..12,21] / 39,6 | **-9,8 %** | 1556 / 1556 MiB |
+| `bbb30.mp4`, zweite Reihe | 6 | 13,94 [13,23..15,21] / 39,6 | **12,35** [11,65..13,03] / 40,0 | **-11,4 %** (Last 7) | 1556 / 1556 MiB |
+| `hevc1080one.mp4` (1 IRAP, 1080p) | 2 | 16,67 [15,02..17,05] / 35,5 | **14,29** [12,91..14,72] / 35,8 | **-14 %** | 1556 / 1556 MiB |
+| | 6 | 17,05 [16,98..17,14] / 36,1 | **14,24** [14,04..14,44] / 36,7 | **-16 %** | 1556 / 1556 MiB |
+
+`uptime`: Beginn der ersten Reihe 17:34 `2,08 2,10 2,26`, Ende 17:45 `6,05 5,19 3,61`; zweite Reihe 18:47 bis 18:55 `6,80..9,46` (hohe Fremdlast, daher nur zur Bestätigung). Der Gewinn kommt von den **großen Teilen** (bei `bbb30.mp4` die Teile 17 und 20 mit je 2 Bild-Threads);
+bei 2 und 4 Threads bekommt kein Teil Bild-Threads (jeder Teil unter der mittleren Last), der Code läuft dann wie vorher, die -1,6/-1,8 % sind Rauschen. Das **Abbruchkriterium (unter 3 %) greift also bei `bbb30.mp4` mit 2 und 4 Threads** (dort nichts zu gewinnen, nichts zurückgenommen:
+die Änderung hat dort keine Wirkung), bei 6 Threads (der Standard auf diesem Rechner: `min(Kerne, 8)`) nicht. Der Lauf bleibt vom SigLIP-Vorwärtslauf bestimmt (0,4 bis 0,5 s je Bild im Hauptthread; `candle` nutzt dabei selbst mehrere Kerne, CPU 38 s bei 12 s Wand);
+gespart wird nur der Anteil, den der Hauptthread auf Bilder wartet. **Speicher:** Spitzen-RSS gleich der Basis (1556 MiB); der Puffer liegt bei höchstens 32 MiB je Arbeiter (hier rund 5 MiB bei 31 Bildern), die Obergrenze Basis + 300 MiB wird eingehalten.
+
+**Gleichheit der Ergebnisse [gemessen]:** `embed-index build` mit `--seconds-per-hash 5` (7 Bilder; schneller): **180 Läufe** (`bbb30.mp4`, `hevc1080one.mp4`, `hevc1080s.mp4`, je 60 Läufe zu gleichen Teilen 2/4/6 Threads), die Indexdatei ist in **allen 180 Läufen Byte für Byte gleich** der Datei des einkernigen Laufs der Basis,
+**0 Rückfälle** (keine Zeile „verworfen“); in den Wandzeit-Reihen (`--seconds-per-hash 1`): 20 + 5 + 10 Läufe, alle Dateien gleich. `embed-compare` (Min-Treffer 2) und `embed-index query` bei 2, 4, 6 Threads: Ausgabe und Exit-Code gleich dem einkernigen Lauf der Basis.
+Tests: `ingest::parts_tests::parts_equal_the_single_core_run_with_images` (H.264 `.mp4`/`.ts`, HEVC `.mp4`/`.mkv`, 2/3/4/6/8 Threads: Hashes **und** Bildbytes gleich einkernig), `failing_part_falls_back_without_duplicate_or_missing_images` (H.264 und HEVC, Fehler in Teil 0, 1, 2, 5, 15) und
+`worker_panic_does_not_hang_and_gives_the_single_core_result` (siehe 16.1).
+
+### 16.3 Prüfungen
+
+`cargo fmt --check` sauber. `cargo clippy --release --workspace --all-targets`: keine Warnungen. `cargo clippy --release -p oxiframe-wasm -p oxiframe-video-wasm --target wasm32-unknown-unknown`: sauber. `cargo test --release --workspace --no-fail-fast`: 392 bestanden, 8 ignoriert,
+1 Fehler (`query_sampling`, `dense_query_against_sparse_index`, bekannt, nicht angefasst). `scripts/compare-films.sh --threads 6` und `--threads 1` (mit `--ref-dir /work/perf-stage2/ref`) auf `tears60.mov`, `bbb30.mp4`, `hevc720.mp4`: je gleich 3, abgelehnt 0, Abweichungen 0.
+Die `Cargo.lock`-Dateien (Wurzel, `testdata`, `scripts/wasmrun`) sind unverändert (`git status`), keine neuen Abhängigkeiten (nur `std::thread`).
+
+### 16.4 WASM
+
+`oxiframe-wasm` und `oxiframe-video-wasm` sind im Verhalten unverändert und einkernig: `HevcDecoder::with_threads`, `hash_track_scaled_threads` und `hash_track_buffered_threads` werden dort nie aufgerufen (`frame_threads = 1`). Modul neu gebaut, `scripts/wasmrun ... video <clip> --mode full|skip
+[--parts 8 --threads 4] --mem 256 --ref <clip>.ref.sph1.json` auf `hevc720.mp4` und `tears60.mov`: alle 8 Läufe **BITGLEICH**; der Fuel ist **identisch** zu Abschnitt 15 (z. B. `hevc720.mp4` voll 5,9116·10¹⁰, skip 3,2950·10¹⁰; `tears60.mov` voll 2,2388·10¹¹, skip 1,1461·10¹¹), der Modul-Speicher unverändert (33,8 / 37,9 MiB).
+
+### 16.5 Nicht umgesetzt, verworfen, nicht geprüft
+
+- **Verworfen (Zahl):** nichts zurückgenommen. Unter der 3-%-Grenze liegen `bbb30.mp4`-Embeddings bei 2 und 4 Threads (-1,6 % / -1,8 %, dort ohne Wirkung der Änderung) und `hevc720.mp4` bei 2 und 4 Threads (+2 % / +1 %, Rauschen); sie sind **kein** Gewinn dieser Stufe.
+- **Nicht gemessen:** x265-fremde Encoder (kein WPP, andere GOP-Struktur) und HEVC aus Hardware-Encodern; 4K-HEVC (Speicher je Thread, `MAX_PIXELS`); Rechner mit mehr als 6 Kernen; Embedding-Läufe mit `--seconds-per-hash 0` und ohne `--downsample` (dort
+  greift die Vorab-Prüfung `buffering_fits` und der Lauf bleibt seriell, Verhalten wie vorher); `embed-compare` und `embed-index query` auf Zeit (nur Gleichheit der Ausgabe); `--query-seconds-per-hash`; `tests/reference.rs` (`THREATEXCHANGE_DIR` nicht gesetzt); Korpus-Lauf von `oxiframe-wasm`.
+- **Risiken:** (1) Der strenge HEVC-Modus verlässt sich darauf, dass `rust_h265` mit Threads jeden Fehler meldet (`decode_nal` oder `next_error`) und dass ein paralleler Lauf ohne Fehler dieselben Bilder liefert wie der serielle; belegt durch die oben genannten Läufe (auch beschädigte Dateien, 18 x265-Fälle), nicht
+  bewiesen. `generated_reference_count` (fehlende Referenzen, `unsupported:hevc_missing_reference`) wird im Hauptthread gezählt; mit Threads nicht eigens mit fehlenden Referenzen gegen die Reihenfolge der Fehlermeldungen geprüft (jeder Fehler führt ohnehin zum seriellen Lauf). (2) `rust_h265` benutzt `unsafe`-Tabellen (`shared.rs`),
+  deren Soundness nicht unabhängig bewiesen ist (`ORIGIN.md`); Bild-Threads nutzen diesen Pfad stärker. (3) Die Schätzung der Arbeit je HEVC-Teil nimmt für jeden Teil ab dem zweiten ein Vorlauf-GOP an; bei IDR-Strömen ist sie dann zu hoch (nur Reihenfolge und Thread-Zahl, nie das Ergebnis). (4) Mit Bildern hält ein Arbeiter bis zu 32 MiB Bilder bis der Hauptthread sie abnimmt;
+  bei vielen gleichzeitig fertigen Teilen und kleinem Fenster ist das höchstens `threads · 32 MiB`.

@@ -847,7 +847,7 @@ mit mehreren Parametersatz-Arrays oder fehlenden Arrays; MP4-Edit-Listen mit HEV
 #### Etappe 5, Stufe B: HEVC in der WASM-Videokette (2026-12-16)
 
 Gebaut: `crates/oxiframe-video/src/hevc.rs` (hvcC, SPS/PPS-Leser, Stromprüfung, Dekoder-Adapter), Demux (MP4 `hvc1`/`hev1`, Matroska `V_MPEGH/ISO/HEVC`),
-`rust_h265` als reguläre Abhängigkeit (nie `with_threads`, `with_limits` 4096x2304 und 512 MB, `with_display_order`). Ziel unverändert: bitgleich zu
+`rust_h265` als reguläre Abhängigkeit (in WASM nie `with_threads` (nativ seit Performance-Stufe 4 optional und streng, `plan-performance.md` Abschnitt 16), `with_limits` 4096x2304 und 512 MB, `with_display_order`). Ziel unverändert: bitgleich zu
 `oxiframe hash` (ffmpeg 8.1.2, `-cpuflags 0`) oder benannte Ablehnung, nie stumm andere Hashes.
 
 **Zugelassen:** Main/Main10 (Profil 1 bis 3), 4:2:0, Luma- gleich Chroma-Tiefe 8 oder 10, CTB 32 und 64, Größe bis 4096x2304 (nach `conformance_window`), Tiles (nur FATE-Vektoren), WPP, mehrere Slices, B-Pyramide, offene GOPs, CRA/BLA/IDR, RASL/RADL, TSA/STSA, VFR, Startzeit ungleich 0, Container-Beschnitt (`clap`), Drehung (`tkhd`, nur 8 Bit wie bei H.264).

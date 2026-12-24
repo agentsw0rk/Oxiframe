@@ -11,7 +11,10 @@
 //! 3. [`HevcDecoder`] speist `rust_h265` (Anzeigereihenfolge, ein Thread) und prüft, dass genau die erwarteten
 //!    Bilder herauskommen (sonst `unsupported:hevc_frame_count`): die Bildzahl bestimmt das `n` der Auswahl.
 //!
-//! Der Dekoder wird nie mit Threads betrieben (`with_threads` fehlt absichtlich, WASM hat keine).
+//! Der Dekoder läuft standardmäßig mit einem Thread (WASM hat keine). Nur [`HevcDecoder::with_threads`] schaltet
+//! `rust_h265::Decoder::with_threads` ein (nativ, Hash-Pfad, siehe `pipeline::hash_track_scaled_threads`): dann ist der
+//! Dekoder **streng**, jeder Fehler (auch ein später gemeldeter aus `next_error`) ist ein Fehler des Laufs, und die
+//! Pipeline wiederholt den ganzen Lauf mit dem seriellen Dekoder.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -1303,6 +1306,8 @@ pub struct HevcDecoder {
     /// Die Parametersätze des `hvcC` sind eingespeist.
     configured: bool,
     hvcc_nals: Vec<Vec<u8>>,
+    /// Bild-Threads von `rust_h265` (1 = seriell, der Standard und der einzige Wert in WASM).
+    threads: usize,
 }
 
 impl HevcDecoder {
@@ -1313,7 +1318,7 @@ impl HevcDecoder {
             max_picture_memory_bytes: 512 << 20,
         };
         Ok(Self {
-            // Absichtlich ohne `with_threads`: ein Thread, auch im WASM-Modul.
+            // Ein Thread, auch im WASM-Modul; mehr nur über [`HevcDecoder::with_threads`].
             dec: Decoder::with_limits(limits).with_display_order(),
             length_size: hvcc.length_size,
             prefix: track.packet_prefix.clone(),
@@ -1326,7 +1331,27 @@ impl HevcDecoder {
             drop_rasl: false,
             configured: false,
             hvcc_nals: hvcc.nals,
+            threads: 1,
         })
+    }
+
+    /// Dekodiert mit `threads` Bild-Threads (`rust_h265::Decoder::with_threads`; ab 2). Die Bilder und ihre Reihenfolge sind
+    /// gleich; Fehler in den Schichtdaten eines Bildes melden sich später, aber nie verdeckt: jeder Fehler wird als Fehler
+    /// des Laufs weitergegeben (der Aufrufer wiederholt dann seriell). Nicht für WASM.
+    pub fn with_threads(mut self, threads: usize) -> Self {
+        self.threads = threads.max(1);
+        self.dec = self.dec.with_threads(self.threads);
+        self
+    }
+
+    /// Mit Threads: ein später gemeldeter Fehler eines Bildes (`next_error`) ist ein Fehler des Laufs.
+    fn deferred(&mut self, index: u32) -> Result<(), VideoError> {
+        if self.threads > 1
+            && let Some(e) = self.dec.next_error()
+        {
+            return Err(VideoError::Decode(format!("Paket {index}: {e}")));
+        }
+        Ok(())
     }
 
     fn load(&mut self, src: &dyn ByteSource, sample: &Sample) -> Result<(), VideoError> {
@@ -1362,6 +1387,7 @@ impl HevcDecoder {
                 "Referenzbild fehlt im Strom (ffmpeg verwirft solche Bilder, rust_h265 erzeugt Ersatz)",
             ));
         }
+        self.deferred(index)?;
         self.drain(out)
     }
 
@@ -1427,6 +1453,10 @@ fn split_nals(buf: &[u8], ls: usize) -> Vec<&[u8]> {
     out
 }
 
+/// Nur für Tests: Paketnummer, bei der ein Lauf mit Bild-Threads mitten im Strom panikt (-1: nie).
+#[cfg(test)]
+static TEST_PANIC_AT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
+
 impl PacketDecoder for HevcDecoder {
     /// Der Dekoder gibt die Bilder nach POC aus; die Kette ordnet im Überspring-Modus und bei Teilen nach PTS.
     /// Der Scan kennt die POC je Paket (ohne Dekodieren): gleiche Prüfung wie bei H.264
@@ -1461,6 +1491,12 @@ impl PacketDecoder for HevcDecoder {
         may_skip: bool,
         out: &mut Output,
     ) -> Result<bool, VideoError> {
+        #[cfg(test)]
+        if self.threads > 1
+            && TEST_PANIC_AT.load(std::sync::atomic::Ordering::SeqCst) == i64::from(index)
+        {
+            panic!("eingeschleuste Panik im HEVC-Lauf mit Bild-Threads");
+        }
         if !self.configured {
             self.configured = true;
             let nals = std::mem::take(&mut self.hvcc_nals);
@@ -1539,6 +1575,7 @@ impl PacketDecoder for HevcDecoder {
             let (_, idx) = self.pending.remove(at).unwrap_or((0, 0));
             out.push((to_decoded(frame)?, idx));
         }
+        self.deferred(u32::MAX)?;
         if !self.pending.is_empty() {
             return Err(unsupported(
                 "hevc_frame_count",
@@ -1780,5 +1817,39 @@ mod tests {
         d[22] = 1;
         d.extend([33, 0xff, 0xff, 0, 2, 0x42, 1]);
         assert!(parse_hvcc(&d).is_err());
+    }
+
+    /// Eine Panik mitten in einem Lauf mit Bild-Threads (der Dekoder hat laufende Bild-Threads): kein Hänger, und das
+    /// Ergebnis ist das des seriellen Laufs (Rückfall in `hash_track_scaled_threads`).
+    #[test]
+    fn panic_during_a_threaded_run_falls_back_to_the_serial_result() {
+        use crate::{
+            FileSource, Mode, Options, demux, hash_track_scaled, hash_track_scaled_threads, to_json,
+        };
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/golden/clips/hevc_main.mp4");
+        let options = Options {
+            seconds_per_hash: 0.2,
+            mode: Mode::Full,
+            part: None,
+        };
+        let src = FileSource::open(&path).unwrap();
+        let track = demux::open_with(&src, u64::MAX).unwrap();
+        let serial = to_json(&hash_track_scaled(&src, &track, &options, None).map(|r| r.frames));
+        for at in [0i64, 1, 9, 20, 40] {
+            TEST_PANIC_AT.store(at, std::sync::atomic::Ordering::SeqCst);
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let r = hash_track_scaled_threads(&src, &track, &options, None, 4);
+                    let _ = tx.send(to_json(&r.map(|r| r.frames)));
+                });
+                let got = rx
+                    .recv_timeout(std::time::Duration::from_secs(120))
+                    .expect("kein Hänger");
+                assert_eq!(got, serial, "Panik bei Paket {at}");
+            });
+        }
+        TEST_PANIC_AT.store(-1, std::sync::atomic::Ordering::SeqCst);
     }
 }

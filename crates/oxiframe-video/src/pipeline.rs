@@ -761,8 +761,58 @@ fn hash_track_inner(
     hash_track_run(src, track, options, scale, sink, 1)
 }
 
-/// Wie [`hash_track_scaled`], dekodiert H.264 aber mit `frame_threads` Bildern gleichzeitig (`rust_h264::threading`,
-/// ab 2; sonst wie [`hash_track_scaled`]). Das Ergebnis ist byte-gleich zum seriellen Lauf und auch die Fehler sind es: der
+/// Ein Bild für den Empfänger: Nummer, Breite, Höhe, RGB24-Bytes.
+pub type BufferedImage = (u64, u32, u32, Vec<u8>);
+
+/// Wie [`hash_track_with_frames_scaled`], aber **mit Bild-Threads und ohne Lieferung vor dem Ende**: der Lauf dekodiert
+/// H.264 oder HEVC mit `frame_threads` Bildern gleichzeitig (streng, siehe [`hash_track_scaled_threads`]) und sammelt die
+/// Bilder; erst wenn der parallele Lauf **ohne Fehler und ohne Panik** zu Ende ist, kommen Bericht und Bilder zurück
+/// (Nummer aufsteigend wie beim seriellen Lauf, byte-gleich). Bei jedem Fehler, jeder Panik, jeder Feldkodierung, bei
+/// einem anderen Codec oder wenn die gesammelten Bilder mehr als `max_bytes` belegen, gibt die Funktion `None` zurück,
+/// ohne dass ein Bild geliefert worden wäre; der Aufrufer rechnet dann seriell und streamt wie bisher
+/// ([`hash_track_with_frames_scaled`]), dessen Ergebnis oder Fehler gilt. So kann nie ein Bild doppelt geliefert werden.
+/// Nicht für WASM gedacht (braucht `std::thread`).
+pub fn hash_track_buffered_threads(
+    src: &dyn ByteSource,
+    track: &Track,
+    options: &Options,
+    scale: Option<(u32, u32)>,
+    frame_threads: usize,
+    max_bytes: usize,
+) -> Option<(Report, Vec<BufferedImage>)> {
+    let threaded = matches!(track.codec, Codec::H264 | Codec::H264AnnexB | Codec::Hevc);
+    if frame_threads < 2 || !threaded {
+        return None;
+    }
+    /// Nutzlast der Panik, mit der der Lauf abbricht, wenn der Puffer zu groß wird (ohne Meldung der Panik).
+    struct TooBig;
+    let mut images: Vec<BufferedImage> = Vec::new();
+    let mut bytes = 0usize;
+    let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        hash_track_run(
+            src,
+            track,
+            options,
+            scale,
+            Some(&mut |n, w, h, rgb: &[u8]| {
+                bytes += rgb.len();
+                if bytes > max_bytes {
+                    std::panic::resume_unwind(Box::new(TooBig));
+                }
+                images.push((n, w, h, rgb.to_vec()));
+            }),
+            frame_threads,
+        )
+    }));
+    note_serial_retry(&tried);
+    match tried {
+        Ok(Ok(report)) => Some((report, images)),
+        _ => None,
+    }
+}
+
+/// Wie [`hash_track_scaled`], dekodiert H.264 und HEVC aber mit `frame_threads` Bildern gleichzeitig (`rust_h264::threading`,
+/// `rust_h265::Decoder::with_threads`, ab 2; sonst wie [`hash_track_scaled`]). Das Ergebnis ist byte-gleich zum seriellen Lauf und auch die Fehler sind es: der
 /// parallele Dekoder arbeitet streng (er verdeckt nichts) und jeder Fehler, jede Feldkodierung und jede Panik der
 /// parallelen Dekodierung wiederholt den ganzen Lauf mit dem seriellen Dekoder, dessen Ergebnis oder Fehler gilt. Andere
 /// Codecs laufen seriell. Nicht für WASM gedacht (braucht `std::thread`).
@@ -773,16 +823,30 @@ pub fn hash_track_scaled_threads(
     scale: Option<(u32, u32)>,
     frame_threads: usize,
 ) -> Result<Report, VideoError> {
-    let h264 = matches!(track.codec, Codec::H264 | Codec::H264AnnexB);
-    if frame_threads >= 2 && h264 {
+    let threaded = matches!(track.codec, Codec::H264 | Codec::H264AnnexB | Codec::Hevc);
+    if frame_threads >= 2 && threaded {
         let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             hash_track_run(src, track, options, scale, None, frame_threads)
         }));
+        note_serial_retry(&tried);
         if let Ok(Ok(report)) = tried {
             return Ok(report);
         }
     }
     hash_track_run(src, track, options, scale, None, 1).map_err(index_error)
+}
+
+/// Mit `OXIFRAME_VERBOSE`: eine Zeile auf stderr, wenn ein Lauf mit Bild-Threads verworfen wird (Fehler oder Panik) und
+/// der serielle Lauf entscheidet. Ohne die Variable still (der Rückfall ändert nie das Ergebnis, nur die Zeit).
+fn note_serial_retry<T>(tried: &std::thread::Result<Result<T, VideoError>>) {
+    if std::env::var_os("OXIFRAME_VERBOSE").is_none() {
+        return;
+    }
+    match tried {
+        Ok(Err(e)) => eprintln!("oxiframe: Lauf mit Bild-Threads verworfen ({e}), serieller Lauf"),
+        Err(_) => eprintln!("oxiframe: Lauf mit Bild-Threads verworfen (Panik), serieller Lauf"),
+        Ok(Ok(_)) => {}
+    }
 }
 
 fn hash_track_run(
@@ -877,7 +941,11 @@ fn hash_track_run(
             let mut format = check_hevc(&scan_result)?;
             plan_geometry(&mut format, track.crop, track.transform, scale.is_some())?;
             hevc_scan = Some(scan_result.clone());
-            (format, Box::new(HevcDecoder::new(track, scan_result)?))
+            let mut hevc = HevcDecoder::new(track, scan_result)?;
+            if frame_threads > 1 {
+                hevc = hevc.with_threads(frame_threads);
+            }
+            (format, Box::new(hevc))
         }
     };
     let converter = YuvToRgb::new(format.matrix, format.full_range);

@@ -937,7 +937,7 @@ WASM (`scripts/wasmrun`, wasmtime): 720p-Clip voll 9,1e9 Fuel, 0,9 s; skip mit 4
 
 ## 11. Etappe 5 Stufe B: HEVC (Stand 2026-12-16)
 
-Modul `crates/oxiframe-video/src/hevc.rs`, Dekoder `third_party/rust_h265` (reine Rust-Abhängigkeit, nie `with_threads`, `with_limits` 4096x2304 / 512 MB). Das WASM-Modul
+Modul `crates/oxiframe-video/src/hevc.rs`, Dekoder `third_party/rust_h265` (reine Rust-Abhängigkeit, in WASM nie `with_threads` (nativ seit Performance-Stufe 4 optional und streng, `plan-performance.md` Abschnitt 16), `with_limits` 4096x2304 / 512 MB). Das WASM-Modul
 importiert weiter nur `host.len` und `host.read_at` (ABI v1 unverändert, Modulgröße 2,3 MB). Der Plan, die Entscheidungen und alle Messwerte stehen in
 `docs/plan-weitere-formate.md` (Abschnitt 13, Stufe B); hier die Kurzfassung.
 
