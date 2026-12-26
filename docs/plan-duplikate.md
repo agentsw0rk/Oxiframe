@@ -1,0 +1,387 @@
+# Plan: Duplikate erkennen und beste Fassung behalten
+
+Stand 2026-12-26 (`main` @ a1ef65c). Reines Konzept: kein Code, kein Build, keine neue Messung. Anlass: Der Hauptanwendungsfall ist
+entschieden (2026-12-26, [offen.md](offen.md) Abschnitt 6): **Duplikate zuerst**; Rechte und Forensik bauen später darauf auf
+([Work.md](../Work.md) Abschnitte 8.9 und 11). Grundlage sind [Work.md](../Work.md) (Abschnitte 7, 8.9, 10, 11), [technik.md](technik.md),
+[kalibrierung.md](kalibrierung.md), [offen.md](offen.md), [nutzen.md](nutzen.md) und der Code von `src/` und `crates/oxiframe-core`.
+
+**Kennzeichnung.** **[gemessen]**: Zahl aus einer früheren Messung, mit Fundstelle. **[gelesen]**: aus Code oder Doku abgelesen.
+**[Rechnung]**: eigene Rechnung aus gemessenen Größen und genannten Annahmen, keine Messung. **[geschätzt]**: Schätzung ohne
+Rechengrundlage. **[Festlegung]**: Vorschlag dieses Plans, der vor der Messung feststehen soll (damit die Auswertung nicht nachträglich
+an die Daten angepasst wird). **nicht geprüft**: unbekannt, keine Aussage in beide Richtungen.
+
+## Inhalt
+
+0. [Kurzfassung](#0-kurzfassung)
+1. [Was ist ein Duplikat (Klassen, Umfang von Version 1)](#1-was-ist-ein-duplikat-klassen-umfang-von-version-1)
+2. [Nutzerablauf, Befehle und Ausgabe](#2-nutzerablauf-befehle-und-ausgabe)
+3. [Algorithmus](#3-algorithmus)
+4. [Skalierung](#4-skalierung)
+5. [Qualitätsmaß und Testdaten](#5-qualitätsmaß-und-testdaten)
+6. [Abgrenzung (Performance, WASM, Rechte, Forensik)](#6-abgrenzung-performance-wasm-rechte-forensik)
+7. [Stufenplan](#7-stufenplan)
+8. [Risiken und offene Fragen an den Nutzer](#8-risiken-und-offene-fragen-an-den-nutzer)
+9. [Was gelesen, was gezählt und was nur angenommen ist](#9-was-gelesen-was-gezählt-und-was-nur-angenommen-ist)
+
+## 0. Kurzfassung
+
+- **Version 1 erkennt drei Klassen und gruppiert sie:** bitgleiche Dateien, Re-Encodes/andere Container, andere Auflösung, Bitrate,
+  Bildrate oder PAL-Tempo. Teilkopien (Ausschnitt, Schnittfassung) werden **erkannt und als Beziehung gemeldet, aber nie in eine
+  Gruppe gezogen**. Crop, Spiegelung, Letterbox und Logo gehören nicht in Version 1 (PDQ erkennt sie nicht oder kaum; Embeddings
+  sind teuer und melden ähnliche Szenen).
+- **Ablauf:** `oxiframe dup scan <ordner>` legt einen Zustandsordner an (Katalog plus Teilindizes im vorhandenen Format `OXIIDX02`),
+  `oxiframe dup report` gruppiert neu ohne Dekodieren. Ausgabe JSON und Markdown. **Es wird nie etwas gelöscht oder verschoben**;
+  der Bericht schlägt je Gruppe eine Fassung zum Behalten vor und begründet die Wahl.
+- **Algorithmus:** Kandidaten aus dem PDQ-Index per Selbstabgleich (die Hashes liegen schon im Index, kein zweites Dekodieren),
+  Bestätigung per Alignment mit **Abdeckung beider Seiten**, Kanten nach Klasse, Union-Find nur über Vollduplikat-Kanten, danach
+  **Sternprüfung**: jedes Mitglied braucht eine direkte Vollduplikat-Kante zur behaltenen Fassung. Schwellen d <= 31, Qualität 50,
+  Alignment 2 / 5 / 3 (heutige Defaults) als Startwerte.
+- **Belege sind dünn:** Fehlalarmzahlen gibt es nur für 4 Filme und nur für Clip-gegen-Film; ein Duplikatbestand vergleicht
+  N(N-1)/2 Paare. Deshalb **Stufe 0**: die vorhandenen Bausteine offline auf den vorhandenen Hash-Caches des Korpus als
+  Duplikatsuche auswerten, bevor etwas gebaut wird (ohne Dekodieren, Minuten Rechenzeit).
+- **Bestand:** Größe und Art sind offen. Bis 1 000 Videos reicht der heutige Index ohne Umbau [Rechnung]; ab etwa 10 000 Videos braucht
+  es Teilindizes, Zusammenführen und Stichproben in der Kandidatenstufe; 100 000 Videos sind mit dem heutigen Index-Layout nicht
+  tragbar [Rechnung]. Stufe 4 (echter Bestand) und der Umfang von Stufe 3 hängen am Bestandsscan.
+
+## 1. Was ist ein Duplikat (Klassen, Umfang von Version 1)
+
+**Definition für Version 1 [Festlegung]:** Zwei Dateien sind Duplikate, wenn sie **denselben Bildinhalt von Anfang bis Ende** zeigen;
+eine von beiden kann als Ersatz der anderen gelten, ohne dass Bildinhalt fehlt. Ton und Untertitel prüft Version 1 nicht (die Kette liest
+nur den ersten Videostrom, `Track` „erster Videostrom der Datei, wie `-map 0:v:0`“ [gelesen, `crates/oxiframe-video/src/demux.rs`]).
+
+| Klasse | Beispiel | Erkennung | Beleg | Version 1 |
+|---|---|---|---|---|
+| K1 bitgleich | Kopie auf zweiter Platte, umbenannt | Dateigröße, dann Inhaltsprüfsumme bzw. Byte-Vergleich | sicher (kein Verfahren mit Fehlalarm) | **ja, gruppiert** |
+| K2 Re-Encode, anderer Container | MKV-Remux eines MP4, x264 crf 23/28/35 | PDQ + Alignment | copy, crf23, crf28: Frame-TPR 1,000; crf35: 0,999 bei d <= 31 [gemessen, kalibrierung.md 9.3] | **ja, gruppiert** |
+| K3 andere Auflösung, Bitrate, Bildrate, PAL-Tempo, leichte Farb-/Rauschänderung | 720p-Fassung, 25-fps-PAL-Fassung (Tempo 1,0427) | PDQ + Alignment (Tempo 0,8 bis 1,25) | scale50/res360 0,998; fps15, pal, combo_c 0,997 bis 1,000; eq 0,994; noise 0,977 bei d <= 31 [gemessen, kalibrierung.md 9.3]; Alignment findet Tempo 1,0432 statt 1,0427 [gemessen, technik.md 6] | **ja, gruppiert** |
+| K4 Teilkopie, Ausschnitt, Schnittfassung | Trailer, Szene, Kinofassung gegen Extended Cut, abgeschnittener Abspann | PDQ + Alignment, Dauerverhältnis und Abdeckung | Clips (6 bis 30 s) im Film: Clip-Recall 1,0 bei den erkennbaren Kategorien (d <= 31, `min_share` 0,1, Index jeder Frame) [gemessen, kalibrierung.md 9.4]; bei 1-s-Index nur 0,49 gesamt [gemessen, 11.2 (A)] | **erkannt und gemeldet, nie gruppiert** |
+| K5 Crop, Spiegelung, Letterbox, Logo | gespiegelter Upload, 4:3 mit Balken, Senderlogo | nur Embeddings, teilweise | PDQ: crop10 0,011, crop20 0, pad43 0, hflip 0, logo 0,459 bei d <= 31 [gemessen, 9.3]; SigLIP bei 0,90: hflip 0,737, crop20 0,803, logo 0,701 [gemessen, 3]; pad43 nicht in der Embedding-Teilmenge (`EMB_VARIANTS` in `scripts/make-corpus.sh` [gelesen]) | **nein** (Stufe 5, optional) |
+
+Begründung des Zuschnitts:
+
+- K1 bis K3 sind der Kern von „beste Fassung behalten“ ([Work.md](../Work.md) 8.9: „Duplikate entfernen, beste Fassung behalten (Auflösung,
+  Bitrate)“). Für sie ist PDQ gesättigt: Die Trefferquote liegt schon bei d <= 25 bis 31 bei 0,98 bis 1,00 [gemessen, 9.3]; eine
+  lockerere Schwelle bringt hier nichts.
+- K4 wird **nicht** gruppiert, weil die kürzere Fassung kein Ersatz der längeren ist; „entbehrlich“ wäre dort ein Datenverlust. Die
+  Beziehung („A ist zu 97 % in B enthalten, B 0:12:00 bis 0:14:30“) ist trotzdem wertvoll und Grundlage für Rechte (Abschnitt 6).
+- K5 ist teuer (SigLIP etwa 0,45 s je Frame auf der CPU [gemessen, technik.md 7]) und meldet „gleicher Film, ähnliche Szene“
+  (`samefilm` 15 % auf Clip-Ebene bei 0,90 / `min_share` 0,1 [gemessen, kalibrierung.md 3]). Ein Fehlalarm in einer Gruppe führt im
+  schlimmsten Fall dazu, dass der Nutzer ein anderes Video löscht; dieses Risiko gehört nicht in Version 1.
+- Grenzfälle: Logo teilweise (0,459 bei d <= 31) kann als K2/K3 durchrutschen, wenn genug Frames treffen; das ist erwünscht, wird aber
+  nicht zugesagt. Fassungen mit **eingefügter oder entfernter Szene** (Zensur, Werbepause) sind K4, solange die Abdeckungsschwelle
+  (Abschnitt 3.3) verfehlt wird.
+
+## 2. Nutzerablauf, Befehle und Ausgabe
+
+### 2.1 Ablauf
+
+1. **Scannen:** `oxiframe dup scan <ordner>... --state <zustandsordner>` durchsucht die Ordner rekursiv (Dateiendungen der Kette:
+   mp4, mov, mkv, mxf, ts, m2ts, mpg, vob u. a. [Festlegung]), liest je Datei Größe und Änderungszeit, Containerangaben (`Track`: Container,
+   Codec, `dims`, Pakete mit Größen und Zeiten [gelesen, `demux.rs`]), hasht PDQ mit 1 Hash/s und schreibt Katalog und Teilindex.
+   Bekannte, unveränderte Dateien (Pfad, Größe, Änderungszeit gleich) werden nicht neu gehasht. Abgelehnte Dateien
+   (`unsupported:<grund>`) stehen im Bericht als „nicht geprüft“ mit Grund, sie brechen den Lauf nicht ab [Festlegung; heute schreibt
+   `index build` den Index zwar, endet aber mit Exit-Code 1, wenn eine Datei übersprungen wurde, `src/main.rs` [gelesen]].
+2. **Gruppieren:** im selben Lauf oder später mit `oxiframe dup report --state <zustandsordner>` (nur Index und Katalog, kein Dekodieren;
+   andere Schwellen ausprobieren kostet Sekunden bis Minuten [Rechnung, Abschnitt 4]).
+3. **Bericht:** `dup-report.json` (vollständig, maschinenlesbar) und `dup-report.md` (lesbar). Je Gruppe: Mitglieder, Klasse jeder Kante,
+   Belege (Abdeckung, Versatz, Tempo, Segmente), vorgeschlagene Fassung mit Begründung, die übrigen als „entbehrlich (Vorschlag)“.
+   Daneben die Liste der Beziehungen (K4) und der nicht geprüften Dateien.
+4. **Entscheidung:** trifft der Nutzer. Oxiframe **löscht, verschiebt und verlinkt nie** [Festlegung]. Es gibt auch kein erzeugtes
+   Löschskript in Version 1; wer automatisieren will, liest das JSON (Feld `suggested_keep`, `dispensable`).
+
+### 2.2 Beste Fassung [Festlegung]
+
+Lexikographische Regel, jede Stufe nur bei Gleichstand der vorigen; der Bericht nennt die Stufe, die entschieden hat:
+
+1. **Vollständigkeit:** größte abgedeckte Dauer (Zeitspanne mit verwertbaren Frames, Qualität >= 50); innerhalb einer Gruppe sind die
+   Dauern nach 3.3 ohnehin nahezu gleich, diese Stufe fängt abgeschnittene Enden ab.
+2. **Auflösung:** Pixelzahl nach Container-Beschnitt (`dims`, `crop` [gelesen, `Track`]).
+3. **Bittiefe:** 10 Bit vor 8 Bit (HEVC Main10; Quelle der Bittiefe: Decoder `bit_depth` [gelesen, `decoder.rs`]; ob sie ohne Dekodieren
+   aus dem Kopf zu lesen ist: nicht geprüft).
+4. **Videobitrate:** Summe der Paketgrößen durch Dauer (aus `Track::samples` [gelesen]), gewichtet nach Codecklasse HEVC 1,5 / H.264 1,0 /
+   MPEG-2 0,5 [geschätzt; Faustwerte, nicht gemessen, im Bericht als solche benannt].
+5. **Container:** MKV/MP4 vor TS/PS/MXF (Schnitt- und Abspielbarkeit) [Festlegung].
+6. **Gleichstand:** kürzester Pfad, dann lexikographisch (stabil, wiederholbar).
+
+Warnhinweise im Bericht statt stiller Wahl: höhere Auflösung bei sehr niedriger Bitrate je Pixel („Hochskalierung möglich“),
+Tempo ungleich 1 (PAL-Fassung gegen Kinofassung: inhaltsgleich, aber nicht austauschbar für jeden Zweck), Ton und Untertitel nicht
+geprüft. Die Reihenfolge ist per Option änderbar (`--prefer resolution,bitrate,...`) [Festlegung].
+
+### 2.3 Befehle und Verhältnis zu `index build/query`
+
+| Befehl | Zweck | Verhältnis zum Bestand |
+|---|---|---|
+| `dup scan <ordner>... --state S [--json F] [--report F]` | Katalog und Teilindizes anlegen oder ergänzen, dann gruppieren | schreibt Teilindizes in `OXIIDX02` (unverändertes Format); `index query S/part-0003.idx clip.mp4` funktioniert damit direkt |
+| `dup report --state S [Schwellen]` | neu gruppieren ohne Dekodieren | liest nur Katalog und Teilindizes |
+| `index merge -o alle.idx a.idx b.idx` | Teilindizes zusammenführen ohne neu zu hashen | neu als CLI, Logik existiert als `examples/reindex.rs` (Ergebnis byte-identisch zu `films-all-16.idx` geprüft [gelesen, technik.md 12]); Gegenstück zu `embed-index merge` |
+
+`index build` und `index query` bleiben unverändert. Der Katalog ist eine eigene Datei im Zustandsordner (Vorschlag: JSON Lines je Datei,
+mit Formatversion), weil `OXIIDX02` je Video nur Namen und Frame-Zahl trägt (Kopf und Videoliste [gelesen, `index.rs`]) und kein Platz für
+Größe, Codec oder Dauer ist. Das Indexformat bleibt so stabil.
+
+### 2.4 Ausgabeformat (Skizze)
+
+```json
+{
+  "format": "oxiframe-dup/1",
+  "config": {"max_distance": 31, "min_quality": 50, "seconds_per_hash": 1.0, "align": [2.0, 5.0, 3], "min_coverage": 0.9},
+  "groups": [{
+    "id": 1,
+    "suggested_keep": "filme/a_1080p.mkv",
+    "decided_by": "resolution",
+    "members": [
+      {"path": "filme/a_1080p.mkv", "size": 4400000000, "codec": "hevc", "width": 1920, "height": 1080, "duration": 6012.4, "video_kbps": 5800},
+      {"path": "alt/a_720p.mp4", "edge": {"class": "K3", "coverage_a": 0.98, "coverage_b": 0.97, "offset": 0.0, "speed": 1.0, "segments": 3}, "dispensable": true}
+    ],
+    "warnings": ["Ton und Untertitel nicht geprüft"]
+  }],
+  "relations": [{"class": "K4", "contained": "clips/trailer.mp4", "in": "filme/a_1080p.mkv", "coverage_contained": 0.96, "range_in": [512.0, 650.0]}],
+  "unchecked": [{"path": "alt/b.avi", "reason": "unsupported:container"}]
+}
+```
+
+Der Markdown-Bericht zeigt dieselben Daten als Tabelle je Gruppe, sortiert nach eingespartem Platz (Summe der Größen der entbehrlichen Dateien).
+
+## 3. Algorithmus
+
+### 3.1 Bitgleiche Dateien zuerst
+
+Gruppierung nach Dateigröße; nur bei gleicher Größe eine Prüfsumme über den ganzen Inhalt (FNV-1a-128 gibt es schon für die `model_id`
+des Embedding-Index [gelesen, technik.md 8]; eine Prüfsummen-Crate ist heute keine Abhängigkeit [gelesen, `Cargo.toml`]), bei gleicher Prüfsumme
+Byte-Vergleich. Von jeder K1-Gruppe wird **nur eine Datei dekodiert**; das spart den teuersten Schritt (Abschnitt 4). Die K1-Mitglieder erben
+die Kanten ihres Vertreters.
+
+### 3.2 Kandidaten aus dem PDQ-Index (Selbstabgleich)
+
+- Jede Datei wird einmal mit 1 Hash/s gehasht und mit Qualität >= 50 indexiert (Defaults `MatchConfig` 31/50 [gelesen, `matching.rs`]).
+- Die Frames jedes Videos liegen im Index (`Index::frame(id)`, IDs eines Videos werden beim Aufbau hintereinander angehängt [gelesen,
+  `IndexBuilder::add_video`]; dass `from_parts` die Reihenfolge hält: nicht geprüft). Der Selbstabgleich fragt diese Frames gegen alle
+  Teilindizes ab, **ohne erneut zu dekodieren**. Treffer auf das eigene Video werden verworfen.
+- Kandidat ist ein Paar, wenn einer der beiden Anteile (`query_in_target`, `target_in_query`) >= 0,1 ist (Default `--min-share` [gelesen]).
+  Großzügig, damit K4 nicht verloren geht; die Strenge liegt in 3.3.
+- **Phase:** Index und Anfrage haben beide 1 s Abstand. Für Clip gegen Film kostet das viel (Clip-Recall 0,49 statt 0,66, Align-Recall `copy`
+  0,469 statt 0,984 [gemessen, kalibrierung.md 11.2 (A) gegen (C)]). Für **Vollduplikate mit gleichem Anfang** ist der Phasenfehler
+  vermutlich klein, weil beide Fassungen bei 0, 1, 2 s abgetastet werden (vPDQ nimmt jeden N-ten Frame [gelesen, technik.md 2]); bei 29,97 gegen
+  25 fps oder abgeschnittenem Vorspann wandert die Phase. Das ist **nicht gemessen** und die wichtigste Frage für Stufe 0 und 1. Rückfall, falls
+  der Verlust groß ist: K4-Verdachtsfälle (ein Anteil zwischen 0,1 und 0,9) mit dichterer Anfrage (0,2 s) neu hashen; das hob Align-Recall `copy`
+  von 0,469 auf 0,891 [gemessen, 11.2 (B)] und kostet 5-fache Hash-Zeit nur für diese Dateien.
+
+### 3.3 Bestätigung per Alignment und Kantenklassen
+
+Für jedes Kandidatenpaar (kürzere Datei als Anfrage) Alignment mit den Defaults Toleranz 2 s / `max_gap` 5 s / `min_matches` 3 [gelesen,
+`AlignConfig`; `max_gap` 5 aus kalibrierung.md 10]. Daraus [Festlegung, Startwerte, in Stufe 0/1 zu prüfen]:
+
+- **Abdeckung** je Seite = Anteil der verwertbaren Frames (Qualität >= 50) dieser Datei, die in einem Segment liegen. Mehrere Segmente zählen
+  zusammen, wenn ihr Versatz innerhalb der Toleranz übereinstimmt (bzw. eine gemeinsame Tempogerade bilden); an Szenenwechseln fehlen bei
+  echtem Material 4 bis 5 s Treffer [gelesen, technik.md 6], ein Vollduplikat kann also in mehrere Segmente zerfallen.
+- **Vollduplikat (K2/K3):** Abdeckung beider Seiten >= 0,9, ein durchgehender Versatz (oder Tempo aus der Liste 25/23,976, 25/24, 30/25,
+  1001/1000 und Kehrwerte), Dauerverhältnis nach Tempokorrektur 0,97 bis 1,03.
+- **Enthalten (K4):** Abdeckung der kürzeren Seite >= 0,9, der längeren < 0,9.
+- **Überlappung (K4, schwach):** beide < 0,9, gemeinsames Segment >= 30 s; nur im Bericht, Abschnitt „Beziehungen“.
+- Alles darunter: verworfen (z. B. gleicher Studio-Vorspann, Schwarzbilder, Serienintro).
+
+Warum Abdeckung statt Anteil: Der Anteil `min_share` zählt Frames mit irgendeinem Treffer, auch über verstreute Szenen; die Abdeckung verlangt
+einen zeitlich zusammenhängenden, gleichgerichteten Abschnitt. Auf Clip-Ebene gab das Alignment bei d <= 31 **0 falsche Segmente auf 3 480
+Negativen** [gemessen, kalibrierung.md 9.6 und 10]; bei d <= 80 treten die ersten falschen Segmente auf [gemessen, 9.6]. Deshalb bleibt d <= 31.
+d <= 47 ist für K1 bis K3 unnötig (Trefferquote gesättigt) und erst als Option für den K4-Rückfall mit dichter Anfrage sinnvoll (Clip-Recall +4
+bis +7 Punkte bei 1-s-Index, FPR weiter 0 [gemessen, 11.4]).
+
+### 3.4 Gruppenbildung, Transitivität und ihr Risiko
+
+- **Union-Find** über K1- und Vollduplikat-Kanten, nicht über K4. Ergebnis sind Zusammenhangskomponenten.
+- **Risiko:** Transitivität verkettet: A gleicht B, B gleicht C, aber A nicht C. Bei Vollduplikaten mit Abdeckung >= 0,9 auf beiden Seiten ist
+  eine echte Kette selten (wenn A und C je 90 % von B decken, überschneiden sie sich in mindestens 80 % von B) [Rechnung]; gefährlich sind
+  fehlerhafte Kanten (Standbilder, lange Schwarz- oder Titelsequenzen, Diashows, Serien mit gleichem Material).
+- **Gegenmittel [Festlegung]:** (1) **Sternprüfung:** Nach Wahl der Fassung zum Behalten muss jedes Mitglied eine **direkte**
+  Vollduplikat-Kante zu ihr haben (Alignment wird für fehlende Paare nachgerechnet). Mitglieder ohne direkte Kante fallen aus der Gruppe
+  und erscheinen als „nur transitiv verbunden, bitte prüfen“, nie als entbehrlich. (2) Gruppen mit mehr als 20 Mitgliedern bekommen eine
+  Warnung (Verdacht auf Standbild- oder Vorspannmaterial) [Festlegung]. (3) Frames mit Qualität < 50 zählen nicht (schützt vor
+  Schwarzbildern; ohne Filter FPR cross 0,0098 bei PDQ-Qualität 0 [gemessen, kalibrierung.md 5]).
+- Die Sternprüfung macht das Ergebnis von der Fassungswahl abhängig; das ist gewollt: „entbehrlich“ heißt genau „direkt als gleich mit der
+  behaltenen Fassung belegt“.
+
+### 3.5 Optional: Embedding-Weg für K5 (nicht Version 1)
+
+Für Dateien ohne PDQ-Gruppe, auf Wunsch: SigLIP mit wenigen Frames je Datei (z. B. 1 je 10 s) als Kandidatenstufe, Bestätigung mit Alignment
+(Toleranz 3, `max_gap` 5, `min_matches` 3 [gemessen als beste Embedding-Konfiguration, kalibrierung.md 5]), Schwelle 0,905 und `min_share` >= 0,3
+gegen `samefilm` [gemessen, 3 und 5]. Ergebnis nur als eigene Klasse „ähnlich, verändert (K5)“, nie automatisch entbehrlich. Die X-CLIP-Kaskade
+ist beendet und kommt dafür nicht in Frage ([plan-xclip-filter.md](plan-xclip-filter.md) Abschnitt 13).
+
+### 3.6 Fehlalarmrate: was belegt ist und was nicht
+
+- **Belegt** (4 Filme, 3 animiert, nur Kinomaterial; [kalibrierung.md](kalibrierung.md) 7 und 9.8): Clip gegen Film bei d <= 31 / `min_share` 0,1
+  Clip-FPR 0 mit 95-%-Obergrenze 0,0011 [gemessen, 9.4]; Frame-FPR cross 0 bis d <= 56 [gemessen, 9.3]; Alignment 0 falsche Segmente auf
+  3 480 Negativen [gemessen, 9.6]. LOFO-Stabilität nicht erfüllt (4 Bit) [gemessen, 9.4].
+- **Nicht belegt:** Paare **Datei gegen Datei** in einem Bestand. Mit N Dateien gibt es N(N-1)/2 Paare: rund 5·10^5 bei 1 000, 5·10^7 bei
+  10 000 Dateien [Rechnung]. Eine Paar-FPR in der Größe der gemessenen Obergrenze (1,1e-3) wären 550 bzw. 55 000 falsche Kandidaten [Rechnung]; die
+  Messung schließt das nicht aus, sie zeigt nur kein Gegenbeispiel. Die Abdeckungsregel (3.3) senkt das vermutlich stark, ist aber ungemessen.
+- **Material mit Wiederholungen** (Serien, Intros, Werbung) ist im Korpus nicht vertreten; dort sagt [kalibrierung.md](kalibrierung.md) 2 selbst,
+  dass das FPR-Ziel nicht übertragbar ist.
+- Folge: Stufe 0 misst Paare Datei gegen Datei auf dem Korpus, Stufe 1 auf Volllängen-Fassungen, Stufe 4 mit Stichprobe auf echtem Bestand.
+  Bis dahin steht im Bericht „Schwellen auf 4 Filmen gemessen“.
+
+## 4. Skalierung
+
+### 4.1 Annahmen und Rechnung
+
+**Annahme [Festlegung, offen bis zur Antwort auf Frage 1]:** Filmbestand, im Mittel 1 h je Video, 1 Hash/s, alle Frames über Qualität 50
+(Obergrenze). Alle Zahlen dieser Tabelle sind **[Rechnung]** aus den genannten Messwerten, keine Messung.
+
+| Größe | 1 000 Videos | 10 000 Videos | 100 000 Videos | Grundlage |
+|---|---|---|---|---|
+| Frames im Index | 3,6·10^6 | 3,6·10^7 | 3,6·10^8 | 3 600 je Video |
+| Indexdatei | rund 0,46 GB | rund 4,5 GB | rund 45 GB | 126 Byte je Frame + 4,2 MB fest [gemessen, technik.md 5]; 36 Mio. Hashes: 4,4 GB [gemessen, technik.md 9] |
+| RAM beim Aufbau in einem Stück | rund 0,7 GB | rund 6,6 GB | rund 66 GB | 6,6 GB Spitze bei 36 Mio. Hashes [gemessen, technik.md 9] |
+| Hashen (CPU) | rund 150 CPU-h | rund 1 500 CPU-h | rund 15 000 CPU-h | 443 s Nutzer-CPU für 2 923 s Film (4 Filme, 1 s, seriell) = 0,15 CPU-s je Videosekunde [gemessen, kalibrierung.md 11.1] |
+| Hashen (Wand, 6 Kerne) | rund 1 Tag | rund 10 Tage | rund 100 Tage | CPU / 6, ideale Verteilung |
+| Selbstabgleich, alle Frames | rund 1,4 CPU-h | 6 bis 17 CPU-Tage | nicht tragbar | Anfrage Radius 31: 0,4 ms bei 1 Mio., 14 bis 41 ms bei 36 Mio. Hashes [gemessen, technik.md 5 und 9, Zufallsdaten]; je Anfrage etwa linear in der Indexgröße |
+| Selbstabgleich, 64 Stichprobenframes je Video | rund 1,5 CPU-min | 2,5 bis 7,3 CPU-h | 250 bis 730 CPU-h | wie oben, 64 Anfragen je Video |
+
+Folgerungen:
+
+- **Das Hashen dominiert** in jeder Staffel. Daher: K1 nur einmal dekodieren (3.1), Katalog mit Pfad/Größe/Änderungszeit für inkrementelle
+  Läufe, mehrere Videos gleichzeitig (bei `index build` schon umgesetzt: Wand 1,78-fach [gemessen, offen.md Abschnitt 2, Performance Stufe 1]).
+- **Bis 1 000 Videos** reicht der heutige Index ohne Umbau, auch mit vollem Selbstabgleich.
+- **Ab 10 000** braucht die Kandidatenstufe Stichproben (64 Frames je Video, über die Dauer verteilt, höchste Qualität) [Festlegung]. Teilkopien
+  bleiben auffindbar, weil die kürzere Datei die Anfrage stellt: Ein Clip unter 64 s fragt alle seine Frames ab.
+- **100 000** Videos: Hash-Zeit und Index (45 GB, Anfragezeit linear in der Größe) sprengen einen Rechner mit 6 Kernen; Umbau des Index-Layouts
+  (z. B. längere Blöcke für kleinere Eimer) wäre nötig und ist hier nicht geplant.
+- Echte Daten liefern mehr Kandidaten als Zufallshashes ([technik.md](technik.md) 5: „bei echten Daten mit vielen ähnlichen Frames gibt es mehr
+  Kandidaten“); die Anfragezeiten sind daher Untergrenzen.
+- **Bestätigung:** `align` bildet alle Paare per Brute Force (O(n·m) [gelesen, technik.md 6]); 3 600 × 3 600 Frames = 1,3·10^7 Abstände, grob 0,1 s je
+  Kandidatenpaar [geschätzt]. Bei einigen tausend Kandidatenpaaren sind das Minuten. Die 50-Mio.-Paar-Grenze des Alignments [gelesen, technik.md 6]
+  kann bei Standbild-Material greifen; dann wird das Paar als „nicht prüfbar“ gemeldet statt verworfen.
+
+### 4.2 Aufbau in Teilen, Zusammenführen, inkrementell
+
+- **Teilindizes:** `dup scan` schreibt je Lauf (oder je 10 Mio. Frames, rund 1,8 GB RAM beim Aufbau [Rechnung aus 6,6 GB / 36 Mio.]) einen neuen
+  Teilindex `part-NNNN.idx`; vorhandene Teile bleiben unverändert (der Index ist unveränderlich [gelesen, technik.md 5]).
+- **Inkrementell:** Neue Dateien werden gehasht und in einen neuen Teil geschrieben; der Selbstabgleich fragt die **neuen** Videos gegen alle
+  Teile ab und zusätzlich die Stichprobenframes der alten Videos nur gegen den neuen, kleinen Teil. Das Zweite ist nötig, weil bei Stichproben
+  ein langes neues Video einen alten kurzen Clip verfehlen kann, den nur der Clip selbst als Anfrage sicher findet (4.1); es kostet wenig, weil der
+  neue Teil klein ist [Rechnung: Anfragezeit etwa linear in der Indexgröße]. Gelöschte oder geänderte Dateien werden im Katalog als
+  ungültig markiert und bei Abfragen ausgefiltert; beim nächsten Zusammenführen fallen sie heraus.
+- **Zusammenführen:** `index merge` (aus `examples/reindex.rs`), wenn mehr als z. B. 8 Teile vorliegen [Festlegung]; der Aufbau braucht dann RAM für
+  den ganzen Index. Für Bestände über den RAM hinaus wäre ein Zusammenführen im Strom nötig (Tabellen je Block nacheinander); das ist
+  [offen.md](offen.md) Abschnitt 5, Zeile „Skalierung PDQ-Aufbau in Teilen“, und gehört in Stufe 3 nur, wenn der Bestand es verlangt.
+- **Gruppen inkrementell:** Union-Find wird bei `dup report` aus allen gespeicherten Kanten neu gebildet (Kanten sind klein, Neubildung in Sekunden
+  [geschätzt]); Kanten werden im Zustandsordner abgelegt, damit nur neue Paare aligned werden.
+
+## 5. Qualitätsmaß und Testdaten
+
+### 5.1 Messgrößen [Festlegung]
+
+- **Kantenebene:** Precision und Recall der Vollduplikat-Kanten gegen die Wahrheit (Paare derselben Gruppe), getrennt nach Klasse K1 bis K4;
+  K5-Paare zählen weder als Treffer noch als Fehler, werden aber berichtet (Bonus).
+- **Gruppenebene:** B-Cubed-Precision und -Recall (je Datei: Anteil der Gruppenmitglieder, die richtig sind bzw. gefunden wurden) und Anteil exakt
+  richtiger Gruppen. B-Cubed bestraft eine falsch zusammengelegte große Gruppe stärker als Paarzählung.
+- **Sicherheitsmaß (wichtigstes):** Zahl der Dateien, die als **entbehrlich** markiert sind, aber kein Duplikat der behaltenen Fassung sind.
+  Abnahme: 0 auf allen Testdaten. Dazu: richtige Fassung behalten (Anteil Gruppen, deren Vorschlag der Wahrheit „beste Variante“ entspricht).
+- **Intervalle:** Wilson wie in `src/eval.rs` (`wilson` [gelesen]), mit dem Hinweis, dass Paare derselben Gruppe nicht unabhängig sind; effektive
+  Stichprobe ist die Zahl der Gruppen.
+
+### 5.2 Vorhandene Testdaten (ohne Python, ohne ffmpeg in der CLI)
+
+Im Arbeitsordner `/work/oxiframe/testdata/` [gezählt]:
+
+- `corpus/manifest.tsv`: 1 206 Clips; 64 Basis-Clips (je Film 16, Längen 6, 15 und 30 s) zu je 18 Varianten, Spalte `group` = Basis-Clip.
+  **Das ist schon ein Duplikatkorpus:** Die 18 Varianten einer Gruppe sind gleich lang und stammen vom selben Startpunkt, also K2/K3
+  (copy, crf23/28/35, scale50, res360, fps15, pal, eq, noise, combo_c) und K5 (crop10/20, pad43, hflip, logo, combo_a/b). Dazu 48 `samefilm`-
+  und 6 `synthetic`-Negative.
+- **Überlappende Basis-Clips:** Innerhalb eines Films überschneiden sich Basis-Clips zeitlich (grob ausgezählt per `awk` über `manifest.tsv`:
+  rund 27 Nachbarpaare, Überschneidung 0,6 bis 29 s) [gezählt, grob]. Das sind echte K4-Überlappungen mit bekannter Wahrheit und genau
+  der Fall, an dem Transitivität scheitern würde.
+- `corpus/pdq/` (1 206 Hash-Caches, 1 s) und `corpus-q02/pdq/`, `corpus-q05/pdq/` (je 1 206, 0,2 s bzw. 0,5 s) [gezählt]: **Stufe 0 braucht kein
+  Dekodieren**; das Format liest `src/eval.rs` (`Corpus::load`, `parse_manifest` öffentlich; das Laden des Caches `cached_hash` ist privat und
+  müsste freigegeben oder nachgebaut werden [gelesen]).
+- `corpus/films-1s-aus.idx`, `films-all-aus.idx` u. a. (Filmindizes), `corpus/cache/emb/` (301 Embedding-Caches, 294 Clips in der Teilmenge
+  `emb=1`) [gezählt]; die Embedding-Caches hängen an Pfad und Änderungszeit [gelesen, kalibrierung.md 7].
+- `testdata/blender/` (4 Filme, CC-BY, 2,0 GB) als Ausgang für Volllängen-Fassungen.
+- Wiederverwendbare Auswertung: `src/eval.rs` trennt Datenlieferant und Auswertung (`sweep_pairs`, `eval_align`, `wilson`, `write_csv`,
+  `write_markdown` [gelesen, technik.md 12]); `parallel_map` für Threads.
+
+**Lücke:** Der Korpus hat nur Clips von 6 bis 30 s; Vollduplikate in Spielfilmlänge, Fassungen mit verschobenem Anfang und abgeschnittenem
+Abspann fehlen. **Erzeugung ohne Python:** ein Bash-Skript nach dem Muster von `scripts/make-corpus.sh` (Bash, ffmpeg/ffprobe, Coreutils/awk
+[gelesen, technik.md 11]) erzeugt aus den 4 Filmen Volllängen-Fassungen: Remux in anderen Container, crf 23/35, 720p, 25 fps/PAL-Tempo, HEVC
+(ob x265 im lokalen ffmpeg vorhanden ist: nicht geprüft), Anfang um 0,5 s und 3 s gekürzt, Abspann entfernt, Szene herausgeschnitten, eine bitgleiche
+Kopie. ffmpeg ist dort Entwicklungswerkzeug wie beim Korpus, nicht Laufzeit der CLI. Wahrheit als TSV (`datei gruppe klasse beste`).
+
+## 6. Abgrenzung (Performance, WASM, Rechte, Forensik)
+
+- **Performance** ist abgeschlossen ([plan-performance.md](plan-performance.md), Stufen 0 bis 5). Dieser Plan ändert keine Dekoderkette und
+  keine Hashes; er nutzt die vorhandene Parallelität (mehrere Videos gleichzeitig, Teile je Film) und spart Arbeit nur durch Weglassen
+  (K1 einmal dekodieren, inkrementell, Stichproben im Selbstabgleich).
+- **WASM bleibt lauffähig:** Die neue reine Logik kommt nach `crates/oxiframe-core` (Vorschlag `dup.rs`): Kantenklassifikation aus Segmenten
+  und Frame-Zahlen, Abdeckung, Union-Find, Sternprüfung, Wahl der Fassung aus übergebenen Metadaten. Ohne Datei- und mmap-Zugriff, damit sie für
+  `wasm32-unknown-unknown` baut (Kern-Regel in `crates/oxiframe-core/src/lib.rs` [gelesen]). Optional eine neue JSON-Operation `dup_groups`
+  im Stil von `index_query` (baut den Index je Aufruf im Speicher [gelesen, `api.rs`]); sie lohnt nur für kleine Bestände (Index im Speicher fest
+  etwa 40 Mio. Fuel je Aufruf [gemessen, wasm-kern.md 7, zitiert in offen.md 3]). Ordnerscan, Katalog, Prüfsummen, Teilindizes und Bericht
+  bleiben in `src/` (CLI). Die bestehenden sieben Operationen (`OPS` [gelesen]) bleiben unverändert.
+- **Rechte** (später) braucht genau die K4-Beziehungen: „Datei A enthält Abschnitt X bis Y aus B, Dauer Z s“ ([Work.md](../Work.md) 8.5).
+  Wiederverwendbar: Katalog, Teilindizes und inkrementeller Scan, Abdeckungsmaß, Kanten mit Zeitbereichen, Bericht im JSON-Format. Neu wäre
+  dort ein Referenzbestand (eigenes Material) gegen einen Fremdbestand statt Selbstabgleich.
+- **Forensik/Herkunft** (später, [Work.md](../Work.md) 8.2, 8.3 und Phase 6): wiederverwendbar sind die gerichteten Kanten („enthalten in“,
+  Tempo, Versatz), die Dichte der Segmente (Lücken = eingefügt/entfernt) und der Graph aus Union-Find-Komponenten. Nicht übertragbar ist die
+  Regel „beste Fassung“: Forensik sucht das **früheste** bzw. ursprüngliche Stück, nicht das hochwertigste; das bleibt dort eine eigene Regel.
+- **Score (Phase 5, logistische Regression)** wird hier nicht vorweggenommen; die Kantenmerkmale (Abdeckung beider Seiten, Segmentzahl, Dichte,
+  Tempo) werden aber im JSON gespeichert, damit sie später als Merkmale dienen können.
+
+## 7. Stufenplan
+
+Aufwand: **S** bis 2 Tage, **M** 3 bis 7 Tage, **L** mehr als eine Woche [geschätzt, alle Zeilen].
+
+| Stufe | Ziel | Umfang | Abnahmekriterium | Aufwand | Abhängig von |
+|---|---|---|---|---|---|
+| **0** | Taugen die vorhandenen Bausteine als Duplikatsuche? | Rust-Hilfsprogramm `examples/dup_stage0.rs` auf den Hash-Caches des Korpus (1 s und 0,2 s): Index über alle 1 206 Clips, Selbstabgleich, Alignment, Kanten nach 3.3, Union-Find, Sternprüfung; Wahrheit aus `group`, `transform` und den Zeitbereichen (`start`, `len`) für Überlappungen. Kein CLI-Umbau, kein Dekodieren | Bericht mit Kanten- und B-Cubed-Werten je Klasse, Zahl falsch-entbehrlicher Clips, Wirkung der Phase (1 s gegen 0,2 s Anfrage), Wirkung der Sternprüfung auf die überlappenden Basis-Clips. Festlegung vorab: weiter zu Stufe 1, wenn K2/K3-Kantenrecall >= 0,95 bei 0 falsch-entbehrlichen; sonst Ursachen klären (Phase, Abdeckungsschwelle) vor dem Bau | S | nichts (Daten liegen vor) |
+| **1** | Kernlogik und Volllängen-Beleg | `oxiframe-core::dup` (Kanten, Abdeckung, Union-Find, Sternprüfung, Fassungswahl) mit Einheitentests aus synthetischen Hashes; Skript für Volllängen-Fassungen (5.2); Auswertung darauf | Kern baut für `wasm32-unknown-unknown`; Tests grün; auf den Volllängen-Fassungen alle K1 bis K3 gruppiert, K4 als Beziehung, 0 falsch-entbehrlich, richtige Fassung in allen Gruppen; Phasenverlust bei gleichem und verschobenem Anfang gemessen | M | Stufe 0 bestanden; Plattenplatz und CPU-Stunden für die Fassungen (Frage 5) |
+| **2** | Benutzbare CLI | `dup scan`, `dup report`, `index merge`; Katalog, K1-Prüfung, Metadaten aus `Track`, JSON und Markdown, Ablehnungen als „nicht geprüft“ | Golden-Test des JSON auf einem kleinen Testordner (vorhandene `testdata/*.mp4`, `reenc.mkv`, Kopie einer Datei); zweiter Lauf hasht nichts neu; Bericht byte-gleich bei 1 und n Threads; bestehende Tests unverändert grün | M | Stufe 1 |
+| **3** | Große Bestände | Teilindizes nach Größe, Stichproben im Selbstabgleich, inkrementelle Kanten, Messung mit synthetischen 10 bis 40 Mio. Frames (wie `bench`-Tests) | Messwerte für Selbstabgleich und RAM gegen die Rechnung in 4.1; inkrementeller Lauf mit 1 % neuen Dateien unter 5 % der Vollzeit [Festlegung] | M bis L | Stufe 2; **Umfang hängt an der Bestandsgröße** (bei unter 2 000 Videos entfallen große Teile) |
+| **4** | Echter Bestand | Bestandsscan (Formate, [offen.md](offen.md) Abschnitt 1) und Duplikatlauf auf dem Filmordner des Nutzers, nur Bericht; Stichprobe von 50 Gruppen und 50 Beziehungen von Hand geprüft | gemessene Precision auf der Stichprobe mit Intervall; 0 falsch-entbehrlich in der Stichprobe; Liste der Ablehnungsgründe mit Zahl; ggf. neue Schwellen als Vorschlag (Defaults erst nach Nutzerentscheid) | M | **Filmordner und Bestandsscan des Nutzers**; Stufe 2 |
+| **5** | K5 (optional) | Embedding-Weg nach 3.5 für Dateien ohne Gruppe, mit Stichprobenframes | auf dem Korpus K5-Recall und `samefilm`-Fehler gemessen; Entscheidung des Nutzers | L | Befund aus Stufe 4 (gibt es K5 im Bestand?) |
+
+Vom Bestand des Nutzers hängen ab: **Stufe 4 ganz**, **Stufe 3 im Umfang**, **Stufe 5 im Nutzen**. Stufen 0 bis 2 laufen ohne ihn.
+
+## 8. Risiken und offene Fragen an den Nutzer
+
+### 8.1 Risiken
+
+| Risiko | Wirkung | Gegenmittel |
+|---|---|---|
+| Falsche Gruppe, Nutzer löscht ein anderes Video | Datenverlust | nie automatisch löschen; Sternprüfung; Belege je Kante im Bericht; Stichprobe in Stufe 4 |
+| Fehlalarme bei Serien, Intros, Diashows, Standbildern | große Scheingruppen | Abdeckung statt Anteil, Qualität 50, Warnung ab 20 Mitgliedern; ungemessen (Korpus hat dieses Material nicht) |
+| Phasenverlust bei 1 s gegen 1 s | verpasste K4, evtl. K2/K3 mit verschobenem Anfang | Stufe 0/1 messen; Rückfall dichte Anfrage für Verdachtsfälle |
+| Abgelehnte Formate (`unsupported:`) | Gruppen unvollständig, Fassung falsch gewählt, weil die bessere nicht lesbar war | „nicht geprüft“-Liste mit Grund im Bericht; Bestandsscan |
+| Beste Fassung ohne Ton/Untertitel | Vorschlag behält die Fassung ohne gewünschte Tonspur | Warnung im Bericht; Frage 2 |
+| Hochskalierte Fassung gewinnt wegen Auflösung | schlechtere Fassung behalten | Warnung bei niedriger Bitrate je Pixel; Reihenfolge änderbar |
+| Kosten bei großen Beständen | Tage bis Wochen Hash-Zeit | inkrementell, K1 einmal dekodieren; Staffel in 4.1 |
+
+### 8.2 Offene Fragen an den Nutzer (je mit Empfehlung als Default)
+
+1. **Wie groß und welcher Art ist der Bestand** (Zahl der Dateien, Gesamtstunden, Filme oder auch Serien, Handyvideos, Mitschnitte), und dürfen
+   Stufe 4 und der Bestandsscan auf dem Filmordner laufen? *Default:* Filmbestand bis 10 000 Dateien, 1 h im Mittel; Stufe 3 erst nach dem Scan
+   im nötigen Umfang.
+2. **Was heißt „beste Fassung“?** Reicht das Bild (Vollständigkeit, Auflösung, Bittiefe, Bitrate, Codec), oder zählen Tonspuren, Sprachen und
+   Untertitel mit (die die Kette heute nicht liest)? *Default:* Version 1 nur Bild, Reihenfolge nach 2.2, Warnhinweis „Ton/Untertitel nicht
+   geprüft“; Tonspuren als spätere Erweiterung des Katalogs.
+3. **Teilkopien und Schnittfassungen:** nur als Beziehung melden oder in Gruppen aufnehmen? *Default:* nur Beziehung, nie entbehrlich.
+4. **Crop, Spiegelung, Letterbox, Logo (K5) in Version 1?** *Default:* nein; Stufe 5 nur, wenn Stufe 4 solche Fälle im Bestand zeigt.
+5. **Testmaterial für Stufe 1:** Dürfen aus den 4 Blender-Filmen per ffmpeg (Entwicklungswerkzeug) Volllängen-Fassungen unter `testdata/`
+   (nicht im Git) erzeugt werden? *Default:* ja, Umfang rund 30 Dateien; Platzbedarf und Rechenzeit [geschätzt] einige GB und einige
+   CPU-Stunden, vorher mit `--size smoke` geprüft.
+
+## 9. Was gelesen, was gezählt und was nur angenommen ist
+
+- **Gelesen:** [Work.md](../Work.md) Abschnitte 6 bis 11; [technik.md](technik.md) Abschnitte 1 bis 14; [kalibrierung.md](kalibrierung.md) ganz;
+  [offen.md](offen.md) ganz; [nutzen.md](nutzen.md) Abschnitte 1 bis 4; [plan-xclip-filter.md](plan-xclip-filter.md) Gliederung und
+  Abschnitte 8 bis 12; Kopf von [plan-performance.md](plan-performance.md) und dort die Dauer von `tears60.mov` und `bbb30.mp4`. Code:
+  `src/main.rs` (Befehle, `index build`, `index query`, Abbruch bei übersprungenen Dateien), `crates/oxiframe-core/src/index.rs` (Format
+  `OXIIDX02`, `IndexBuilder::add_video`, `query_video`, `query_video_aligned`, `run_query`, `frame`), `align.rs` (`Segment`, `AlignConfig`),
+  `matching.rs` (`MatchConfig::default`), `api.rs` (`index_query`, `OPS`), `lib.rs` des Kerns, `crates/oxiframe-video/src/demux.rs` (`Track`,
+  `Codec`, `Sample`), `pipeline.rs` (`Stats`), `src/eval.rs` (öffentliche Funktionen), `scripts/make-corpus.sh` (Varianten), `Cargo.toml`.
+- **Gezählt** (in `/work/oxiframe/testdata/`): 1 206 Zeilen in `manifest.tsv` (je Kategorie 64, `samefilm` 48, `synthetic` 6), 1 206 Caches in
+  `corpus/pdq/`, `corpus-q02/pdq/` und `corpus-q05/pdq/`, 301 Dateien in `corpus/cache/emb/`, 294 Clips mit `emb=1`, Längen der Basis-Clips
+  (19 × 6 s, 22 × 15 s, 23 × 30 s), rund 27 überlappende Nachbarpaare von Basis-Clips (grobe `awk`-Auszählung).
+- **Nicht geprüft / nur angenommen:** Phasenverlust bei Vollduplikaten mit gleichem Anfang; Paar-FPR Datei gegen Datei; Anfragezeiten auf echten
+  Daten (nur Zufallshashes gemessen) und die lineare Hochrechnung auf 3,6 Mio. und 360 Mio. Frames; Laufzeit der Brute-Force-Bestätigung
+  (0,1 s je Paar); Codecgewichte der Bitrate; ob `from_parts` die Frame-Reihenfolge je Video hält; ob die Bittiefe ohne Dekodieren lesbar ist;
+  ob x265 im lokalen ffmpeg vorhanden ist; die Annahme 1 h je Video und 100 % Frames über Qualität 50; alle Aufwände.
