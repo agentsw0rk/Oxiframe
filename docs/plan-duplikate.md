@@ -5,6 +5,9 @@ entschieden (2026-12-26, [offen.md](offen.md) Abschnitt 6): **Duplikate zuerst**
 ([Work.md](../Work.md) Abschnitte 8.9 und 11). Grundlage sind [Work.md](../Work.md) (Abschnitte 7, 8.9, 10, 11), [technik.md](technik.md),
 [kalibrierung.md](kalibrierung.md), [offen.md](offen.md), [nutzen.md](nutzen.md) und der Code von `src/` und `crates/oxiframe-core`.
 
+**Nutzerentscheidungen (2026-12-26)** zu den fünf Fragen aus Abschnitt 8.2 sind eingearbeitet; die wichtigste Abweichung vom Default:
+„beste Fassung“ zählt **Bild, Ton und Untertitel** (Abschnitte 2.2, 2.5).
+
 **Kennzeichnung.** **[gemessen]**: Zahl aus einer früheren Messung, mit Fundstelle. **[gelesen]**: aus Code oder Doku abgelesen.
 **[Rechnung]**: eigene Rechnung aus gemessenen Größen und genannten Annahmen, keine Messung. **[geschätzt]**: Schätzung ohne
 Rechengrundlage. **[Festlegung]**: Vorschlag dieses Plans, der vor der Messung feststehen soll (damit die Auswertung nicht nachträglich
@@ -26,12 +29,15 @@ an die Daten angepasst wird). **nicht geprüft**: unbekannt, keine Aussage in be
 ## 0. Kurzfassung
 
 - **Version 1 erkennt drei Klassen und gruppiert sie:** bitgleiche Dateien, Re-Encodes/andere Container, andere Auflösung, Bitrate,
-  Bildrate oder PAL-Tempo. Teilkopien (Ausschnitt, Schnittfassung) werden **erkannt und als Beziehung gemeldet, aber nie in eine
+  Bildrate oder PAL-Tempo (die **Gleichheit** wird am Bild festgestellt; Ton und Untertitel entscheiden nur über die Wahl der Fassung). Teilkopien (Ausschnitt, Schnittfassung) werden **erkannt und als Beziehung gemeldet, aber nie in eine
   Gruppe gezogen**. Crop, Spiegelung, Letterbox und Logo gehören nicht in Version 1 (PDQ erkennt sie nicht oder kaum; Embeddings
   sind teuer und melden ähnliche Szenen).
 - **Ablauf:** `oxiframe dup scan <ordner>` legt einen Zustandsordner an (Katalog plus Teilindizes im vorhandenen Format `OXIIDX02`),
   `oxiframe dup report` gruppiert neu ohne Dekodieren. Ausgabe JSON und Markdown. **Es wird nie etwas gelöscht oder verschoben**;
-  der Bericht schlägt je Gruppe eine Fassung zum Behalten vor und begründet die Wahl.
+  der Bericht schlägt je Gruppe eine Fassung zum Behalten vor und begründet die Wahl. **Entschieden: Ton und Untertitel zählen mit.**
+  Dafür liest der Katalog je Datei die Spurliste aus den Containerangaben (Codec, Kanäle, Sprache, Untertitelformat; **ohne Ton zu
+  dekodieren**). Hat eine Fassung das bessere Bild, eine andere eine Spur, die nur sie hat, wird **nicht still entschieden**: die Gruppe
+  gilt als Konflikt, der Bericht nennt je Fassung, was nur dort vorhanden ist, und eine Fassung mit exklusiver Spur ist nie „entbehrlich“.
 - **Algorithmus:** Kandidaten aus dem PDQ-Index per Selbstabgleich (die Hashes liegen schon im Index, kein zweites Dekodieren),
   Bestätigung per Alignment mit **Abdeckung beider Seiten**, Kanten nach Klasse, Union-Find nur über Vollduplikat-Kanten, danach
   **Sternprüfung**: jedes Mitglied braucht eine direkte Vollduplikat-Kante zur behaltenen Fassung. Schwellen d <= 31, Qualität 50,
@@ -39,15 +45,17 @@ an die Daten angepasst wird). **nicht geprüft**: unbekannt, keine Aussage in be
 - **Belege sind dünn:** Fehlalarmzahlen gibt es nur für 4 Filme und nur für Clip-gegen-Film; ein Duplikatbestand vergleicht
   N(N-1)/2 Paare. Deshalb **Stufe 0**: die vorhandenen Bausteine offline auf den vorhandenen Hash-Caches des Korpus als
   Duplikatsuche auswerten, bevor etwas gebaut wird (ohne Dekodieren, Minuten Rechenzeit).
-- **Bestand:** Größe und Art sind offen. Bis 1 000 Videos reicht der heutige Index ohne Umbau [Rechnung]; ab etwa 10 000 Videos braucht
+- **Bestand (entschieden, Default):** Filmbestand bis 10 000 Dateien, 1 h im Mittel; der Ordner ist noch unbekannt. Bis 1 000 Videos reicht der heutige Index ohne Umbau [Rechnung]; ab etwa 10 000 Videos braucht
   es Teilindizes, Zusammenführen und Stichproben in der Kandidatenstufe; 100 000 Videos sind mit dem heutigen Index-Layout nicht
   tragbar [Rechnung]. Stufe 4 (echter Bestand) und der Umfang von Stufe 3 hängen am Bestandsscan.
 
 ## 1. Was ist ein Duplikat (Klassen, Umfang von Version 1)
 
 **Definition für Version 1 [Festlegung]:** Zwei Dateien sind Duplikate, wenn sie **denselben Bildinhalt von Anfang bis Ende** zeigen;
-eine von beiden kann als Ersatz der anderen gelten, ohne dass Bildinhalt fehlt. Ton und Untertitel prüft Version 1 nicht (die Kette liest
-nur den ersten Videostrom, `Track` „erster Videostrom der Datei, wie `-map 0:v:0`“ [gelesen, `crates/oxiframe-video/src/demux.rs`]).
+eine von beiden kann als Ersatz der anderen gelten, ohne dass Bildinhalt fehlt. **Die Duplikat-Eigenschaft ist reine Bildgleichheit**; ob
+auch Ton und Untertitel ersetzbar sind, ist eine zweite Frage, die der Bericht je Gruppe beantwortet (Abschnitte 2.2 und 2.5). Die Kette
+liest bisher nur den ersten Videostrom (`Track` „erster Videostrom der Datei, wie `-map 0:v:0`“ [gelesen, `crates/oxiframe-video/src/demux.rs`]);
+Spurinformation kommt in Stufe 1/2 neu hinzu (2.5). Tonspuren **inhaltlich** zu vergleichen (Fingerprint) ist nicht Version 1 (2.5).
 
 | Klasse | Beispiel | Erkennung | Beleg | Version 1 |
 |---|---|---|---|---|
@@ -77,7 +85,7 @@ Begründung des Zuschnitts:
 
 1. **Scannen:** `oxiframe dup scan <ordner>... --state <zustandsordner>` durchsucht die Ordner rekursiv (Dateiendungen der Kette:
    mp4, mov, mkv, mxf, ts, m2ts, mpg, vob u. a. [Festlegung]), liest je Datei Größe und Änderungszeit, Containerangaben (`Track`: Container,
-   Codec, `dims`, Pakete mit Größen und Zeiten [gelesen, `demux.rs`]), hasht PDQ mit 1 Hash/s und schreibt Katalog und Teilindex.
+   Codec, `dims`, Pakete mit Größen und Zeiten [gelesen, `demux.rs`]; neu: Ton- und Untertitelspuren, 2.5), hasht PDQ mit 1 Hash/s und schreibt Katalog und Teilindex.
    Bekannte, unveränderte Dateien (Pfad, Größe, Änderungszeit gleich) werden nicht neu gehasht. Abgelehnte Dateien
    (`unsupported:<grund>`) stehen im Bericht als „nicht geprüft“ mit Grund, sie brechen den Lauf nicht ab [Festlegung; heute schreibt
    `index build` den Index zwar, endet aber mit Exit-Code 1, wenn eine Datei übersprungen wurde, `src/main.rs` [gelesen]].
@@ -91,7 +99,23 @@ Begründung des Zuschnitts:
 
 ### 2.2 Beste Fassung [Festlegung]
 
-Lexikographische Regel, jede Stufe nur bei Gleichstand der vorigen; der Bericht nennt die Stufe, die entschieden hat:
+**Entschieden (2026-12-26): Ton und Untertitel zählen mit.** Die Regel hat deshalb zwei Teile: einen **Bildrang** (lexikographisch, Stufen 1 bis 4
+unten) und einen **Spurvergleich** (2.5), die über eine Dominanzregel zusammenkommen.
+
+**Dominanz [Festlegung].** Fassung X *dominiert* Y, wenn (a) X im Bildrang nicht schlechter als Y ist **und** (b) die Spurmenge von X die von Y
+enthält (jede Ton- und Untertitelspur von Y hat in X eine Entsprechung nach 2.5, mit nicht schlechterer Tonqualität).
+
+1. Dominiert eine Fassung alle anderen: Vorschlag „behalten“, die übrigen „entbehrlich (Vorschlag)“.
+2. Sonst (**Konflikt**, z. B. A hat das bessere Bild, B die zusätzliche Tonspur oder Untertitel): **keine stille Entscheidung.** Der Bericht setzt
+   `status: "conflict"`, nennt je Fassung `only_here` (Spuren, die in keiner anderen Fassung der Gruppe vorkommen) und die **Vereinigungsmenge**
+   aller Spuren der Gruppe als Information. Der Vorschlag `suggested_keep` ist die Fassung mit dem besten Bildrang (sie ist die Voreinstellung,
+   weil Bild nicht ersetzbar ist, Ton oft schon); **jede Fassung mit exklusiver Spur bleibt außerhalb von `dispensable`** und steht unter
+   `needs_decision`. Sinngemäß: „A (1080p) behalten; B (720p) hat zusätzlich Audio `fra` und Untertitel `deu` (SDH): bitte entscheiden, ob
+   diese Spuren gebraucht werden“. Mögliches Zusammenführen der Spuren (Remux der fehlenden Spur in A) ist Handarbeit des Nutzers und nicht
+   Teil von Version 1; der Bericht nennt nur, dass es möglich wäre.
+3. Oxiframe löscht in keinem Fall. Auch bei Dominanz bleibt „entbehrlich“ ein Vorschlag.
+
+**Bildrang** (lexikographisch, jede Stufe nur bei Gleichstand der vorigen; der Bericht nennt die Stufe, die entschieden hat):
 
 1. **Vollständigkeit:** größte abgedeckte Dauer (Zeitspanne mit verwertbaren Frames, Qualität >= 50); innerhalb einer Gruppe sind die
    Dauern nach 3.3 ohnehin nahezu gleich, diese Stufe fängt abgeschnittene Enden ab.
@@ -101,11 +125,25 @@ Lexikographische Regel, jede Stufe nur bei Gleichstand der vorigen; der Bericht 
 4. **Videobitrate:** Summe der Paketgrößen durch Dauer (aus `Track::samples` [gelesen]), gewichtet nach Codecklasse HEVC 1,5 / H.264 1,0 /
    MPEG-2 0,5 [geschätzt; Faustwerte, nicht gemessen, im Bericht als solche benannt].
 5. **Container:** MKV/MP4 vor TS/PS/MXF (Schnitt- und Abspielbarkeit) [Festlegung].
-6. **Gleichstand:** kürzester Pfad, dann lexikographisch (stabil, wiederholbar).
+
+**Wahl unter gleichrangigen Fassungen mit gleicher Spurmenge** (kein Konflikt, aber Bildrang bis Stufe 5 gleich) und Rangfolge der
+Spurkriterien, wenn die Dominanz nur teilweise gilt [Festlegung, Startwerte]:
+
+6. **Tonsprachen:** größere Menge verschiedener Tonsprachen (Schlüssel `Sprache` nach 2.5; „unbekannt“ zählt als eine eigene Sorte, nie als Treffer
+   einer bekannten Sprache).
+7. **Untertitelsprachen:** größere Menge verschiedener Untertitelsprachen; `forced` und `SDH` gelten als eigene Sorten derselben Sprache.
+8. **Tonqualität je Sprache:** Codecklasse (verlustfrei > Dolby Digital Plus/DTS-HD > AC-3/DTS > AAC > MP3/MP2 > Sonstige [geschätzt, Faustreihenfolge]),
+   dann Kanalzahl, dann Bitrate, soweit lesbar. Unlesbare Angaben zählen als „nicht bekannt“ und entscheiden nie.
+9. **Gleichstand:** kürzester Pfad, dann lexikographisch (stabil, wiederholbar).
+
+Die Stufen 6 und 7 sind absichtlich **nach** dem Bild eingeordnet, werden aber durch die Dominanz überstimmt: Eine Fassung mit besserem Bild,
+der Tonspuren fehlen, wird nie als „behalten, Rest entbehrlich“ gemeldet, sondern als Konflikt (oben).
 
 Warnhinweise im Bericht statt stiller Wahl: höhere Auflösung bei sehr niedriger Bitrate je Pixel („Hochskalierung möglich“),
-Tempo ungleich 1 (PAL-Fassung gegen Kinofassung: inhaltsgleich, aber nicht austauschbar für jeden Zweck), Ton und Untertitel nicht
-geprüft. Die Reihenfolge ist per Option änderbar (`--prefer resolution,bitrate,...`) [Festlegung].
+Tempo ungleich 1 (PAL-Fassung gegen Kinofassung: inhaltsgleich, aber nicht austauschbar für jeden Zweck; dort ist auch ein Ton mit anderer
+Tempo/Tonhöhe plausibel, was der Spurvergleich nicht sieht), Spurinfo einer Fassung „nicht geprüft“ (2.5). Die Reihenfolge der Bildstufen ist per Option
+änderbar (`--prefer resolution,bitrate,...`) [Festlegung]; die Dominanzregel ist nicht abschaltbar, damit „entbehrlich“ nie eine
+exklusive Spur verschweigt.
 
 ### 2.3 Befehle und Verhältnis zu `index build/query`
 
@@ -130,17 +168,67 @@ Größe, Codec oder Dauer ist. Das Indexformat bleibt so stabil.
     "suggested_keep": "filme/a_1080p.mkv",
     "decided_by": "resolution",
     "members": [
-      {"path": "filme/a_1080p.mkv", "size": 4400000000, "codec": "hevc", "width": 1920, "height": 1080, "duration": 6012.4, "video_kbps": 5800},
-      {"path": "alt/a_720p.mp4", "edge": {"class": "K3", "coverage_a": 0.98, "coverage_b": 0.97, "offset": 0.0, "speed": 1.0, "segments": 3}, "dispensable": true}
+      {"path": "filme/a_1080p.mkv", "size": 4400000000, "codec": "hevc", "width": 1920, "height": 1080, "duration": 6012.4, "video_kbps": 5800,
+       "audio": [{"codec": "eac3", "channels": 6, "rate": 48000, "lang": "eng", "kbps": 640}], "subtitles": [], "tracks_checked": true},
+      {"path": "alt/a_720p.mp4", "edge": {"class": "K3", "coverage_a": 0.98, "coverage_b": 0.97, "offset": 0.0, "speed": 1.0, "segments": 3}, "dispensable": false,
+       "audio": [{"codec": "aac", "channels": 2, "rate": 48000, "lang": "eng"}, {"codec": "aac", "channels": 2, "rate": 48000, "lang": "fra"}],
+       "subtitles": [{"format": "mov_text", "lang": "deu", "sdh": true}], "tracks_checked": true}
     ],
-    "warnings": ["Ton und Untertitel nicht geprüft"]
+    "status": "conflict",
+    "union_tracks": {"audio": ["eng", "fra"], "subtitle": ["deu"]},
+    "needs_decision": [{"path": "alt/a_720p.mp4", "only_here": {"audio": ["fra"], "subtitle": ["deu:sdh"]}}],
+    "warnings": []
   }],
   "relations": [{"class": "K4", "contained": "clips/trailer.mp4", "in": "filme/a_1080p.mkv", "coverage_contained": 0.96, "range_in": [512.0, 650.0]}],
   "unchecked": [{"path": "alt/b.avi", "reason": "unsupported:container"}]
 }
 ```
 
-Der Markdown-Bericht zeigt dieselben Daten als Tabelle je Gruppe, sortiert nach eingespartem Platz (Summe der Größen der entbehrlichen Dateien).
+Der Markdown-Bericht zeigt dieselben Daten als Tabelle je Gruppe, sortiert nach eingespartem Platz (Summe der Größen der entbehrlichen Dateien); Konfliktgruppen stehen in einem eigenen Abschnitt „Entscheidung nötig“
+und zählen nicht zum eingesparten Platz.
+
+### 2.5 Ton- und Untertitelspuren (neu, aus Entscheidung 2)
+
+**Was die Kette heute von Spuren weiß [gelesen, `crates/oxiframe-video/src/`].** Der Demuxer liefert nur den ersten Videostrom (`Track`, `demux.rs`);
+eine Spurliste gibt es nirgends. Je Container:
+
+| Container | schon gelesen (für die Startzeit der Datei) | nicht gelesen |
+|---|---|---|
+| MP4/MOV (`mp4.rs`) | je `trak`: Handler (`hdlr`, z. B. `soun`), Zeitskala (`mdhd`), Edit-List (`light_trak`); Zahl und Art der Spuren sind damit ableitbar | Sprache (`mdhd`-Feld, `elng`), Sample-Eintrag `stsd` von Tonspuren (Codec-FourCC, Kanäle, Samplerate; `stsd` wird nur für `vide` ausgewertet), Bitrate, Untertitelformat, `tkhd`-Flags (enabled/default) |
+| Matroska (`mkv.rs`) | je `TrackEntry`: Spurnummer und `TrackType` (Konstanten `TRACK_NUMBER`, `TRACK_TYPE`); Codec-ID nur für die erste Videospur | Sprache, `Channels`/`SamplingFrequency`, `CodecID` der Ton-/Textspuren, `FlagDefault`/`FlagForced`, `Name` (keine Konstanten dafür in `mkv.rs`) |
+| MPEG-TS (`mpegts.rs`) | PMT: `stream_type`, PID und `es_info`-Länge **jedes** Eintrags (die Schleife läuft über alle Ströme), davon wird nur der erste Videostrom behalten | Ton-/Untertitel-Ströme (Typen), Deskriptoren in `es_info` (z. B. Sprache), Kanäle/Samplerate (stehen im Ton-ES selbst) |
+| MPEG-PS/VOB (`mpegps.rs`, `pes.rs`) | nur Stream-ID `0xE0..=0xEF` (Video) wird ausgewertet | Private Stream 1 (`0xBD`: AC-3/DTS/LPCM und Untertitelbilder der DVD, Unter-ID im PES-Nutzdatenanfang), MPEG-Audio `0xC0..=0xDF`; Sprachzuordnung steht in der DVD-IFO, nicht im Programmstrom |
+| MXF (`mxf.rs`) | Kopf: „Audio, Daten und alle anderen Essence-Elemente werden nie gelesen“; Data Definition `Picture` wird geprüft (`DATADEF_PICTURE`), `Sound` hat keine Konstante | alle Tonspuren (Zahl, Kanäle, Samplerate stehen in den Sound-Descriptoren der Header-Metadaten); Untertitel in MXF sind selten |
+
+Fazit [gelesen]: Die Spurart ist in MP4 und MKV schon im Lauf sichtbar, alles andere (Codec, Kanäle, Sprache, Flags) muss **zusätzlich gelesen werden**; in TS,
+PS und MXF ist der Aufwand höher, in PS/VOB ist die Sprache ohne die IFO-Datei nicht zu erhalten. Ob eine bestimmte reale Datei die Angaben vollständig enthält, ist
+nicht geprüft.
+
+**Katalogfelder je Datei [Festlegung]** (nur Containermetadaten, **kein Audio wird dekodiert**):
+
+- `audio[]`: `codec` (z. B. aac, ac3, eac3, dts, truehd, flac, opus, mp3, pcm), `channels`, `rate`, `lang` (ISO 639-2/B, auf drei Buchstaben normalisiert,
+  fehlend oder `und` = „unbekannt“), `kbps` (nur wenn der Container sie nennt oder sich aus Paketgrößen durch Dauer bilden lässt, sonst leer), `default`,
+  Art `commentary`/`visual_impaired`, soweit der Container es kennzeichnet.
+- `subtitles[]`: `format` (Text: srt/subrip, ass/ssa, webvtt, mov_text; Bild: pgs, vobsub/dvd_subpicture, dvb), `lang`, `forced`, `sdh`
+  (hearing impaired), `default`.
+- `tracks_checked`: `true` (Spurliste vollständig gelesen) oder `false` mit Grund (`unsupported:<grund>` der Datei, oder Container ohne Spurlesen in Version 1).
+  Ohne diese Angabe darf der Bericht nie „entbehrlich“ schreiben.
+- Katalogversion erhöhen; ältere Kataloge ohne Spurfelder gelten als `tracks_checked: false` (Nachlesen billig, kein Neu-Hashen: nur der
+  Containerkopf wird noch einmal gelesen).
+
+**Vergleichsschlüssel.** Zwei Spuren „entsprechen“ sich, wenn Art, normalisierte Sprache und Kennzeichen (`forced`, `sdh`, `commentary`) gleich sind. Das ist
+ein Schlüssel, **kein Inhaltsvergleich**: Zwei Spuren `eng` können verschiedene Synchronisationen sein (Kinomix, Director’s Cut-Ton), zwei `und`-Spuren gar nichts miteinander zu tun
+haben. Der Bericht sagt das ausdrücklich; Spuren ohne Sprache werden nie als Entsprechung gezählt, sondern einzeln als „nicht zuordenbar“ aufgeführt. Untertitel in Bildformat (PGS)
+und Textformat derselben Sprache gelten als Entsprechung mit Hinweis auf den Formatunterschied.
+
+**Nicht in Version 1: Ton-Fingerprint.** Ob die **Tonspur inhaltlich** gleich ist (gleiche Synchronisation, gleicher Mix, keine Verschiebung), erfordert
+Dekodieren von Audio und einen Fingerprint ([Work.md](../Work.md): Chromaprint für exakt gleichen Ton, CLAP für ähnlichen Ton; beides dort nur als Plan, hier nicht
+geprüft, und die Kette hat keinen Audiodekoder). Wenn der Nutzer Tonspuren inhaltlich vergleichen will, wäre das eine **spätere Stufe 6**
+(neuer Dekoderpfad, Aufwand L, [geschätzt]); sie braucht erst eine eigene Messung auf Testmaterial.
+
+**WASM.** Der Spur-Teil des Demuxers (Köpfe lesen, nur Bytes über `ByteSource`) bleibt in `oxiframe-video` und hängt nicht an Dateizugriff, bleibt also WASM-fähig; wie bei
+Video wird nur gelesen, was der Container-Kopf hergibt. Die Regeln (Schlüssel, Dominanz, Konflikt, Vereinigungsmenge) sind reine Logik und kommen nach
+`oxiframe-core::dup` zusammen mit der Fassungswahl. Ob die Spurlesung die Fuel-Kosten einer `index`-Operation merklich ändert: nicht geprüft.
 
 ## 3. Algorithmus
 
@@ -224,7 +312,7 @@ ist beendet und kommt dafür nicht in Frage ([plan-xclip-filter.md](plan-xclip-f
 
 ### 4.1 Annahmen und Rechnung
 
-**Annahme [Festlegung, offen bis zur Antwort auf Frage 1]:** Filmbestand, im Mittel 1 h je Video, 1 Hash/s, alle Frames über Qualität 50
+**Annahme [Festlegung; vom Nutzer als Default bestätigt, Ordner noch unbekannt, Frage 1]:** Filmbestand, im Mittel 1 h je Video, 1 Hash/s, alle Frames über Qualität 50
 (Obergrenze). Alle Zahlen dieser Tabelle sind **[Rechnung]** aus den genannten Messwerten, keine Messung.
 
 | Größe | 1 000 Videos | 10 000 Videos | 100 000 Videos | Grundlage |
@@ -276,7 +364,8 @@ Folgerungen:
 - **Gruppenebene:** B-Cubed-Precision und -Recall (je Datei: Anteil der Gruppenmitglieder, die richtig sind bzw. gefunden wurden) und Anteil exakt
   richtiger Gruppen. B-Cubed bestraft eine falsch zusammengelegte große Gruppe stärker als Paarzählung.
 - **Sicherheitsmaß (wichtigstes):** Zahl der Dateien, die als **entbehrlich** markiert sind, aber kein Duplikat der behaltenen Fassung sind.
-  Abnahme: 0 auf allen Testdaten. Dazu: richtige Fassung behalten (Anteil Gruppen, deren Vorschlag der Wahrheit „beste Variante“ entspricht).
+  Abnahme: 0 auf allen Testdaten. **Erweitert:** auch Dateien mit einer **Spur, die in der behaltenen Fassung fehlt** (nach Schlüssel 2.5), zählen als falsch-entbehrlich;
+  ebenso jede Datei mit `tracks_checked: false`, die als entbehrlich markiert wird. Dazu: richtige Fassung behalten (Anteil Gruppen, deren Vorschlag der Wahrheit „beste Variante“ entspricht).
 - **Intervalle:** Wilson wie in `src/eval.rs` (`wilson` [gelesen]), mit dem Hinweis, dass Paare derselben Gruppe nicht unabhängig sind; effektive
   Stichprobe ist die Zahl der Gruppen.
 
@@ -304,7 +393,17 @@ Im Arbeitsordner `/work/oxiframe/testdata/` [gezählt]:
 Abspann fehlen. **Erzeugung ohne Python:** ein Bash-Skript nach dem Muster von `scripts/make-corpus.sh` (Bash, ffmpeg/ffprobe, Coreutils/awk
 [gelesen, technik.md 11]) erzeugt aus den 4 Filmen Volllängen-Fassungen: Remux in anderen Container, crf 23/35, 720p, 25 fps/PAL-Tempo, HEVC
 (ob x265 im lokalen ffmpeg vorhanden ist: nicht geprüft), Anfang um 0,5 s und 3 s gekürzt, Abspann entfernt, Szene herausgeschnitten, eine bitgleiche
-Kopie. ffmpeg ist dort Entwicklungswerkzeug wie beim Korpus, nicht Laufzeit der CLI. Wahrheit als TSV (`datei gruppe klasse beste`).
+Kopie. ffmpeg ist dort Entwicklungswerkzeug wie beim Korpus, nicht Laufzeit der CLI. Wahrheit als TSV (`datei gruppe klasse beste`). **Entschieden (Frage 5):** ja, rund 30 Dateien unter `testdata/` (nicht im Git).
+
+**Zusätzlich für Spuren (Entscheidung 2) [Festlegung]:** dasselbe Skript erzeugt Varianten mit **gleichem Bild und verschiedener Spurausstattung**
+(ffmpeg mit `-c:v copy`, nur `-map` und Metadaten ändern, daher schnell und bildgleich): (1) ohne Ton; (2) Ton `eng` Stereo; (3) Ton `eng` plus zweite Tonspur `fra`
+(aus derselben Quelle mit `-metadata:s:a:1 language=fra` neu beschriftet, Inhalt egal, weil nur Containerangaben geprüft werden); (4) Ton in anderem Codec/Kanalzahl
+(AAC 2.0 gegen AC-3 5.1); (5) ein bis zwei Textuntertitel (selbst geschriebene SRT-Dateien, Sprachen `eng`, `deu`, eine mit `forced`/`sdh`-Kennzeichnung);
+(6) Ton ohne Sprachangabe (`und`); (7) alles in MP4 **und** MKV (andere Container tragen Sprache anders), je eine Datei als MPEG-TS, soweit die Kette sie liest.
+Dazu **Konfliktfälle** mit bekannter Wahrheit: 1080p-Fassung ohne Fremdsprache gegen 720p-Fassung mit `fra` und Untertitel; gleiche Spurmenge bei verschiedenem Bild;
+Fassung mit mehr Spuren **und** besserem Bild (Dominanz). Wahrheits-TSV um die Spalte `tracks` (Mengen je Datei) und die erwartete `status` (`ok`/`conflict`)
+erweitert. Grenze: Der Test belegt das Lesen der Containerangaben und die Regeln, **nicht** ob Dateien aus dem echten Bestand dieselben Angaben sauber tragen
+(Stufe 4, Stichprobe).
 
 ## 6. Abgrenzung (Performance, WASM, Rechte, Forensik)
 
@@ -333,13 +432,20 @@ Aufwand: **S** bis 2 Tage, **M** 3 bis 7 Tage, **L** mehr als eine Woche [gesch�
 | Stufe | Ziel | Umfang | Abnahmekriterium | Aufwand | Abhängig von |
 |---|---|---|---|---|---|
 | **0** | Taugen die vorhandenen Bausteine als Duplikatsuche? | Rust-Hilfsprogramm `examples/dup_stage0.rs` auf den Hash-Caches des Korpus (1 s und 0,2 s): Index über alle 1 206 Clips, Selbstabgleich, Alignment, Kanten nach 3.3, Union-Find, Sternprüfung; Wahrheit aus `group`, `transform` und den Zeitbereichen (`start`, `len`) für Überlappungen. Kein CLI-Umbau, kein Dekodieren | Bericht mit Kanten- und B-Cubed-Werten je Klasse, Zahl falsch-entbehrlicher Clips, Wirkung der Phase (1 s gegen 0,2 s Anfrage), Wirkung der Sternprüfung auf die überlappenden Basis-Clips. Festlegung vorab: weiter zu Stufe 1, wenn K2/K3-Kantenrecall >= 0,95 bei 0 falsch-entbehrlichen; sonst Ursachen klären (Phase, Abdeckungsschwelle) vor dem Bau | S | nichts (Daten liegen vor) |
-| **1** | Kernlogik und Volllängen-Beleg | `oxiframe-core::dup` (Kanten, Abdeckung, Union-Find, Sternprüfung, Fassungswahl) mit Einheitentests aus synthetischen Hashes; Skript für Volllängen-Fassungen (5.2); Auswertung darauf | Kern baut für `wasm32-unknown-unknown`; Tests grün; auf den Volllängen-Fassungen alle K1 bis K3 gruppiert, K4 als Beziehung, 0 falsch-entbehrlich, richtige Fassung in allen Gruppen; Phasenverlust bei gleichem und verschobenem Anfang gemessen | M | Stufe 0 bestanden; Plattenplatz und CPU-Stunden für die Fassungen (Frage 5) |
-| **2** | Benutzbare CLI | `dup scan`, `dup report`, `index merge`; Katalog, K1-Prüfung, Metadaten aus `Track`, JSON und Markdown, Ablehnungen als „nicht geprüft“ | Golden-Test des JSON auf einem kleinen Testordner (vorhandene `testdata/*.mp4`, `reenc.mkv`, Kopie einer Datei); zweiter Lauf hasht nichts neu; Bericht byte-gleich bei 1 und n Threads; bestehende Tests unverändert grün | M | Stufe 1 |
+| **1** | Kernlogik und Volllängen-Beleg | `oxiframe-core::dup` (Kanten, Abdeckung, Union-Find, Sternprüfung, Fassungswahl **mit Spurschlüssel, Dominanz und Konflikt**) mit Einheitentests aus synthetischen Hashes und synthetischen Spurlisten; Skript für Volllängen-Fassungen **inkl. Spurvarianten** (5.2); Auswertung darauf | Kern baut für `wasm32-unknown-unknown`; Tests grün; auf den Volllängen-Fassungen alle K1 bis K3 gruppiert, K4 als Beziehung, 0 falsch-entbehrlich (inkl. Spurregel), richtige Fassung in allen Gruppen ohne Konflikt, **Konfliktfälle als `conflict` mit richtigem `only_here`**; Phasenverlust bei gleichem und verschobenem Anfang gemessen | M (+ S für Spurlogik und Skript) | Stufe 0 bestanden; Plattenplatz und CPU-Stunden für die Fassungen (Entscheidung 5: ja) |
+| **2** | Benutzbare CLI | `dup scan`, `dup report`, `index merge`; Katalog, K1-Prüfung, Metadaten aus `Track`, **Spurlesung je Container in `oxiframe-video` (neue Funktion neben `open`, ändert `Track` und die Dekodierkette nicht; Reihenfolge: MP4 und MKV zuerst, dann TS und PS, MXF zuletzt oder „nicht geprüft“)**, JSON und Markdown, Ablehnungen als „nicht geprüft“ | Golden-Test des JSON auf einem kleinen Testordner (vorhandene `testdata/*.mp4`, `reenc.mkv`, Kopie einer Datei **und die Spurvarianten**); zweiter Lauf hasht nichts neu; Bericht byte-gleich bei 1 und n Threads; bestehende Tests unverändert grün; Spurlesung gegen `ffprobe` der Testdateien verglichen (Entwicklungswerkzeug, nicht Laufzeit) | M (+ M für Spurlesung, MXF/PS-Anteil nur auf Wunsch) | Stufe 1 |
 | **3** | Große Bestände | Teilindizes nach Größe, Stichproben im Selbstabgleich, inkrementelle Kanten, Messung mit synthetischen 10 bis 40 Mio. Frames (wie `bench`-Tests) | Messwerte für Selbstabgleich und RAM gegen die Rechnung in 4.1; inkrementeller Lauf mit 1 % neuen Dateien unter 5 % der Vollzeit [Festlegung] | M bis L | Stufe 2; **Umfang hängt an der Bestandsgröße** (bei unter 2 000 Videos entfallen große Teile) |
 | **4** | Echter Bestand | Bestandsscan (Formate, [offen.md](offen.md) Abschnitt 1) und Duplikatlauf auf dem Filmordner des Nutzers, nur Bericht; Stichprobe von 50 Gruppen und 50 Beziehungen von Hand geprüft | gemessene Precision auf der Stichprobe mit Intervall; 0 falsch-entbehrlich in der Stichprobe; Liste der Ablehnungsgründe mit Zahl; ggf. neue Schwellen als Vorschlag (Defaults erst nach Nutzerentscheid) | M | **Filmordner und Bestandsscan des Nutzers**; Stufe 2 |
 | **5** | K5 (optional) | Embedding-Weg nach 3.5 für Dateien ohne Gruppe, mit Stichprobenframes | auf dem Korpus K5-Recall und `samefilm`-Fehler gemessen; Entscheidung des Nutzers | L | Befund aus Stufe 4 (gibt es K5 im Bestand?) |
 
 Vom Bestand des Nutzers hängen ab: **Stufe 4 ganz**, **Stufe 3 im Umfang**, **Stufe 5 im Nutzen**. Stufen 0 bis 2 laufen ohne ihn.
+Der Ordner ist noch unbekannt; Stufe 4 und der Bestandsscan dürfen auf dem Filmordner laufen, sobald der Nutzer ihn nennt (Entscheidung 1). Nach Stufe 5, nur auf
+Wunsch: **Stufe 6, Ton-Fingerprint** (2.5), Aufwand L [geschätzt].
+
+**`unsupported:`-Dateien und Spuren.** Wird eine Datei abgelehnt (Bild nicht lesbar), sind auch ihre Spuren nicht bekannt: `tracks_checked: false`, im Bericht „nicht geprüft: Bild
+und Spuren“. Sie kann nie als Mitglied einer Gruppe oder als entbehrlich auftreten, weil auch ihr Bild fehlt; die Warnung an Gruppen in der Nähe (gleicher Titel im
+Dateinamen) ist nicht Teil von Version 1. Ein Sonderfall: Die Spurlesung kann scheitern, obwohl das Bild lesbar ist (z. B. MXF-Descriptor nicht lesbar). Dann steht die
+Datei in der Gruppe, aber mit `tracks_checked: false`; sie ist **nie entbehrlich** und eine Gruppe mit einer solchen Datei ist höchstens `conflict`/„Spuren nicht geprüft“.
 
 ## 8. Risiken und offene Fragen an den Nutzer
 
@@ -351,22 +457,30 @@ Vom Bestand des Nutzers hängen ab: **Stufe 4 ganz**, **Stufe 3 im Umfang**, **S
 | Fehlalarme bei Serien, Intros, Diashows, Standbildern | große Scheingruppen | Abdeckung statt Anteil, Qualität 50, Warnung ab 20 Mitgliedern; ungemessen (Korpus hat dieses Material nicht) |
 | Phasenverlust bei 1 s gegen 1 s | verpasste K4, evtl. K2/K3 mit verschobenem Anfang | Stufe 0/1 messen; Rückfall dichte Anfrage für Verdachtsfälle |
 | Abgelehnte Formate (`unsupported:`) | Gruppen unvollständig, Fassung falsch gewählt, weil die bessere nicht lesbar war | „nicht geprüft“-Liste mit Grund im Bericht; Bestandsscan |
-| Beste Fassung ohne Ton/Untertitel | Vorschlag behält die Fassung ohne gewünschte Tonspur | Warnung im Bericht; Frage 2 |
+| Spurinfo im Container fehlerhaft oder unvollständig (fehlende/falsche Sprache, `und`, Spur ohne Titel, Werte bei MXF/PS/TS nicht lesbar) | Dominanzregel wird falsch angewandt: eine Fassung gilt als „hat alles“, obwohl eine Sprache fehlt oder falsch beschriftet ist; oder umgekehrt zu viele Konflikte | `tracks_checked` und „nicht geprüft“ je Datei; Spuren ohne Sprache nie als Entsprechung; Schlüssel ist ein Schlüssel, kein Inhaltsvergleich (2.5); „entbehrlich“ nur bei vollständig gelesener Spurliste; Stichprobe in Stufe 4 mit Abgleich gegen `ffprobe`/Abspielen |
+| Gleiche Sprache, anderer Ton (andere Synchronisation, anderer Mix, Tonverschiebung) | Fassung gilt als ersetzbar, obwohl der Ton ein anderer ist | im Bericht benannt; Ton-Fingerprint nur als spätere Stufe 6 |
+| Zu viele Konflikte (viele Dateien mit seltenen Zusatzspuren) | Bericht wird unbrauchbar; Einsparung klein | Sortierung nach Platz, Zusammenfassung „nur Zusatzspuren in Sprache X“; optionale Sprachwunschliste (Frage 6) |
 | Hochskalierte Fassung gewinnt wegen Auflösung | schlechtere Fassung behalten | Warnung bei niedriger Bitrate je Pixel; Reihenfolge änderbar |
 | Kosten bei großen Beständen | Tage bis Wochen Hash-Zeit | inkrementell, K1 einmal dekodieren; Staffel in 4.1 |
 
-### 8.2 Offene Fragen an den Nutzer (je mit Empfehlung als Default)
+### 8.2 Fragen an den Nutzer: entschieden am 2026-12-26
 
-1. **Wie groß und welcher Art ist der Bestand** (Zahl der Dateien, Gesamtstunden, Filme oder auch Serien, Handyvideos, Mitschnitte), und dürfen
-   Stufe 4 und der Bestandsscan auf dem Filmordner laufen? *Default:* Filmbestand bis 10 000 Dateien, 1 h im Mittel; Stufe 3 erst nach dem Scan
-   im nötigen Umfang.
-2. **Was heißt „beste Fassung“?** Reicht das Bild (Vollständigkeit, Auflösung, Bittiefe, Bitrate, Codec), oder zählen Tonspuren, Sprachen und
-   Untertitel mit (die die Kette heute nicht liest)? *Default:* Version 1 nur Bild, Reihenfolge nach 2.2, Warnhinweis „Ton/Untertitel nicht
-   geprüft“; Tonspuren als spätere Erweiterung des Katalogs.
-3. **Teilkopien und Schnittfassungen:** nur als Beziehung melden oder in Gruppen aufnehmen? *Default:* nur Beziehung, nie entbehrlich.
-4. **Crop, Spiegelung, Letterbox, Logo (K5) in Version 1?** *Default:* nein; Stufe 5 nur, wenn Stufe 4 solche Fälle im Bestand zeigt.
-5. **Testmaterial für Stufe 1:** Dürfen aus den 4 Blender-Filmen per ffmpeg (Entwicklungswerkzeug) Volllängen-Fassungen unter `testdata/`
-   (nicht im Git) erzeugt werden? *Default:* ja, Umfang rund 30 Dateien; Platzbedarf und Rechenzeit [geschätzt] einige GB und einige
+Die fünf Fragen sind beantwortet (Wortlaut kurz); eingearbeitet in die Abschnitte in der letzten Spalte.
+
+| Nr. | Frage | Entscheidung (2026-12-26) | Wirkung |
+|---|---|---|---|
+| 1 | Bestand, Ordner | **Default gilt:** Filmbestand bis 10 000 Dateien, 1 h im Mittel; Stufe 4 und Bestandsscan dürfen auf dem Filmordner laufen, sobald der Nutzer den Ordner nennt; Ordner noch unbekannt | 4.1, 7 |
+| 2 | „Beste Fassung“ | **Abweichung vom Default:** nicht nur Bild; **Audio und Untertitel zählen mit** | 2.2, 2.5, 5, 7, 8.1 |
+| 3 | Teilkopien | **Default gilt:** nur als Beziehung melden, nie entbehrlich | 1, 3.3 |
+| 4 | Crop, Spiegelung, Letterbox, Logo (K5) | **Default gilt:** nicht in Version 1 | 1, 3.5 |
+| 5 | Testmaterial | **Default gilt:** ja, ffmpeg als Entwicklungswerkzeug erzeugt aus den 4 Blender-Filmen rund 30 Volllängen-Fassungen unter `testdata/` (nicht im Git) | 5.2 |
+
+**Noch offen (Details aus Entscheidung 2, mit Default):**
+
+6. **Sprachwunschliste:** Sollen nur bestimmte Sprachen (z. B. `deu`, `eng`) als „nötig“ zählen, damit seltene Zusatzspuren nicht jede Gruppe zum Konflikt
+   machen? *Default:* keine Liste, alle Sprachen zählen gleich (sicherste Einstellung, möglicherweise viele Konflikte); Option `--langs deu,eng` als spätere Erweiterung.
+7. **Ton-Fingerprint (Stufe 6):** Soll später auch geprüft werden, ob gleichsprachige Tonspuren **inhaltlich** gleich sind? *Default:* nein, nur Container-Angaben; Frage erst
+   nach Stufe 4, wenn der Bestand zeigt, ob gleiche Sprache bei verschiedenem Ton vorkommt.
    CPU-Stunden, vorher mit `--size smoke` geprüft.
 
 ## 9. Was gelesen, was gezählt und was nur angenommen ist
@@ -385,3 +499,10 @@ Vom Bestand des Nutzers hängen ab: **Stufe 4 ganz**, **Stufe 3 im Umfang**, **S
   Daten (nur Zufallshashes gemessen) und die lineare Hochrechnung auf 3,6 Mio. und 360 Mio. Frames; Laufzeit der Brute-Force-Bestätigung
   (0,1 s je Paar); Codecgewichte der Bitrate; ob `from_parts` die Frame-Reihenfolge je Video hält; ob die Bittiefe ohne Dekodieren lesbar ist;
   ob x265 im lokalen ffmpeg vorhanden ist; die Annahme 1 h je Video und 100 % Frames über Qualität 50; alle Aufwände.
+- **Zusatz zu Entscheidung 2 (Spurinformation), im Code gelesen** (`crates/oxiframe-video/src/`: `demux.rs`, `mp4.rs`, `mkv.rs`, `mpegts.rs`, `mpegps.rs`, `pes.rs`, `mxf.rs`;
+  Einzelheiten und Tabelle in 2.5): `Track` trägt nur den ersten Videostrom; MP4 liest je `trak` nur Handler, Zeitskala und Edit-List der anderen Spuren
+  (`light_trak`), `stsd` nur für `vide`; MKV liest Spurnummer und `TrackType` aller Spuren, Codec-ID nur der ersten Videospur, keine Konstanten für Sprache, Kanäle, Samplerate,
+  Flags; TS-PMT-Schleife sieht alle Ströme, behält nur den ersten Videostrom, Deskriptoren (`es_info`) werden übersprungen; PS wertet nur Stream-IDs `0xE0..=0xEF` aus; MXF liest laut
+  Kopfkommentar nie Audio. **Nicht geprüft:** ob und wie vollständig reale Dateien Sprache, Kanäle und Flags enthalten; das Verhalten bei mehreren Tonspuren in MP4 mit
+  `elng`/`mdhd`-Sprache; die Sound-Descriptoren in MXF; Untertitelformate in TS/PS; ob `ffprobe` und die Container-Lesung dieselben Spurzahlen ergeben; der Aufwand der Spurlesung (S/M-Angaben
+  in Abschnitt 7 sind [geschätzt]); die Fuel-Kosten der Spurlesung im WASM-Kern; ob für Chromaprint oder CLAP eine brauchbare Rust-Umsetzung ohne C existiert (Work.md nennt beide nur als Plan).
