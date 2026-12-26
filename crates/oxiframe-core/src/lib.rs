@@ -8,6 +8,7 @@
 pub mod align;
 pub mod api;
 pub mod base64;
+pub mod dup;
 pub mod embed;
 pub mod hash;
 pub mod index;

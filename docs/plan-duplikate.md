@@ -1,6 +1,6 @@
 # Plan: Duplikate erkennen und beste Fassung behalten
 
-Stand 2026-12-26 (`main` @ a1ef65c). Konzept; einzige Ausnahme: Stufe 0 ist ausgeführt (Abschnitt 7a, `examples/dup_stage0.rs`, Messung vom selben Tag), Ergebnis: Kriterium für 1 s / 1 s nicht erfüllt. Anlass: Der Hauptanwendungsfall ist
+Stand 2026-12-26 (`main` @ a1ef65c, Arbeitsbaum ungepusht). Konzept; Ausnahmen: Stufe 1 ist umgesetzt (Abschnitt 7b, `oxiframe-core::dup`, Kriterium Volllängen **nicht** erfüllt: 20 von 23 gruppiert, 0 falsch-entbehrlich), Stufe 0 ist ausgeführt (Abschnitt 7a, `examples/dup_stage0.rs`, Messung vom selben Tag), Ergebnis: Kriterium für 1 s / 1 s nicht erfüllt. Anlass: Der Hauptanwendungsfall ist
 entschieden (2026-12-26, [offen.md](offen.md) Abschnitt 6): **Duplikate zuerst**; Rechte und Forensik bauen später darauf auf
 ([Work.md](../Work.md) Abschnitte 8.9 und 11). Grundlage sind [Work.md](../Work.md) (Abschnitte 7, 8.9, 10, 11), [technik.md](technik.md),
 [kalibrierung.md](kalibrierung.md), [offen.md](offen.md), [nutzen.md](nutzen.md) und der Code von `src/` und `crates/oxiframe-core`.
@@ -24,6 +24,7 @@ an die Daten angepasst wird). **nicht geprüft**: unbekannt, keine Aussage in be
 6. [Abgrenzung (Performance, WASM, Rechte, Forensik)](#6-abgrenzung-performance-wasm-rechte-forensik)
 7. [Stufenplan](#7-stufenplan)
    - [7a. Stufe 0: Ergebnis](#7a-stufe-0-ergebnis)
+   - [7b. Stufe 1: Ergebnis](#7b-stufe-1-ergebnis)
 8. [Risiken und offene Fragen an den Nutzer](#8-risiken-und-offene-fragen-an-den-nutzer)
 9. [Was gelesen, was gezählt und was nur angenommen ist](#9-was-gelesen-was-gezählt-und-was-nur-angenommen-ist)
 
@@ -76,8 +77,8 @@ Begründung des Zuschnitts:
 - K5 ist teuer (SigLIP etwa 0,45 s je Frame auf der CPU [gemessen, technik.md 7]) und meldet „gleicher Film, ähnliche Szene“
   (`samefilm` 15 % auf Clip-Ebene bei 0,90 / `min_share` 0,1 [gemessen, kalibrierung.md 3]). Ein Fehlalarm in einer Gruppe führt im
   schlimmsten Fall dazu, dass der Nutzer ein anderes Video löscht; dieses Risiko gehört nicht in Version 1.
-- Grenzfälle: Logo teilweise (0,459 bei d <= 31) kann als K2/K3 durchrutschen, wenn genug Frames treffen; das ist erwünscht, wird aber
-  nicht zugesagt. Fassungen mit **eingefügter oder entfernter Szene** (Zensur, Werbepause) sind K4, solange die Abdeckungsschwelle
+- Grenzfälle: Logo teilweise (0,459 bei d <= 31) kann vom Alignment als Vollduplikat gelesen werden. **Entschieden (Frage 8, 2026-12-26): die Logo-Variante gilt
+  nicht als Vollduplikat, sondern als Beziehung („verändert“) und ist nie entbehrlich** (3.3). Fassungen mit **eingefügter oder entfernter Szene** (Zensur, Werbepause) sind K4, solange die Abdeckungsschwelle
   (Abschnitt 3.3) verfehlt wird.
 
 ## 2. Nutzerablauf, Befehle und Ausgabe
@@ -254,6 +255,9 @@ die Kanten ihres Vertreters.
   25 fps oder abgeschnittenem Vorspann wandert die Phase. Das ist **nicht gemessen** und die wichtigste Frage für Stufe 0 und 1. Rückfall, falls
   der Verlust groß ist: K4-Verdachtsfälle (ein Anteil zwischen 0,1 und 0,9) mit dichterer Anfrage (0,2 s) neu hashen; das hob Align-Recall `copy`
   von 0,469 auf 0,891 [gemessen, 11.2 (B)] und kostet 5-fache Hash-Zeit nur für diese Dateien.
+- **Entschieden nach Stufe 0 (Planänderung, Nutzer 2026-12-26): die dichte 0,2-s-Anfrage ist die Regel für die Bestätigung**, nicht nur ein Rückfall.
+  Kandidaten kommen aus dem 1-s-Index, die Bestätigung rechnet die **kürzere** Datei jedes Kandidatenpaars mit 0,2 s Abstand (Stufe 0: PAL-Tempo
+  19,4 % auf 77,5 % Recall [gemessen, 7a]). Der Index bleibt bei 1 s. Umgesetzt und gemessen in Stufe 1 (7b).
 
 ### 3.3 Bestätigung per Alignment und Kantenklassen
 
@@ -266,7 +270,19 @@ Für jedes Kandidatenpaar (kürzere Datei als Anfrage) Alignment mit den Default
 - **Vollduplikat (K2/K3):** Abdeckung beider Seiten >= 0,9, ein durchgehender Versatz (oder Tempo aus der Liste 25/23,976, 25/24, 30/25,
   1001/1000 und Kehrwerte), Dauerverhältnis nach Tempokorrektur 0,97 bis 1,03.
 - **Enthalten (K4):** Abdeckung der kürzeren Seite >= 0,9, der längeren < 0,9.
+- **Schnittfassung (K4, neu in Stufe 1):** die Hauptgerade deckt die kürzere Seite < 0,9, alle Segmente gleicher Steigung (auch mit anderem Versatz,
+  also vor und nach einem herausgeschnittenen Stück) decken sie >= 0,9. Nur Beziehung, nie gruppiert.
 - **Überlappung (K4, schwach):** beide < 0,9, gemeinsames Segment >= 30 s; nur im Bericht, Abschnitt „Beziehungen“.
+- **Verändert (neu, aus Entscheidung zu Frage 8):** Abdeckung wie Vollduplikat, aber der Median der Hamming-Distanz der ausgerichteten Frame-Paare
+  liegt über 16 [Festlegung, vorab, halbe Trefferschwelle, nicht an Daten angepasst]: Beziehung „verändert (z. B. Logo)“, **nie entbehrlich, nie in
+  einer Gruppe**. Das Maß läuft über die gröbere der beiden Frame-Listen (sonst wäre jede dichte Anfrage gegen den 1-s-Index nur wegen des Zeitabstands
+  „verändert“; siehe 7b, dort als Korrektur des Maßes nach dem ersten Lauf gekennzeichnet).
+- **Standbild/Diashow/leer/zu kurz:** Dateien, bei denen >= 90 % der aufeinanderfolgenden verwertbaren Frames höchstens 4 Bit auseinanderliegen,
+  haben keine verwertbaren Frames (Schwarzbild) oder weniger als 3 verwertbare Frames, werden **nie gruppiert**; sie stehen als „nicht geprüft“ mit
+  Grund (`static_image`, `no_usable_frames`, `too_few_frames`) im Bericht, Standbilder zusätzlich als Warnung [Festlegung].
+- **Randtoleranz der Abdeckung 0,5 s [Festlegung]:** Frames höchstens 0,5 s außerhalb des ersten oder letzten Treffers eines Segments zählen als
+  abgedeckt. **Ehrlicher Vermerk:** Der Wert stammt aus der Stufe-0-Diagnose (7a, Randtoleranz-Tabelle: 0,5 s und 1 s ergaben dort fast dasselbe),
+  nicht aus einer vorab blind gewählten Annahme; er gilt in Stufe 1 als fest und wird dort nicht nachjustiert.
 - Alles darunter: verworfen (z. B. gleicher Studio-Vorspann, Schwarzbilder, Serienintro).
 
 Warum Abdeckung statt Anteil: Der Anteil `min_share` zählt Frames mit irgendeinem Treffer, auch über verstreute Szenen; die Abdeckung verlangt
@@ -283,7 +299,8 @@ bis +7 Punkte bei 1-s-Index, FPR weiter 0 [gemessen, 11.4]).
   fehlerhafte Kanten (Standbilder, lange Schwarz- oder Titelsequenzen, Diashows, Serien mit gleichem Material).
 - **Gegenmittel [Festlegung]:** (1) **Sternprüfung:** Nach Wahl der Fassung zum Behalten muss jedes Mitglied eine **direkte**
   Vollduplikat-Kante zu ihr haben (Alignment wird für fehlende Paare nachgerechnet). Mitglieder ohne direkte Kante fallen aus der Gruppe
-  und erscheinen als „nur transitiv verbunden, bitte prüfen“, nie als entbehrlich. (2) Gruppen mit mehr als 20 Mitgliedern bekommen eine
+  und erscheinen als „nur transitiv verbunden, bitte prüfen“, nie als entbehrlich (Entscheidung nach Stufe 0: **die Sternprüfung bleibt; ausgeschlossene
+  Mitglieder werden im Ergebnis ausgewiesen**, Feld `transitive_only` der Gruppe, nicht stumm entfernt; sie kostet bei lückenhaften Kanten Recall, 7a). (2) Gruppen mit mehr als 20 Mitgliedern bekommen eine
   Warnung (Verdacht auf Standbild- oder Vorspannmaterial) [Festlegung]. (3) Frames mit Qualität < 50 zählen nicht (schützt vor
   Schwarzbildern; ohne Filter FPR cross 0,0098 bei PDQ-Qualität 0 [gemessen, kalibrierung.md 5]).
 - Die Sternprüfung macht das Ergebnis von der Fassungswahl abhängig; das ist gewollt: „entbehrlich“ heißt genau „direkt als gleich mit der
@@ -433,7 +450,7 @@ Aufwand: **S** bis 2 Tage, **M** 3 bis 7 Tage, **L** mehr als eine Woche [gesch�
 | Stufe | Ziel | Umfang | Abnahmekriterium | Aufwand | Abhängig von |
 |---|---|---|---|---|---|
 | **0** (ausgeführt 2026-12-26, Ergebnis in 7a: Kriterium bei 1 s / 1 s nicht erfüllt) | Taugen die vorhandenen Bausteine als Duplikatsuche? | Rust-Hilfsprogramm `examples/dup_stage0.rs` auf den Hash-Caches des Korpus (1 s und 0,2 s): Index über alle 1 206 Clips, Selbstabgleich, Alignment, Kanten nach 3.3, Union-Find, Sternprüfung; Wahrheit aus `group`, `transform` und den Zeitbereichen (`start`, `len`) für Überlappungen. Kein CLI-Umbau, kein Dekodieren | Bericht mit Kanten- und B-Cubed-Werten je Klasse, Zahl falsch-entbehrlicher Clips, Wirkung der Phase (1 s gegen 0,2 s Anfrage), Wirkung der Sternprüfung auf die überlappenden Basis-Clips. Festlegung vorab: weiter zu Stufe 1, wenn K2/K3-Kantenrecall >= 0,95 bei 0 falsch-entbehrlichen; sonst Ursachen klären (Phase, Abdeckungsschwelle) vor dem Bau | S | nichts (Daten liegen vor) |
-| **1** | Kernlogik und Volllängen-Beleg | `oxiframe-core::dup` (Kanten, Abdeckung, Union-Find, Sternprüfung, Fassungswahl **mit Spurschlüssel, Dominanz und Konflikt**) mit Einheitentests aus synthetischen Hashes und synthetischen Spurlisten; Skript für Volllängen-Fassungen **inkl. Spurvarianten** (5.2); Auswertung darauf | Kern baut für `wasm32-unknown-unknown`; Tests grün; auf den Volllängen-Fassungen alle K1 bis K3 gruppiert, K4 als Beziehung, 0 falsch-entbehrlich (inkl. Spurregel), richtige Fassung in allen Gruppen ohne Konflikt, **Konfliktfälle als `conflict` mit richtigem `only_here`**; Phasenverlust bei gleichem und verschobenem Anfang gemessen | M (+ S für Spurlogik und Skript) | Stufe 0 bestanden; Plattenplatz und CPU-Stunden für die Fassungen (Entscheidung 5: ja) |
+| **1** (umgesetzt 2026-12-26, Ergebnis in 7b: Kern fertig, 0 falsch-entbehrlich, Volllängen-Kriterium nicht erfüllt) | Kernlogik und Volllängen-Beleg | `oxiframe-core::dup` (Kanten, Abdeckung, Union-Find, Sternprüfung, Fassungswahl **mit Spurschlüssel, Dominanz und Konflikt**) mit Einheitentests aus synthetischen Hashes und synthetischen Spurlisten; Skript für Volllängen-Fassungen **inkl. Spurvarianten** (5.2); Auswertung darauf | Kern baut für `wasm32-unknown-unknown`; Tests grün; auf den Volllängen-Fassungen alle K1 bis K3 gruppiert, K4 als Beziehung, 0 falsch-entbehrlich (inkl. Spurregel), richtige Fassung in allen Gruppen ohne Konflikt, **Konfliktfälle als `conflict` mit richtigem `only_here`**; Phasenverlust bei gleichem und verschobenem Anfang gemessen | M (+ S für Spurlogik und Skript) | Stufe 0 bestanden; Plattenplatz und CPU-Stunden für die Fassungen (Entscheidung 5: ja) |
 | **2** | Benutzbare CLI | `dup scan`, `dup report`, `index merge`; Katalog, K1-Prüfung, Metadaten aus `Track`, **Spurlesung je Container in `oxiframe-video` (neue Funktion neben `open`, ändert `Track` und die Dekodierkette nicht; Reihenfolge: MP4 und MKV zuerst, dann TS und PS, MXF zuletzt oder „nicht geprüft“)**, JSON und Markdown, Ablehnungen als „nicht geprüft“ | Golden-Test des JSON auf einem kleinen Testordner (vorhandene `testdata/*.mp4`, `reenc.mkv`, Kopie einer Datei **und die Spurvarianten**); zweiter Lauf hasht nichts neu; Bericht byte-gleich bei 1 und n Threads; bestehende Tests unverändert grün; Spurlesung gegen `ffprobe` der Testdateien verglichen (Entwicklungswerkzeug, nicht Laufzeit) | M (+ M für Spurlesung, MXF/PS-Anteil nur auf Wunsch) | Stufe 1 |
 | **3** | Große Bestände | Teilindizes nach Größe, Stichproben im Selbstabgleich, inkrementelle Kanten, Messung mit synthetischen 10 bis 40 Mio. Frames (wie `bench`-Tests) | Messwerte für Selbstabgleich und RAM gegen die Rechnung in 4.1; inkrementeller Lauf mit 1 % neuen Dateien unter 5 % der Vollzeit [Festlegung] | M bis L | Stufe 2; **Umfang hängt an der Bestandsgröße** (bei unter 2 000 Videos entfallen große Teile) |
 | **4** | Echter Bestand | Bestandsscan (Formate, [offen.md](offen.md) Abschnitt 1) und Duplikatlauf auf dem Filmordner des Nutzers, nur Bericht; Stichprobe von 50 Gruppen und 50 Beziehungen von Hand geprüft | gemessene Precision auf der Stichprobe mit Intervall; 0 falsch-entbehrlich in der Stichprobe; Liste der Ablehnungsgründe mit Zahl; ggf. neue Schwellen als Vorschlag (Defaults erst nach Nutzerentscheid) | M | **Filmordner und Bestandsscan des Nutzers**; Stufe 2 |
@@ -582,8 +599,147 @@ Auf diesem Korpus **verhindert die Sternprüfung nichts, weil keine falschen Kan
 2. **Dichte Anfrage für die Bestätigung (3.2, Rückfall) zur Regel machen**, nicht nur für Verdachtsfälle: Kandidaten mit dem 1-s-Index, Bestätigung durch erneutes Hashen der **kürzeren** Datei mit 0,2 s. Kosten: 5-fache Hash-Zeit nur für die jeweils kürzere Datei jedes Kandidatenpaars; für Dateien mit vielen Kandidaten, die mehrfach Anfrage sind, nur einmal. Das ist der einzige Teil, der PAL-Tempo rettet (19 % auf 78 bis 91 %). Alternativ: Index und Anfrage 0,5 s (liegt als `corpus-q05` vor, hier nicht ausgewertet).
 3. **Abdeckung mit Randtoleranz definieren** (Vorschlag: ein Indexschritt, in Stufe 1 auf Volllängen vorab festlegen und nicht am Korpus nachjustieren), sonst scheitert jede Konfiguration mit verschieden dichten Seiten schon bei K2. Auf Volllängen-Fassungen wirkt der Rand kaum; Stufe 1 muss das messen.
 4. **Sternprüfung beibehalten**, aber im Bericht die herausfallenden Mitglieder als „nur transitiv verbunden“ mit Zahl ausweisen; ihr Recall-Preis (bis 10 Punkte B-Cubed bei lückenhaften Kanten) ist gemessen, ihr Nutzen noch nicht.
-5. **Entscheidung für den Nutzer (Frage 8):** Soll die **Logo-Variante** als Vollduplikat gelten (dann „entbehrlich“) oder nicht (dann 11 bis 30 falsch-entbehrliche Clips in Stufe 0, Abnahme „0“ verfehlt)? Der Plan sagt „erwünscht, nicht zugesagt“; die Abnahme in 5.1 ist strikter.
+5. **Entschieden (Frage 8):** Die Logo-Variante ist kein Vollduplikat, sondern eine Beziehung und nie entbehrlich (Abschnitt 1 und 8.2). Stufe 1 bestätigt das auf Volllängen: beide Logo-Fassungen nicht gruppiert, als Beziehung gemeldet (7b).
 6. **Stufe 1 braucht die Volllängen-Fassungen (5.2) für die Fragen, die der Korpus nicht beantwortet:** Tempo bei langen Dateien, Rand, Dauerverhältnis, Serienmaterial.
+
+## 7b. Stufe 1: Ergebnis
+
+Stand 2026-12-26. **Gebaut:** `crates/oxiframe-core/src/dup.rs` (reine Logik, ohne Dateizugriff, baut für `wasm32-unknown-unknown`), 28 Einheitentests in `dup_tests.rs`, `scripts/make-fullength-variants.sh`, `examples/dup_stage1.rs`. Kennzeichnung wie oben: **[gemessen]** = Lauf dieser Stufe, **[gerechnet]** = Summen oder Quotienten aus gemessenen Zahlen, **[Festlegung]** = vor dem Lauf festgelegt, **[nachträglich]** = nach Ansicht von Ergebnissen geändert (ausdrücklich benannt).
+
+### Aufteilung Kern / Haupt-Crate (Dokumentation)
+
+Das Alignment (`align`, `align_indexed`, `Index::query_video_aligned`) und der Index liegen schon im Kern; sie wurden unverändert wiederverwendet. Neu im Kern (`dup.rs`): `classify_pair` (Segmente zu Kante: Abdeckung beider Seiten mit Randtoleranz, Tempo, Dauerverhältnis, Klassen Vollduplikat / Teilkopie / Schnittfassung / Überlappung / verändert), `frame_stats` (leer, Schwarzbild, Standbild), Union-Find, Fassungswahl mit Bildrang, Spurschlüssel, Dominanz und Konflikt, Sternprüfung, `pairs_to_confirm` (welche Paare die Sternprüfung noch ausrichten muss) und `analyze` (Bericht, serde-serialisierbar, Format `oxiframe-dup/1`). **Außerhalb des Kerns** (Beispielprogramm, später `src/`): Hashen, Dekodieren, Prüfsummen, Spurlesung aus dem Container (hier `ffprobe`, nur in der Auswertung), Kandidatensuche je Datei, das Nachrechnen fehlender Paare. Es gab keinen Umbau des Alignments.
+
+### Festlegungen vor dem Lauf und Abweichungen
+
+| Wert | Stand | Herkunft |
+|---|---|---|
+| Abdeckung beider Seiten >= 0,9 | vorab, unverändert | 3.3 |
+| Randtoleranz 0,5 s | vorab, unverändert | **aus der Stufe-0-Diagnose (7a), nicht blind gewählt** |
+| dichte 0,2-s-Anfrage gegen 1-s-Index | Regel | Folgerung 2 aus 7a |
+| Median-Distanz > 16 = „verändert“ (nie gruppiert) | vorab, unverändert | Hälfte der Trefferschwelle 31, geraten, nicht gemessen |
+| Standbild: >= 90 % der Folgeframes <= 4 Bit auseinander | vorab, unverändert | geraten, nicht gemessen |
+| Dauerverhältnis 0,97 bis 1,03 (+ ein Abtastschritt je kürzerer Dauer), Tempoliste 1 und `STANDARD_SPEEDS` (5 Promille) | vorab | 3.3 |
+| Eimer für Bildrang: Dauer 3 %, Bitrate 5 %; Ton-Bitrate 10 % Toleranz | beim Bau festgelegt, unverändert | damit die Ordnung total und von Rauschen unabhängig bleibt |
+| bitgleiche Dateien (Größe + Prüfsumme): Spuren zählen als gleich | beim Bau festgelegt | K1 ist Bitgleichheit, auch bei Spuren ohne Sprache |
+| Spuren ohne Sprache sind nie zuordenbar: die Fassung mit ihnen ist nie entbehrlich (außer bitgleich) | Plan 2.5, streng umgesetzt | erzeugt viele Konflikte, siehe unten |
+
+**[nachträglich], drei Korrekturen nach dem Erstlauf (der Erstlauf ist in `_aux/stage1-run1.md` des Datenordners erhalten):**
+
+1. **Maß der Median-Distanz korrigiert** (Fehler im Maß, nicht in der Schwelle): Es lief zuerst über die Anfrage-Frames und suchte im Ziel ±1 s; bei einer 0,2-s-Anfrage gegen den 1-s-Index lag der nächste Zielframe bis 0,5 s daneben, auch bitgleiche Dateien hatten Median 40. Jetzt läuft es über die gröbere Liste und sucht in der feineren (±1,5 Abstände). Die Schwelle 16 blieb. Ein Test (`dense_query_against_sparse_index_is_not_altered_by_the_time_gap`) hält das fest.
+2. **Dauer in der Auswertung** aus den Videopaketen statt aus der Container-Dauer: Meine SRT-Dateien reichten bis 888 s (längster Film) und machten die Container-Dauer der `a_orig`-Dateien falsch; der Erstlauf lehnte deshalb 18 Paare wegen `duration_ratio` ab (Erstlauf: 0 von 4 Filmen vollständig gruppiert, 21 von 23 in einer Gruppe, aber auf 7 Gruppen zersplittert, 0 falsch-entbehrlich). Die Kette selbst liest die Dauer aus `Track::samples`; die Auswertung rechnet jetzt ebenso. Die Testdaten selbst wurden nicht geändert.
+3. **Erwartung (Wahrheitsdatei) um die Tonklassenregel ergänzt:** BBB und TOS haben MP3-Ton, meine Neukodierungen AAC. Nach Plan 2.2 steht AAC über MP3, die Original-Fassung hat dann „schlechteren Ton“ als `c_lowres` und `d_pal`, die beiden sind Konflikt (`needs_decision`), nicht entbehrlich. Meine erste Erwartung (entbehrlich) hatte die Regel übersehen; das Skript schreibt die Erwartung jetzt aus dem Ton der Quelle. Betrifft 4 Dateien, Code unverändert. Das Ergebnis ist ein echter Befund über die Regel (96-kbit-AAC „schlägt“ MP3 in voller Bitrate), siehe Folgerungen.
+
+### Testdaten [gemessen]
+
+`scripts/make-fullength-variants.sh --size full`: 4 Blender-Filme in voller Länge, **30 Fassungen** (ED 7, BBB 8, Sintel 8, TOS 7), 5,76 GB [gerechnet aus `ls`; `du` 5,4 GiB], unter `/work/oxiframe-fullvar` (nicht im Git). Arten: Original-Bild mit Ton eng und Untertiteln eng, deu (`a_orig`, MKV), bitgleiche Kopie (K1, 3 Stück), 360p crf 35 MP4 (`c_lowres`), PAL-Tempo 25/24 bei 75 % Höhe (`d_pal`), Konflikt mit Zusatzspuren (`e_conflict`: Ton fra, bei Sintel dazu eng-Kommentar, Untertitel deu SDH und deu forced), HEVC Main crf 28 (`f_hevc`), Teilkopie 90 s (`g_partial`), Schnittfassung ohne 200 bis 260 s (`h_cut`), Logo 20 % Breite Alpha 0,8 (`i_logo`), ohne Ton (`j_noaudio`, MP4, Bild bitgleich), MPEG-TS (`k_ts`), Ton ohne Sprache (`l_und`). **Zeit:** zweiter (vollständiger) Lauf 1 263 s [gemessen], dazu rund 4 min eines abgebrochenen ersten Laufs (BBB; ich habe ihn selbst beendet, um `-fps_mode cfr` für die Neukodierungen nachzurüsten, weil ED variable Bildrate hat) [geschätzt]; rund 26 min insgesamt, 2 parallele ffmpeg à 3 Threads, Last 1,6 bis 12 durch Fremdprozesse. **`--size smoke`** (ED, 60 s, alle 12 Arten): 20 s [gemessen]; vorher geprüft.
+
+Metadaten für die Auswertung (Auflösung, Bitrate aus den Paketgrößen, Dauer aus den Paketzeiten, Spuren, Flags) kommen aus **`ffprobe`**, weil die CLI die Spurlesung erst in Stufe 2 bekommt. Das ist ein Entwicklungswerkzeug nur in `dup_stage1`, nicht in der CLI; die Spurlesung der Kette ist damit **nicht** geprüft.
+
+### Reproduktion
+
+```sh
+cd /work/oxiframe-main   # main
+export CARGO_TARGET_DIR=/work/ahornblatt-target CARGO_BUILD_JOBS=2
+scripts/make-fullength-variants.sh --size smoke --films /work/oxiframe/testdata/blender --out /work/oxiframe-fullvar-smoke
+scripts/make-fullength-variants.sh --films /work/oxiframe/testdata/blender --out /work/oxiframe-fullvar -j 2
+cargo build --release --example dup_stage1
+target=/work/ahornblatt-target/release/examples/dup_stage1
+$target /work/oxiframe-fullvar --jobs 4 --diag --matrix --report /work/oxiframe-fullvar/_aux/report.json
+cargo test --release -p oxiframe-core dup::
+```
+
+`uptime` zu Beginn des Auswertungslaufs: Last 1,65 bei 6 Kernen (16:34 Uhr), während der Hash-Läufe 5 bis 7 (Fremdprozesse); Endlauf (zwischengespeicherte Hashes) 17:12 Uhr, Last 1,6.
+
+### Hauptergebnis (Schwelle 0,9, Randtoleranz 0,5 s, Anfrage 0,2 s gegen Index 1 s, 3 Threads) [gemessen]
+
+| Messgröße | Wert |
+|---|---|
+| Dateien / davon gehasht (Rest bitgleiche Kopien, Plan 3.1) | 30 / 27 |
+| Video-Sekunden gehasht (je Schritt) | 18 245 s [gerechnet aus Paketzeiten] |
+| Kandidatenpaare (kürzere Datei fragt, Index 1 s, `min_share` 0,1) | 92 |
+| nachgerechnete Paare für die Sternprüfung | 0 |
+| **falsch-entbehrlich** (Datei entbehrlich gemeldet, laut Wahrheit nicht; inkl. Spurregel, `tracks_checked`) | **0 von 30** (in allen 10 Betriebsbedingungen unten) |
+| falsche Gruppen (Mitglied eines anderen Films oder einer „nur Beziehung“-Datei) | 0 |
+| K1 bis K3 (inkl. Basis, 23 Dateien) in einer Gruppe | **20 von 23** |
+| Filme vollständig und einheitlich gruppiert | **2 von 4** (BBB, TOS) |
+| Rolle wie erwartet (keep / dispensable / needs_decision, 23 Dateien) | 19 von 23 |
+| richtige Fassung behalten (je Film) | 2 von 4 (die zwei vollständigen) |
+| K4 als Beziehung (4 Teilkopien/Schnittfassungen; 1 + 4) | **5 von 5** (Teilkopie als `contained`, Schnitt als `cut`) |
+| Logo nicht gruppiert und als Beziehung gemeldet (`Overlap`; Abdeckung 0,38 bis 0,52, Median 24 bis 28) | 2 von 2; als `altered` erkannt: 0 von 2 |
+| Konfliktfälle (`only_here` und Grund richtig, soweit in einer Gruppe) | 2 von 2 (Sintel-Konflikt nicht in Gruppe, siehe unten) |
+| Spitzen-RAM | 32 MB (Endlauf) |
+
+Gruppen im Bericht [gemessen]: BBB 1 Gruppe (7 Mitglieder, behalten `a_orig`, `b_copy`, `f_hevc`, `k_ts` entbehrlich, `c_lowres`, `e_conflict`, `l_und` Entscheidung nötig: Tonklasse, Ton fra, Ton ohne Sprache), TOS 1 Gruppe (6 Mitglieder, `c_lowres`, `d_pal` Entscheidung nötig wegen AAC gegen MP3), Sintel 1 Gruppe aus `a_orig`, `d_pal`, `j_noaudio` mit **`c_lowres` und `e_conflict` als `transitive_only`** (Sternprüfung), ED **zwei** Gruppen (`a_orig` mit `b_copy`; `c_lowres` mit `d_pal`) und `j_noaudio` als nicht geprüft.
+
+### Die drei Dinge, die nicht gruppiert wurden [gemessen]
+
+| Datei | Befund | Ursache |
+|---|---|---|
+| ED `c_lowres` gegen `a_orig` | Abdeckung 0,842 / 0,843 (Endlauf; im Erstlauf 0,899 / 0,895), 8 Segmente | knapp unter der **vorab festgelegten** Schwelle 0,9; ED hat variable Bildrate (23,39 fps) |
+| ED `d_pal` gegen `a_orig` | Abdeckung 0,940, Tempo 1,0419 gefunden, aber **Median 18 > 16** = „verändert“; `d_pal` hängt nur über `c_lowres` an | die geratene Median-Schwelle 16 trennt hier Neukodierung 75 % + PAL (Median 18) nicht von Nicht-Logo; Logo-Kanten erreichen die Abdeckung gar nicht |
+| ED `j_noaudio` | `unsupported:frame_rate_unreliable` | strenge Ablehnung der Kette (MP4-Remux der variablen Bildrate), im Bericht als „nicht geprüft“ |
+| Sintel `c_lowres` und `e_conflict` gegen `a_orig` | Abdeckung 0,889 / 0,888 (Endlauf `c_lowres`) bzw. 0,889 / 0,889 (`e_conflict`; die Paare `j_noaudio` gegen `a_orig` haben 0,924, gegen `e_conflict` 0,910, gegen `c_lowres` 0,889), 4 bis 5 Segmente | dunkle/flache Szenen ohne Treffer; die Abdeckung hängt davon ab, **welche Datei die dichte Anfrage ist** (0,889 gegen 0,923 für dasselbe Paar), die Wahl bei Dauer 887,999 gegen 888,000 ist beliebig |
+
+Das sind genau die Randfälle, an denen die Schwelle 0,9 und die Rollenwahl entscheiden. Die Schwellen wurden **nicht** nachjustiert (siehe Streuung unten). Alle drei Fälle gehen **auf die sichere Seite**: die Dateien erscheinen als Beziehung oder `transitive_only` bzw. „nicht geprüft“, nie als entbehrlich.
+
+### Betriebsbedingungen [gemessen], gleiche gehashte Frames
+
+| Bedingung | Bericht-Prüfsumme (FNV-64 des JSON) | Filme ok | K1-K3 gruppiert | Rolle ok | K4 / Logo | falsch-entbehrlich | Lauf (Wand) |
+|---|---|---|---|---|---|---|---|
+| 1 Thread | `2f4d5b4e7e4660e5` | 2/4 | 20/23 | 19/23 | 5/5 / 2/2 | 0 | 1,7 s |
+| 6 Threads | `2f4d5b4e7e4660e5` | 2/4 | 20/23 | 19/23 | 5/5 / 2/2 | 0 | 0,4 s |
+| Reihenfolge umgekehrt | `2f4d5b4e7e4660e5` | 2/4 | 20/23 | 19/23 | 5/5 / 2/2 | 0 | 0,6 s |
+| Reihenfolge gemischt (2 Mischungen, einmal 6 Threads) | `2f4d5b4e7e4660e5` | 2/4 | 20/23 | 19/23 | 5/5 / 2/2 | 0 | 0,3 bis 0,6 s |
+| ohne dichte Anfrage (0,2 s gleich Index 1 s) | `e7d10980d18b4964` | 1/4 | 18/23 | 18/23 | 5/5 / 2/2 | 0 | 0,1 s |
+| Diagnose Schwelle 0,8 | `ef886438398cb770` | 3/4 | 21/23 | 21/23 | 5/5 / 2/2 | 0 | 0,6 s |
+| Diagnose Schwelle 0,95 | `2101c0b73de314ff` | 2/4 | 19/23 | 18/23 | 5/5 / 2/2 | 0 | 0,6 s |
+| Diagnose Randtoleranz 0 s | `62ee621f99f5991c` | 2/4 | 20/23 | 19/23 | 5/5 / 2/2 | 0 | 0,6 s |
+
+**Gleichheit bei Threads und Reihenfolge:** Der Bericht ist bei 1 und 6 Threads sowie bei umgekehrter und zweimal gemischter Reihenfolge (Dateien und Kanten) **byte-gleich** (gleiche Prüfsumme). Das **Hashen** selbst wurde mit 4 Threads gerechnet und nicht je Thread-Zahl wiederholt (zu teuer); stichprobenartig `oxiframe hash` an `sintel/g_partial.mp4` (90 s) bei 1 und 6 Threads, je 1 s und 0,2 s: byte-gleich, und gleich der Auswertungs-Zwischendatei bis auf den Zeilenumbruch am Ende. Das Gesamtergebnis der Hash-Thread-Gleichheit liefert sonst `tests/cli_threads.rs`.
+**Phasenverlust [gemessen]:** Ohne dichte Anfrage fallen 2 weitere Dateien aus den Gruppen (20 auf 18 von 23, Filme ok 2 auf 1 von 4); mit dichter Anfrage kostet das Hashen 1 094,6 s statt 934,6 s Wand bei 4 Threads (+17 %, nicht die gerechneten +400 %, weil das Dekodieren dominiert) [gemessen, Last durch Fremdprozesse]. Verschobener Anfang um 3 s: im Test mit synthetischen Hashes (Einheitentest) Vollduplikat; auf den echten Fassungen gibt es **keine** Datei mit verschobenem Anfang (`g_partial`/`h_cut` sind K4).
+**Streuung der Schwelle (nur Diagnose, nicht nachjustiert):** Bei 0,8 gruppieren 3 von 4 Filmen und 21 von 23 Dateien; 0,95 verliert 1 Datei gegen 0,9. Jede Auswahl aus 0,8 / 0,9 / 0,95 nach diesen Zahlen wäre eine **Überanpassung an 4 Filme und 30 Fassungen**, deren Schwierigkeit zwei Filme (ED, Sintel) tragen. Die Schwelle bleibt bei 0,9.
+
+### Median-Distanz der Vollduplikat-Kandidaten [gemessen, Endlauf]
+
+| Kanten (nach Wahrheit der Anfrage) | Urteil | Median-Distanz je Kante |
+|---|---|---|
+| bitgleiche Kopie, Original-Bild, HEVC, TS (`base`, K1, K2) | alle Full (26 Kanten) | 0 bis 10 (ED 10 wegen variabler Bildrate, sonst 0 bis 8) |
+| K3 (360p, PAL 75 %) | 19 Full, 2 Altered | Full: 0 bis 16; Altered: 18 (ED `d_pal`, 2 Kanten) |
+| Logo | 0 Full (immer `Overlap`, Abdeckung 0,06 bis 0,64) | 24 bis 35 |
+
+Schwelle 16 trennt Logo (>= 24) nicht von der stärksten Neukodierung (bis 18) ohne Lücke, trennt sie aber **in diesen Daten** richtig, weil die Logo-Kanten schon an der Abdeckung scheitern. Ob 16 für schwächere Logos (kleineres, halbtransparentes) trennt, ist **nicht geprüft**; der Zweig `altered` wurde nur mit synthetischen Hashes getestet.
+
+### Einheitentests (28, `cargo test --release -p oxiframe-core dup::`, 0,18 s) [gemessen]
+
+bitgleich (inkl. Spuren ohne Sprache); Re-Encode mit Rauschen; PAL-Tempo mit anderer Dauer und Phase; verschobener Anfang (3 s); Teilkopie; Schnittfassung; Kette A, B, C ohne Kante A-C (Sternprüfung greift, `pairs_to_confirm` meldet das Paar); gemeinsamer Vorspann und Abspann zweier Filme (keine Gruppe); gemeinsame Titelkarte in 6 Filmen (keine Gruppe); Standbild, Schwarzbild, Diashow (nie gruppiert, Warnung); sehr kurzes und leeres Video; `unsupported`; Logo (Beziehung, nie entbehrlich) und Median genau an der Grenze (16 sauber, 17 verändert); Gruppen mit 2, 3 und 25 Mitgliedern (Warnung ab 21); Konflikt, Dominanz, gleiche Sprache bei anderer Tonqualität (beide Richtungen), `tracks_checked: false` (andere Fassung und behaltene Fassung), forced/SDH als eigene Sorten (inkl. `de` gleich `deu`), Kommentarspur, Spuren ohne Sprache, Gleichstand (mehr Sprachen, dann kürzerer Pfad); Reihenfolge und 4 Threads je 25 Mischungen (Bericht-JSON byte-gleich); Zufallstests mit festem Startwert (40 Szenarien mit Rauschen bis 14 Bit und 25 mit bis 40 Bit, je 2 bis 4 Inhalte, Teilkopien, gemeinsame Vorspänne, Tempo, zufällige Spuren und Auflösungen): Ergebnis unabhängig von der Eingabereihenfolge (3 Mischungen je Szenario), falsch-entbehrlich und falsche Gruppen 0 (die Prüfung rechnet die Spurregel unabhängig nach). **Mutationsprobe [gemessen]:** Sternprüfung abgeschaltet, `altered` abgeschaltet, Spuren ohne Sprache als passend, `tracks_checked` ignoriert: je mindestens ein Test schlägt fehl. **Grenze:** synthetische Hashes sind unabhängig und gleichverteilt (keine realen Szenen, keine Bewegung); sie belegen die Logik, nicht die Fehlalarmfreiheit auf echtem Material.
+
+### Abnahmekriterium von Stufe 1 gegen die Messung
+
+| Teil des Kriteriums | Ergebnis |
+|---|---|
+| Kern baut für `wasm32-unknown-unknown`, Tests grün | **erfüllt** (28 Tests, Clippy für `oxiframe-wasm` und `oxiframe-video-wasm` mit Ziel wasm32 sauber, `oxiframe-core` baut für wasm32) |
+| auf Volllängen alle K1 bis K3 gruppiert | **nicht erfüllt**: 20 von 23 (fehlend: ED `j_noaudio`, Sintel `c_lowres` und `e_conflict`; ED `c_lowres` ist in einer zweiten Gruppe statt in der von `a_orig`); 2 von 4 Filme vollständig |
+| K4 als Beziehung | **erfüllt**: 5 von 5 |
+| 0 falsch-entbehrlich (inkl. Spurregel) | **erfüllt**: 0 von 30 in allen 10 Bedingungen; dünn belegt (4 Filme, 3 animiert, 1 Realfilm-Mischung; synthetische Zufallstests ohne Gegenbeispiel) |
+| richtige Fassung in allen Gruppen ohne Konflikt | **teilweise**: in jeder gebildeten Gruppe ist die behaltene Fassung die beste ihrer Gruppe, aber ED besteht aus zwei Gruppen, in der kleineren (`c_lowres`, `d_pal`) bleibt `c_lowres` |
+| Konfliktfälle als `conflict` mit richtigem `only_here` | **erfüllt** für BBB (2 Fälle); Sintel `e_conflict` kommt wegen `transitive_only` nicht in die Gruppe und ist deshalb nicht als Konflikt ausgewiesen (der Bericht nennt die Datei dennoch); TOS: die beiden AAC-Fälle sind echte Konflikte nach Regel |
+| Phasenverlust bei gleichem und verschobenem Anfang gemessen | **teilweise**: gleicher Anfang gemessen (Verlust 2 Dateien ohne dichte Anfrage); verschobener Anfang nur synthetisch, nicht auf echten Fassungen |
+
+**Gesamturteil: Stufe 1 ist als Kernlogik fertig und sicher, das Volllängen-Kriterium „alle K1 bis K3 gruppiert“ ist nicht erfüllt.** Die Abweichung betrifft zwei Filme und hat drei Ursachen (Schwelle am Rand bei variabler Bildrate, Abdeckung dicht an der Schwelle, strenge Ablehnung), keine von ihnen führt zu einer falschen Gruppe.
+
+### Folgerungen und Planänderung
+
+1. **Sintel liegt mit 0,889 bis 0,924 dicht an der Schwelle 0,9**; Abdeckungen zwischen 0,8 und 0,9 sind echte Grenzfälle. Vorschlag (nicht umgesetzt): in diesem Band die Abdeckung mit dem Gegenanfragelauf (längere Datei dicht) bestätigen, statt die Schwelle nach Ansicht der Daten zu senken.
+2. **Variable Bildrate (ED) kostet Recall und führt zu strengen Ablehnungen** (`frame_rate_unreliable`). Im echten Bestand dürfte das häufiger vorkommen; Stufe 4 muss zählen, wie viele Dateien abgelehnt werden. Für Stufe 2 bleibt die Ablehnung im Bericht (`unchecked`) so wie sie ist.
+3. **Median-Schwelle 16 ist ungeprüft** (nur der Mechanismus ist belegt). Vor Stufe 4 sollte ein Logo-Satz mit schwächeren Logos gemessen werden; bis dahin bleibt der Wert **vorab** (nicht an den 18/24 dieser Daten angepasst).
+4. **Tonklassenregel (AAC vor MP3) erzeugt Konflikte bei verlustbehafteten Neukodierungen mit niedriger Bitrate** (BBB, TOS: 3 Konflikte von 13 Dateien aus Spurgründen). Das ist die konservative Seite; ob der Nutzer das so will, ist **Frage an den Nutzer** (Vorschlag: Bitrate je Codec in die Klasse einrechnen, erst messen).
+5. **Spuren ohne Sprache** (`und` oder fehlend) machen jede Gruppe zum Konflikt (BBB `l_und`): wie in 8.1 erwartet; die Sprachwunschliste (Frage 6) wird dadurch dringlicher.
+6. Stufe 2 kann auf dem Kern aufsetzen. Offen vor Stufe 4: Rollenwahl (1.), Logo-Messung (3.), Frage 6.
+
+**Nicht geprüft:** Spurlesung der Kette (nur `ffprobe`), TS/PS/MXF-Spuren, `forced`/SDH aus MP4 (mov_text trägt sie nicht), HEVC 10 Bit, mehr als 30 Fassungen, Realfilme, Serien und Intros auf echtem Material, Laufzeit der Kandidatensuche bei großen Beständen (Selbstabgleich der 30 Dateien 0,5 s), Hash-Thread-Gleichheit auf allen 27 Dateien, Index-Reihenfolge bei `from_parts`.
+
+---
 
 ## 8. Risiken und offene Fragen an den Nutzer
 
@@ -612,6 +768,7 @@ Die fünf Fragen sind beantwortet (Wortlaut kurz); eingearbeitet in die Abschnit
 | 3 | Teilkopien | **Default gilt:** nur als Beziehung melden, nie entbehrlich | 1, 3.3 |
 | 4 | Crop, Spiegelung, Letterbox, Logo (K5) | **Default gilt:** nicht in Version 1 | 1, 3.5 |
 | 5 | Testmaterial | **Default gilt:** ja, ffmpeg als Entwicklungswerkzeug erzeugt aus den 4 Blender-Filmen rund 30 Volllängen-Fassungen unter `testdata/` (nicht im Git) | 5.2 |
+| 8 | Logo-Variante (neu aus Stufe 0) | **Entschieden (Empfehlung des Plans):** gilt **nicht** als Vollduplikat, sondern als Beziehung (Abdeckung wie Vollduplikat, aber Frames deutlich verändert), nie entbehrlich; die Abnahme „0 falsch-entbehrlich“ bleibt strikt | 1, 3.3, 7b |
 
 **Noch offen (Details aus Entscheidung 2, mit Default):**
 
@@ -620,7 +777,6 @@ Die fünf Fragen sind beantwortet (Wortlaut kurz); eingearbeitet in die Abschnit
 7. **Ton-Fingerprint (Stufe 6):** Soll später auch geprüft werden, ob gleichsprachige Tonspuren **inhaltlich** gleich sind? *Default:* nein, nur Container-Angaben; Frage erst
    nach Stufe 4, wenn der Bestand zeigt, ob gleiche Sprache bei verschiedenem Ton vorkommt.
    CPU-Stunden, vorher mit `--size smoke` geprüft.
-8. **Logo-Variante (neu aus Stufe 0):** Soll eine Fassung mit eingeblendetem Logo (gleicher Inhalt) als Vollduplikat gelten? *Default:* ja, wie bei K2/K3 vom Alignment gelesen, aber im Bericht als Warnung "Logo möglich" nicht automatisch entbehrlich; die Abnahme in 5.1 (0 falsch-entbehrlich) zählt sie sonst als Fehler (Abschnitt 7a).
 
 ## 9. Was gelesen, was gezählt und was nur angenommen ist
 
