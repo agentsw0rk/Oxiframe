@@ -1,6 +1,6 @@
 # Plan: Duplikate erkennen und beste Fassung behalten
 
-Stand 2026-12-26 (`main` @ a1ef65c). Reines Konzept: kein Code, kein Build, keine neue Messung. Anlass: Der Hauptanwendungsfall ist
+Stand 2026-12-26 (`main` @ a1ef65c). Konzept; einzige Ausnahme: Stufe 0 ist ausgeführt (Abschnitt 7a, `examples/dup_stage0.rs`, Messung vom selben Tag), Ergebnis: Kriterium für 1 s / 1 s nicht erfüllt. Anlass: Der Hauptanwendungsfall ist
 entschieden (2026-12-26, [offen.md](offen.md) Abschnitt 6): **Duplikate zuerst**; Rechte und Forensik bauen später darauf auf
 ([Work.md](../Work.md) Abschnitte 8.9 und 11). Grundlage sind [Work.md](../Work.md) (Abschnitte 7, 8.9, 10, 11), [technik.md](technik.md),
 [kalibrierung.md](kalibrierung.md), [offen.md](offen.md), [nutzen.md](nutzen.md) und der Code von `src/` und `crates/oxiframe-core`.
@@ -23,6 +23,7 @@ an die Daten angepasst wird). **nicht geprüft**: unbekannt, keine Aussage in be
 5. [Qualitätsmaß und Testdaten](#5-qualitätsmaß-und-testdaten)
 6. [Abgrenzung (Performance, WASM, Rechte, Forensik)](#6-abgrenzung-performance-wasm-rechte-forensik)
 7. [Stufenplan](#7-stufenplan)
+   - [7a. Stufe 0: Ergebnis](#7a-stufe-0-ergebnis)
 8. [Risiken und offene Fragen an den Nutzer](#8-risiken-und-offene-fragen-an-den-nutzer)
 9. [Was gelesen, was gezählt und was nur angenommen ist](#9-was-gelesen-was-gezählt-und-was-nur-angenommen-ist)
 
@@ -431,7 +432,7 @@ Aufwand: **S** bis 2 Tage, **M** 3 bis 7 Tage, **L** mehr als eine Woche [gesch�
 
 | Stufe | Ziel | Umfang | Abnahmekriterium | Aufwand | Abhängig von |
 |---|---|---|---|---|---|
-| **0** | Taugen die vorhandenen Bausteine als Duplikatsuche? | Rust-Hilfsprogramm `examples/dup_stage0.rs` auf den Hash-Caches des Korpus (1 s und 0,2 s): Index über alle 1 206 Clips, Selbstabgleich, Alignment, Kanten nach 3.3, Union-Find, Sternprüfung; Wahrheit aus `group`, `transform` und den Zeitbereichen (`start`, `len`) für Überlappungen. Kein CLI-Umbau, kein Dekodieren | Bericht mit Kanten- und B-Cubed-Werten je Klasse, Zahl falsch-entbehrlicher Clips, Wirkung der Phase (1 s gegen 0,2 s Anfrage), Wirkung der Sternprüfung auf die überlappenden Basis-Clips. Festlegung vorab: weiter zu Stufe 1, wenn K2/K3-Kantenrecall >= 0,95 bei 0 falsch-entbehrlichen; sonst Ursachen klären (Phase, Abdeckungsschwelle) vor dem Bau | S | nichts (Daten liegen vor) |
+| **0** (ausgeführt 2026-12-26, Ergebnis in 7a: Kriterium bei 1 s / 1 s nicht erfüllt) | Taugen die vorhandenen Bausteine als Duplikatsuche? | Rust-Hilfsprogramm `examples/dup_stage0.rs` auf den Hash-Caches des Korpus (1 s und 0,2 s): Index über alle 1 206 Clips, Selbstabgleich, Alignment, Kanten nach 3.3, Union-Find, Sternprüfung; Wahrheit aus `group`, `transform` und den Zeitbereichen (`start`, `len`) für Überlappungen. Kein CLI-Umbau, kein Dekodieren | Bericht mit Kanten- und B-Cubed-Werten je Klasse, Zahl falsch-entbehrlicher Clips, Wirkung der Phase (1 s gegen 0,2 s Anfrage), Wirkung der Sternprüfung auf die überlappenden Basis-Clips. Festlegung vorab: weiter zu Stufe 1, wenn K2/K3-Kantenrecall >= 0,95 bei 0 falsch-entbehrlichen; sonst Ursachen klären (Phase, Abdeckungsschwelle) vor dem Bau | S | nichts (Daten liegen vor) |
 | **1** | Kernlogik und Volllängen-Beleg | `oxiframe-core::dup` (Kanten, Abdeckung, Union-Find, Sternprüfung, Fassungswahl **mit Spurschlüssel, Dominanz und Konflikt**) mit Einheitentests aus synthetischen Hashes und synthetischen Spurlisten; Skript für Volllängen-Fassungen **inkl. Spurvarianten** (5.2); Auswertung darauf | Kern baut für `wasm32-unknown-unknown`; Tests grün; auf den Volllängen-Fassungen alle K1 bis K3 gruppiert, K4 als Beziehung, 0 falsch-entbehrlich (inkl. Spurregel), richtige Fassung in allen Gruppen ohne Konflikt, **Konfliktfälle als `conflict` mit richtigem `only_here`**; Phasenverlust bei gleichem und verschobenem Anfang gemessen | M (+ S für Spurlogik und Skript) | Stufe 0 bestanden; Plattenplatz und CPU-Stunden für die Fassungen (Entscheidung 5: ja) |
 | **2** | Benutzbare CLI | `dup scan`, `dup report`, `index merge`; Katalog, K1-Prüfung, Metadaten aus `Track`, **Spurlesung je Container in `oxiframe-video` (neue Funktion neben `open`, ändert `Track` und die Dekodierkette nicht; Reihenfolge: MP4 und MKV zuerst, dann TS und PS, MXF zuletzt oder „nicht geprüft“)**, JSON und Markdown, Ablehnungen als „nicht geprüft“ | Golden-Test des JSON auf einem kleinen Testordner (vorhandene `testdata/*.mp4`, `reenc.mkv`, Kopie einer Datei **und die Spurvarianten**); zweiter Lauf hasht nichts neu; Bericht byte-gleich bei 1 und n Threads; bestehende Tests unverändert grün; Spurlesung gegen `ffprobe` der Testdateien verglichen (Entwicklungswerkzeug, nicht Laufzeit) | M (+ M für Spurlesung, MXF/PS-Anteil nur auf Wunsch) | Stufe 1 |
 | **3** | Große Bestände | Teilindizes nach Größe, Stichproben im Selbstabgleich, inkrementelle Kanten, Messung mit synthetischen 10 bis 40 Mio. Frames (wie `bench`-Tests) | Messwerte für Selbstabgleich und RAM gegen die Rechnung in 4.1; inkrementeller Lauf mit 1 % neuen Dateien unter 5 % der Vollzeit [Festlegung] | M bis L | Stufe 2; **Umfang hängt an der Bestandsgröße** (bei unter 2 000 Videos entfallen große Teile) |
@@ -446,6 +447,143 @@ Wunsch: **Stufe 6, Ton-Fingerprint** (2.5), Aufwand L [geschätzt].
 und Spuren“. Sie kann nie als Mitglied einer Gruppe oder als entbehrlich auftreten, weil auch ihr Bild fehlt; die Warnung an Gruppen in der Nähe (gleicher Titel im
 Dateinamen) ist nicht Teil von Version 1. Ein Sonderfall: Die Spurlesung kann scheitern, obwohl das Bild lesbar ist (z. B. MXF-Descriptor nicht lesbar). Dann steht die
 Datei in der Gruppe, aber mit `tracks_checked: false`; sie ist **nie entbehrlich** und eine Gruppe mit einer solchen Datei ist höchstens `conflict`/„Spuren nicht geprüft“.
+
+## 7a. Stufe 0: Ergebnis
+
+Stand 2026-12-26. Alle Zahlen **[gemessen]** am Korpus (Clip gegen Clip), außer wo **[gerechnet]** steht (Summen, Quotienten, Wilson-Intervalle aus den gemessenen Zählern). Programm: `examples/dup_stage0.rs`; kein Dekodieren, kein CLI-Umbau.
+
+**Reproduktion** (Lauf je Zeile unter 4 s; `uptime` zu Beginn der Läufe: Last 1,8 bis 2,1 bei 6 Kernen, 3 Threads, 14:25 Uhr):
+
+```sh
+CARGO_TARGET_DIR=/work/ahornblatt-target cargo build --release --example dup_stage0
+T=/work/oxiframe/testdata; B=/work/ahornblatt-target/release/examples/dup_stage0
+# CORPUS INDEX_PDQ QUERY_PDQ [JOBS]; DUP_MARGIN = Randtoleranz der Abdeckung in s (Vorab-Wert 0)
+$B $T/corpus     $T/corpus/pdq     $T/corpus/pdq     3   # (A) Index 1 s, Anfrage 1 s
+$B $T/corpus     $T/corpus/pdq     $T/corpus-q02/pdq 3   # (B) Index 1 s, Anfrage 0,2 s
+$B $T/corpus-q02 $T/corpus-q02/pdq $T/corpus-q02/pdq 3   # (C) Index 0,2 s, Anfrage 0,2 s
+DUP_MARGIN=0.5 $B ...                                      # nachträgliche Diagnose, siehe unten
+```
+
+### Was gerechnet wurde
+
+Index über alle 1 206 Clips (Qualität >= 50), je Clip eine Anfrage gegen den Index (nur die kürzere Datei fragt; `min_share` 0,1, d <= 31, Alignment 2 / 5 / 3), Abdeckung beider Seiten, Kanten nach 3.3, Union-Find über Vollduplikat-Kanten, Sternprüfung. Schwelle 0,9 stand vorab fest. **Wahrheit:** gleicher Quellbereich (Film, `start`, `len`; Bereiche mit gegenseitiger Überdeckung >= 90 % gelten als derselbe Inhalt: 1 Zusammenlegung, `sintel-b07` und `sintel-b11`, beide 131,3 s + 6 s). Auswertungsmenge E: die 742 Clips der Varianten K2 (copy, crf23/28/35) und K3 (scale50, res360, fps15, pal, eq, noise, combo_c), dazu je 2 Fassungen der 16 `samefilm`-Fenster und die 6 synthetischen Clips (Einzelgruppen); 85 Inhalte. Die 464 K5-Clips (crop10/20, pad43, hflip, logo, combo_a/b) zählen auf Kantenebene weder als Treffer noch als Fehler (Bonus). K1 (bitgleich) kommt im Korpus nicht vor und ist nicht gemessen.
+
+Drei Phasen-Konfigurationen: **(A)** Index 1 s, Anfrage 1 s (Plan-Default); **(B)** Index 1 s, Anfrage 0,2 s (Rückfall aus 3.2 für alle Paare statt nur für Verdachtsfälle); **(C)** Index 0,2 s, Anfrage 0,2 s (Obergrenze, 5-fache Hash-Zeit und Indexgröße).
+
+### Hauptergebnis (Abdeckungsschwelle 0,9, Randtoleranz 0: so wie im Plan vorab festgelegt)
+
+| Messgröße | (A) 1 s / 1 s | (B) 1 s / 0,2 s | (C) 0,2 s / 0,2 s |
+|---|---|---|---|
+| Kandidatenpaare | 7 151 | 8 927 | 9 392 |
+| Kantenrecall K2 (copy, crf*) | 410/416 = 98,6 % | 342/416 = 82,2 % | 416/416 = 100 % |
+| Kantenrecall K3 | 2 185/3 241 = 67,4 % | 2 574/3 241 = 79,4 % | 3 173/3 241 = 97,9 % |
+| **Kantenrecall K2+K3** [Wilson 95 %, Paare abhängig] | **2 595/3 657 = 71,0 %** [69,5; 72,4] | **2 916/3 657 = 79,7 %** [78,4; 81,0] | **3 589/3 657 = 98,1 %** [97,6; 98,5] |
+| Kantenprecision (Vollduplikat-Kanten) | 2 595/2 595 = 100 % | 2 916/2 916 = 100 % | 3 589/3 589 = 100 % |
+| falsche Vollduplikat-Kanten (inkl. K5-beteiligt) | 0 | 0 | 0 |
+| K4 „enthalten“ als Beziehung gemeldet (Recall; Precision der Meldungen) | 470/1 694 = 27,7 %; 470/533 | 818/1 694 = 48,3 %; 818/903 | 1 521/1 694 = 89,8 %; 1 521/1 600 |
+| B-Cubed-Precision / -Recall (E, Union-Find) | 100 % / 74,0 % | 100 % / 89,4 % | 100 % / 98,4 % |
+| B-Cubed nach Sternprüfung | 100 % / 74,0 % | 100 % / 85,0 % | 100 % / 98,4 % |
+| Inhalte exakt richtig gruppiert (von 85) | 31 (nach Stern 31) | 75 (nach Stern 64) | 81 (nach Stern 81) |
+| **falsch-entbehrlich** (anderer Inhalt), Vorschlag der behaltenen Fassung | **0** von 615 (ohne Stern) / 609 (mit) | **0** von 608 / 579 | **0** von 686 / 683 |
+| falsch-entbehrlich, jede Fassung einmal als behaltene (Summe aller Wahlen) | 0 / 0 | 0 / 0 | 0 / 0 |
+| K5-Variante als entbehrlich (ohne / mit Stern), Vorschlag | 26 / 20 | 19 / 11 | 33 / 30 |
+| Komponenten mit gemischten Inhalten | 0 von 222 | 0 von 148 | 0 von 183 |
+| Wand (3 Threads, gesamt) / Spitzen-RAM | 0,3 s / 16 MB | 1,0 s / 25 MB | 3,4 s / 48 MB |
+
+Die behaltene Fassung ist hier ohne Qualitätsdaten gewählt (längste Dauer, dann Frames, dann Name, nur K2/K3-Clips), weil die Hash-Caches keine Auflösung und Bitrate tragen; Sicherheitsmaß „jede Fassung einmal“ deckt deshalb jede mögliche Wahl ab. „K5-Variante als entbehrlich“: ausschließlich die Variante **logo** (gleicher Inhalt, Logo eingeblendet); sie wird vom Alignment als Vollduplikat gelesen, nach Plan 1 aber nur „teilweise erwünscht“. Nach der strengen Lesart von 5.1 („Datei ist kein Duplikat der behaltenen Fassung“) wären das 20, 11 bzw. 30 falsch-entbehrliche Dateien; nach der Lesart „Logo darf durchrutschen“ (Plan 1, Grenzfälle) sind es 0. **Das ist eine Entscheidung für den Nutzer.**
+
+### Abnahmekriterium von Stufe 0
+
+Vorab festgelegt (Abschnitt 7): weiter zu Stufe 1, wenn K2/K3-Kantenrecall >= 0,95 bei 0 falsch-entbehrlichen.
+
+- **0 falsch-entbehrlich: erfüllt** in allen Konfigurationen, allen Schwellen (0,8 / 0,9 / 0,95) und allen Randtoleranzen (0 falsche Vollduplikat-Kanten auf 7 151 bis 9 392 Kandidatenpaaren; Union-Find bildete keine Komponente aus verschiedenen Inhalten).
+- **K2/K3-Kantenrecall >= 0,95 bei der Plan-Konfiguration (A) 1 s gegen 1 s: nicht erfüllt (71,0 %).** Auch (B) mit dichter Anfrage verfehlt es im vorab festgelegten Maß (79,7 %). Erfüllt ist es nur mit (C), also beide Seiten 0,2 s dicht (98,1 %), was die 5-fache Hash-Zeit und Indexgröße kostet.
+
+**Das Kriterium ist damit für den Plan-Default nicht erfüllt. Stufe 1 sollte nicht unverändert nach Plan beginnen; zuerst die Ursachen unten klären und den Plan anpassen (Vorschläge am Ende).** Der Befund ist positiv für die Sicherheit (Precision, falsch-entbehrlich), negativ für die Vollständigkeit.
+
+### Ursachen der verpassten Kanten [gemessen, Zerlegung der Zähler]
+
+| Zerlegung (Recall K2+K3) | (A) | (B) | (C) |
+|---|---|---|---|
+| Paare mit gleichem Tempo (2 469) | 2 364 = 95,7 % | 1 995 = 80,8 % | 2 433 = 98,5 % |
+| Paare mit Tempo-Unterschied (PAL gegen den Rest, 1 188) | 231 = 19,4 % | 921 = 77,5 % | 1 156 = 97,3 % |
+| Clips 6 s / 15 s / 30 s (Paare 1 166 / 1 210 / 1 265) | 79,8 % / 69,0 % / 64,3 % | 48,1 % / 93,6 % / 95,3 % | 98,3 % / 97,6 % / 98,5 % |
+| verpasst: Abdeckung der Anfrage < 0,9 | 753 | 698 | 22 |
+| verpasst: als K4 „enthalten“ (Abdeckung Ziel < 0,9) | 42 | 36 | 46 |
+| verpasst: kein Segment (A) / kein Kandidat (A) | 194 / 73 | 7 / 0 | 0 / 0 |
+
+1. **(A): PAL-Tempo bei 1 s Abtastung.** Mit Tempo 1,0427 driften die Abtastzeiten um 0,04 s je Sekunde auseinander; ab einigen Sekunden gleicht kein Frame mehr dem Gegenstück (Anteil 0,13 bei 15 s, `DUP_TRACE`-Ausgabe), das Alignment findet kein Tempo-Segment. Paare mit Tempo-Unterschied: 19,4 %; ohne: 95,7 %. Das bestätigt die im Plan (3.2) vermutete Phasenempfindlichkeit, aber für Tempo statt für den Anfang; **bei gleichem Anfang und gleichem Tempo ist der Phasenverlust klein** (K2: 98,6 %).
+2. **(B), Randeffekt der Abdeckung.** Die kürzere Datei hat 0,2-s-Frames, der Index 1-s-Frames; das erste verwertbare Index-Frame liegt bei 1,0 s (Frame 0 hat Qualität 0) und das letzte bei 5,0 s eines 6-s-Clips. Ein Segment reicht nur vom ersten bis zum letzten Treffer; die Anfrageframes außerhalb (bei 6-s-Clips einige der rund 29) zählen als nicht abgedeckt. Daher fällt sogar K2 auf 82,2 % und 6-s-Clips auf 48,1 %. Das ist kein Inhalts-, sondern ein Definitionsproblem: Abdeckung mit exakten Segmentgrenzen ist bei verschieden dichten Seiten zu streng.
+3. **(C)** verfehlt 68 Paare: 46 als „enthalten“ (Abdeckung des Ziels knapp unter 0,9), 22 mit Abdeckung der Anfrage < 0,9; verteilt auf alle Längen (6 s: 20, 15 s: 29, 30 s: 19 verpasste Paare). Streng gerechnet bestehen in (C) 1 022 der 3 589 Kanten das Dauerverhältnis 0,97 bis 1,03 nicht (Abtastgrenze, siehe Grenzen).
+
+### Streuung der Abdeckungsschwelle und Randtoleranz
+
+Die Schwelle 0,9 wurde **nicht** nach den Testdaten nachjustiert; die Streuung zeigt nur die Empfindlichkeit. Gleichwohl ist jede Auswahl aus 0,8 / 0,9 / 0,95 nach Ansicht dieser Zahlen eine **Überanpassung an den Korpus**, denn der Korpus hat nur Clips von 6 bis 30 s (Randeffekte wiegen dort 3 bis 17 % der Dauer, bei Spielfilmen unter 0,1 %), keine Serien und keine Intros. Empfehlung: nicht ändern, sondern in Stufe 1 auf Volllängen-Fassungen neu messen.
+
+| Recall K2+K3 / B-Cubed-Recall nach Stern (falsche Kanten immer 0) | Schwelle 0,8 | 0,9 (vorab) | 0,95 |
+|---|---|---|---|
+| (A) 1 s / 1 s | 2 712/3 657 = 74,2 % / 75,4 % | 71,0 % / 74,0 % | 2 552/3 657 = 69,8 % / 72,9 % |
+| (B) 1 s / 0,2 s | 3 524/3 657 = 96,4 % / 90,9 % | 79,7 % / 85,0 % | 1 967/3 657 = 53,8 % / 69,2 % |
+| (C) 0,2 s / 0,2 s | 3 636/3 657 = 99,4 % / 99,1 % | 98,1 % / 98,4 % | 3 483/3 657 = 95,2 % / 96,2 % |
+
+(Recall K2+K3 je Schwelle gerechnet als Summe der Recall-Zähler K2 und K3 aus dem Lauf mit Randtoleranz 0.)
+
+**Randtoleranz (nachträglich, nach Ansicht der Ergebnisse eingeführt, daher nur Diagnose):** Frames bis zu `DUP_MARGIN` Sekunden außerhalb des ersten/letzten Treffers zählen als abgedeckt. Schwelle 0,9:
+
+| Recall K2+K3 | Toleranz 0 (vorab) | 0,5 s | 1,0 s (ein Indexschritt) |
+|---|---|---|---|
+| (A) | 71,0 % | 71,0 % | 2 689/3 657 = 73,5 % |
+| (B) | 79,7 % | 3 473/3 657 = 95,0 % | 3 518/3 657 = 96,2 % |
+| (C) | 98,1 % | 3 620/3 657 = 99,0 % | 99,0 % |
+
+Mit Toleranz 0,5 s und mehr erreicht (B) ca. 95 bis 96 %; die Kante (B) mit dichter Anfrage genügt dann (bei weiter 0 falschen Kanten und 0 falsch-entbehrlichen; K5-Variante logo 11 bis 13 als entbehrlich). (A) bleibt weit darunter, weil es dort an PAL-Tempo liegt, nicht am Rand. Die Wahl 0,5 s oder 1 s ist aus denselben Daten abgeleitet, auf denen sie bewertet wird; als Ergebnis zählt sie nicht, nur als Hinweis.
+
+### Wirkung der Phase [gemessen]
+
+| | K2/K3-Recall (Schwelle 0,9 vorab) | B-Cubed-Recall | Zeit/RAM |
+|---|---|---|---|
+| 1 s / 1 s | 71,0 % | 74,0 % | 0,3 s / 16 MB |
+| 1 s / 0,2 s | 79,7 % (mit Randtoleranz 0,5 s: 95,0 %) | 89,4 % (98,7 %) | 1,0 s / 25 MB |
+| 0,2 s / 0,2 s | 98,1 % | 98,4 % | 3,4 s / 48 MB |
+
+Der Hauptgewinn der dichten Anfrage ist das PAL-Tempo (19,4 % auf 77,5 % bzw. 87,5 % mit Randtoleranz 0,5 s); ein dichter Index (C) bringt gegenüber (B) mit Randtoleranz nur wenige Punkte mehr (98,1 bzw. 99,0 % mit Randtoleranz gegen 95,0 bzw. 96,2 %). Der Rückfall aus 3.2 (dichte Anfrage nur für Verdachtsfälle) reicht damit nach den Daten für Tempo-Paare aus, **setzt aber voraus, dass das Tempo-Paar überhaupt als Verdachtsfall auffällt**: in (A) waren 73 der verpassten Paare gar nicht Kandidat (`min_share` < 0,1) und 194 ohne Segment. Der Plan-Rückfall greift nur bei einem Anteil von 0,1 bis 0,9; ob diese Paare dort liegen, ist **nicht geprüft**.
+
+### Wirkung der Sternprüfung [gemessen]
+
+| | (A) | (B) | (C) |
+|---|---|---|---|
+| Komponenten mit >= 2 Clips | 222 | 148 | 183 |
+| Komponenten mit gemischten Inhalten (ohne Stern) | 0 | 0 | 0 |
+| Sternprüfung ändert Gruppen | 6 | 19 | 3 |
+| herausfallende richtige Duplikate beim Vorschlag | 6 | 29 | 3 |
+| herausfallende falsche | 0 | 0 | 0 |
+| falsch-entbehrlich mit / ohne Stern (Vorschlag, jede Wahl) | 0 / 0 | 0 / 0 | 0 / 0 |
+
+Auf diesem Korpus **verhindert die Sternprüfung nichts, weil keine falschen Kanten und keine falschen Komponenten entstehen**; sie kostet nur Recall: bei (B) fällt der B-Cubed-Recall von 89,4 % auf 85,0 % (mit Randtoleranz 0,5 s von 98,7 % auf 88,5 %), weil Kantenlücken eine Komponente aus lauter richtigen Clips aufspalten (Mitglieder „nur transitiv verbunden“). Ihr Nutzen (Schutz vor Ketten) ist hier nicht belegt, aber auch nicht widerlegt, weil der Korpus kein Material mit Wiederholungen hat.
+
+### Kettenrisiko an überlappenden Basis-Clips [gemessen]
+
+35 Inhaltspaare (ohne K5-Varianten) überlappen zeitlich (Plan: grob 27 Nachbarpaare von Basis-Clips; der Unterschied ist nicht aufgeklärt, die Messung zählt alle Inhalte inklusive `samefilm`-Fenstern mit Überlappung > 0 s; 14 davon sind zu >= 90 % enthalten, 1 zu 75 bis 90 %, 8 zu 50 bis 75 %, 5 zu 25 bis 50 %, 7 unter 25 %). Je Inhaltspaar zählen alle Clip-Paare der K2/K3-Varianten. **Keines dieser 35 Paare hat auch nur eine Vollduplikat-Kante, bei 0,8, 0,9 und 0,95** und bei jeder Randtoleranz. Die Clip-Paare verteilen sich in (A) auf 533 „enthalten (K4)“, 1 834 „kein Kandidat“, 1 868 „verworfen“. Die Abdeckungsregel hält die gefährlichsten Fälle, etwa den 6-s-Clip `tears_of_steel-b09`, der zu 77 % im Clip b11 liegt, aus Vollduplikat-Gruppen heraus. **Kettenbildung ist auf diesem Korpus nicht aufgetreten.** Das beweist sie nicht für Material mit gleichen Abschnitten (Serien, Intros, Standbilder).
+
+### Grenzen [alle Aussagen oben gelten nur unter diesen Bedingungen]
+
+- **Clip gegen Clip statt Datei gegen Datei:** Clips von 6 bis 30 s, 1 206 Dateien, 85 Inhalte. Eine Datei hat bei 1 s nur 5 bis 29 verwertbare Frames; Randeffekte und Mindestzahl (3 Treffer) wiegen dort weit stärker als bei Spielfilmen. Dauerverhältnis: die Prüfung 0,97 bis 1,03 ist bei 6 s und 1 s Abtastung auf einen Schritt genau; Stufe 0 erlaubt zusätzlich eine Abtasttoleranz (0,03 + 1/Dauer der kürzeren Datei). Streng bestehen in (A) 40 der 2 595 gefundenen Kanten sie nicht (in (B) 454 von 2 916).
+- **K1 nicht im Korpus**, K1 nicht gemessen. **Keine Serien, Intros, Werbung, Standbilder** außer den 6 synthetischen Clips: die Fehlalarmfreiheit (0 falsche Kanten) gilt für Kinomaterial aus 4 Filmen und 6 synthetischen Clips.
+- **Wilson-Intervalle** sind für Paare angegeben, die nicht unabhängig sind (18 Varianten je Basis-Clip, und die Paare einer Gruppe teilen Clips); sie sind zu eng. Die wirksame Stichprobe sind die 85 Inhalte; auf Gruppenebene steht die Zahl exakt richtiger Inhalte (31, 75, 81 von 85). Auf Inhaltsebene ist 0 falsche Kante bei 85 Inhalten schwach belegt (nur die Regel der Drei: Obergrenze grob 3/85 = 3,5 % je Inhalt [gerechnet]).
+- **Keine echte Fassungswahl:** Auflösung, Bitrate und Spuren fehlen in den Hash-Caches; die behaltene Fassung ist ein Platzhalter (siehe oben). Das Maß „richtige Fassung behalten“ und alle Spurregeln sind in Stufe 0 nicht gemessen.
+- **K4-Kanten:** Die Schwelle „Überlappung >= 30 s“ ist bei Clips bis 30 s nie erreichbar; „Überlappung“ als eigene Beziehung ist nicht gemessen. K4 „enthalten“ wurde nur für K2/K3-Clips gewertet.
+- **Randtoleranz, Dauertoleranz und Tempo-Toleranz 0,5 %** sind Festlegungen in `dup_stage0.rs`, nicht im Plan; nur die Randtoleranz wurde nach Ansicht von Ergebnissen variiert.
+- **Hash-Caches** wurden nur gelesen; Alter und Frontend-Version der Caches sowie die Passung der 0,2-s- gegen die 1-s-Frame-Zeiten wurden nicht einzeln geprüft.
+- **Nicht geprüft:** Volllängen-Fassungen, verschobener Anfang, abgeschnittener Abspann, `from_parts`-Reihenfolge, WASM-Bau (der Kern wurde nicht verändert), Laufzeit bei großen Beständen.
+
+### Folgerungen und Änderungsvorschlag am Plan
+
+1. **Stufe 1 nicht unverändert starten.** Das Kriterium ist für 1 s / 1 s nicht erfüllt (71 %); die Messung ändert aber nichts an der Vorhersage der Sicherheit (0 falsche Kanten, 0 falsch-entbehrlich).
+2. **Dichte Anfrage für die Bestätigung (3.2, Rückfall) zur Regel machen**, nicht nur für Verdachtsfälle: Kandidaten mit dem 1-s-Index, Bestätigung durch erneutes Hashen der **kürzeren** Datei mit 0,2 s. Kosten: 5-fache Hash-Zeit nur für die jeweils kürzere Datei jedes Kandidatenpaars; für Dateien mit vielen Kandidaten, die mehrfach Anfrage sind, nur einmal. Das ist der einzige Teil, der PAL-Tempo rettet (19 % auf 78 bis 91 %). Alternativ: Index und Anfrage 0,5 s (liegt als `corpus-q05` vor, hier nicht ausgewertet).
+3. **Abdeckung mit Randtoleranz definieren** (Vorschlag: ein Indexschritt, in Stufe 1 auf Volllängen vorab festlegen und nicht am Korpus nachjustieren), sonst scheitert jede Konfiguration mit verschieden dichten Seiten schon bei K2. Auf Volllängen-Fassungen wirkt der Rand kaum; Stufe 1 muss das messen.
+4. **Sternprüfung beibehalten**, aber im Bericht die herausfallenden Mitglieder als „nur transitiv verbunden“ mit Zahl ausweisen; ihr Recall-Preis (bis 10 Punkte B-Cubed bei lückenhaften Kanten) ist gemessen, ihr Nutzen noch nicht.
+5. **Entscheidung für den Nutzer (Frage 8):** Soll die **Logo-Variante** als Vollduplikat gelten (dann „entbehrlich“) oder nicht (dann 11 bis 30 falsch-entbehrliche Clips in Stufe 0, Abnahme „0“ verfehlt)? Der Plan sagt „erwünscht, nicht zugesagt“; die Abnahme in 5.1 ist strikter.
+6. **Stufe 1 braucht die Volllängen-Fassungen (5.2) für die Fragen, die der Korpus nicht beantwortet:** Tempo bei langen Dateien, Rand, Dauerverhältnis, Serienmaterial.
 
 ## 8. Risiken und offene Fragen an den Nutzer
 
@@ -482,6 +620,7 @@ Die fünf Fragen sind beantwortet (Wortlaut kurz); eingearbeitet in die Abschnit
 7. **Ton-Fingerprint (Stufe 6):** Soll später auch geprüft werden, ob gleichsprachige Tonspuren **inhaltlich** gleich sind? *Default:* nein, nur Container-Angaben; Frage erst
    nach Stufe 4, wenn der Bestand zeigt, ob gleiche Sprache bei verschiedenem Ton vorkommt.
    CPU-Stunden, vorher mit `--size smoke` geprüft.
+8. **Logo-Variante (neu aus Stufe 0):** Soll eine Fassung mit eingeblendetem Logo (gleicher Inhalt) als Vollduplikat gelten? *Default:* ja, wie bei K2/K3 vom Alignment gelesen, aber im Bericht als Warnung "Logo möglich" nicht automatisch entbehrlich; die Abnahme in 5.1 (0 falsch-entbehrlich) zählt sie sonst als Fehler (Abschnitt 7a).
 
 ## 9. Was gelesen, was gezählt und was nur angenommen ist
 
